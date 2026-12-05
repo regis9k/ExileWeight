@@ -1,5 +1,4 @@
-export const POE2_OFFICIAL_LEAGUES_URL =
-  'https://api.pathofexile.com/leagues?realm=poe2&type=main';
+export const VERCEL_LEAGUES_PROXY_URL = '/api/leagues';
 export const POE2SCOUT_LEAGUES_URL = 'https://poe2scout.com/api/leagues';
 export const POE2_TRADE_LEAGUES_URL =
   'https://www.pathofexile.com/api/trade2/data/leagues';
@@ -7,12 +6,16 @@ export const POE2_TRADE_LEAGUES_URL =
 export const DEFAULT_FALLBACK_LEAGUES: readonly string[] = [
   'Forbidden Rites',
   'HC Forbidden Rites',
+  'Runes of Aldur',
+  'HC Runes of Aldur',
   'Standard',
   'Hardcore',
 ];
 
 const LEAGUES_STATE_KEY = 'exileweight_leagues_state_v1';
 const LEGACY_LEAGUE_KEY = 'exileweight_league_v1';
+
+const POE2_DISPLAY_PREFIX_RE = /^poe2(?:\s*-\s*|\s+)(?=\S)/i;
 
 export interface RawLeagueEntry {
   name: string;
@@ -32,20 +35,40 @@ export interface LeagueFetchResult {
   warning: string | null;
 }
 
+export function stripPoe2DisplayPrefix(name: string): string {
+  return name.trim().replace(POE2_DISPLAY_PREFIX_RE, '').trim();
+}
+
 export function isSsfLeague(name: string): boolean {
   return /\bssf\b/i.test(name) || /solo\s*self[\s-]*found/i.test(name);
 }
 
+export function isRuthlessLeague(name: string): boolean {
+  return /\bruthless\b/i.test(name);
+}
+
+export function isExcludedLeague(name: string): boolean {
+  return isSsfLeague(name) || isRuthlessLeague(name);
+}
+
+/**
+ * Detects PoE 1 league names that indicate a poisoned PoE 1 API response or stale cache
+ * (e.g. legacy PoE 1 Ruthless / Covens leagues).
+ */
+export function isPoisonedPoe1LeagueName(name: string): boolean {
+  return /\bruthless\b/i.test(name) || /\bcovens\b/i.test(name);
+}
+
 export function isStandardLeague(name: string): boolean {
-  return name.trim().toLowerCase() === 'standard';
+  return stripPoe2DisplayPrefix(name).toLowerCase() === 'standard';
 }
 
 export function isPermanentHardcoreLeague(name: string): boolean {
-  return name.trim().toLowerCase() === 'hardcore';
+  return stripPoe2DisplayPrefix(name).toLowerCase() === 'hardcore';
 }
 
 export function isHardcoreChallengeLeague(name: string): boolean {
-  const trimmed = name.trim();
+  const trimmed = stripPoe2DisplayPrefix(name);
   if (isPermanentHardcoreLeague(trimmed)) return false;
   return (
     /^hc\b/i.test(trimmed) ||
@@ -56,8 +79,7 @@ export function isHardcoreChallengeLeague(name: string): boolean {
 }
 
 function stripHardcorePrefix(name: string): string {
-  return name
-    .trim()
+  return stripPoe2DisplayPrefix(name)
     .replace(/^(?:hc|hardcore)\s+/i, '')
     .replace(/\s*\(hc\)\s*$/i, '')
     .replace(/\s+hc$/i, '')
@@ -72,20 +94,22 @@ function parseTimestampMs(iso?: string | null): number | null {
 }
 
 /**
- * Filters out SSF leagues, deduplicates case-insensitively, and sorts leagues so:
- * 1. Newest active softcore challenge league(s) come first
- * 2. Hardcore challenge variant(s) follow immediately
- * 3. Standard
- * 4. Hardcore
+ * Filters out SSF, Solo Self-Found, and Ruthless leagues, strips any "PoE2 - " display prefix,
+ * deduplicates case-insensitively, and sorts leagues so:
+ * 1. Active challenge leagues appear first in API / newest-first order, with each Hardcore
+ *    variant placed immediately after its matching Softcore counterpart
+ * 2. Standard
+ * 3. Hardcore
  */
 export function sortTradeLeagues(entries: RawLeagueEntry[]): string[] {
   const seen = new Set<string>();
   const unique: Array<{ name: string; startMs: number | null; index: number }> = [];
 
   entries.forEach((entry, index) => {
-    const clean = typeof entry.name === 'string' ? entry.name.trim() : '';
+    const clean =
+      typeof entry.name === 'string' ? stripPoe2DisplayPrefix(entry.name) : '';
     if (!clean) return;
-    if (isSsfLeague(clean)) return;
+    if (isExcludedLeague(clean)) return;
     const key = clean.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
@@ -125,28 +149,40 @@ export function sortTradeLeagues(entries: RawLeagueEntry[]): string[] {
   };
 
   softcoreChallenge.sort(sortChallengeDesc);
+  hardcoreChallenge.sort(sortChallengeDesc);
 
-  // Align HC challenge leagues to follow the exact order of their matching softcore challenge league
-  const softcoreOrder = new Map<string, number>();
-  softcoreChallenge.forEach((item, idx) => {
-    softcoreOrder.set(item.name.toLowerCase(), idx);
-  });
-
-  hardcoreChallenge.sort((a, b) => {
-    const rankA = softcoreOrder.get(stripHardcorePrefix(a.name));
-    const rankB = softcoreOrder.get(stripHardcorePrefix(b.name));
-    if (rankA !== undefined && rankB !== undefined && rankA !== rankB) {
-      return rankA - rankB;
+  // Pair each Hardcore challenge league right after its Softcore counterpart
+  const hcByBase = new Map<string, Array<(typeof unique)[number]>>();
+  for (const hc of hardcoreChallenge) {
+    const baseKey = stripHardcorePrefix(hc.name);
+    const list = hcByBase.get(baseKey);
+    if (list) {
+      list.push(hc);
+    } else {
+      hcByBase.set(baseKey, [hc]);
     }
-    if (rankA !== undefined && rankB === undefined) return -1;
-    if (rankA === undefined && rankB !== undefined) return 1;
-    return sortChallengeDesc(a, b);
-  });
+  }
 
-  const result: string[] = [
-    ...softcoreChallenge.map((e) => e.name),
-    ...hardcoreChallenge.map((e) => e.name),
-  ];
+  const usedHcNames = new Set<string>();
+  const result: string[] = [];
+
+  for (const sc of softcoreChallenge) {
+    result.push(sc.name);
+    const matchedHc = hcByBase.get(sc.name.toLowerCase());
+    if (matchedHc) {
+      for (const hc of matchedHc) {
+        result.push(hc.name);
+        usedHcNames.add(hc.name.toLowerCase());
+      }
+    }
+  }
+
+  // Append any unmatched Hardcore challenge leagues before Standard/Hardcore
+  for (const hc of hardcoreChallenge) {
+    if (!usedHcNames.has(hc.name.toLowerCase())) {
+      result.push(hc.name);
+    }
+  }
 
   if (standardEntry) result.push(standardEntry.name);
   if (hardcoreEntry) result.push(hardcoreEntry.name);
@@ -154,7 +190,7 @@ export function sortTradeLeagues(entries: RawLeagueEntry[]): string[] {
   return result;
 }
 
-function hasSsfRule(obj: Record<string, unknown>): boolean {
+function hasExcludedRule(obj: Record<string, unknown>): boolean {
   const rules = obj.rules;
   if (!Array.isArray(rules)) return false;
   return rules.some((rule) => {
@@ -165,8 +201,9 @@ function hasSsfRule(obj: Record<string, unknown>): boolean {
     return (
       id.toLowerCase() === 'noselfparty' ||
       id.toLowerCase() === 'noparty' ||
-      isSsfLeague(id) ||
-      isSsfLeague(name)
+      id.toLowerCase() === 'hardmode' ||
+      isExcludedLeague(id) ||
+      isExcludedLeague(name)
     );
   });
 }
@@ -181,11 +218,64 @@ function extractLeagueArray(parsed: unknown): unknown[] {
   return [];
 }
 
+function extractCandidateName(item: unknown): string {
+  if (typeof item === 'string') return item.trim();
+  if (!item || typeof item !== 'object') return '';
+  const rec = item as Record<string, unknown>;
+  return (
+    (typeof rec.id === 'string' && rec.id.trim()) ||
+    (typeof rec.value === 'string' && rec.value.trim()) ||
+    (typeof rec.name === 'string' && rec.name.trim()) ||
+    (typeof rec.league === 'string' && rec.league.trim()) ||
+    (typeof rec.text === 'string' && rec.text.trim()) ||
+    ''
+  );
+}
+
+/**
+ * Inspects a raw JSON leagues payload (before filtering) and returns true if it
+ * looks like a PoE 1 league list (e.g., contains "Ruthless" or "Covens").
+ * Note: Mixed-realm payloads (official Trade data with both `realm: "pc"` and
+ * `realm: "poe2"` entries) are only considered poisoned if a PoE 2 entry or
+ * realm-less entry contains PoE 1 league markers.
+ */
+export function containsPoe1Poison(raw: unknown): boolean {
+  const rawItems = extractLeagueArray(raw);
+  if (rawItems.length === 0) return false;
+
+  for (const item of rawItems) {
+    if (typeof item === 'string') {
+      if (isPoisonedPoe1LeagueName(item)) return true;
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+
+    // If explicitly tagged with another realm (e.g., official mixed-realm list), skip it here
+    if (
+      typeof rec.realm === 'string' &&
+      rec.realm.trim() !== '' &&
+      rec.realm.trim().toLowerCase() !== 'poe2'
+    ) {
+      continue;
+    }
+
+    const fields = [rec.id, rec.value, rec.name, rec.league, rec.text];
+    for (const field of fields) {
+      if (typeof field === 'string' && isPoisonedPoe1LeagueName(field)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 /**
  * Parses JSON from any of:
- * 1. Official PoE API (/leagues?realm=poe2&type=main)
+ * 1. Vercel Serverless Proxy (/api/leagues -> { leagues: [...] })
  * 2. Official Trade API (/api/trade2/data/leagues -> { result: [{ id, realm, text }] })
- * 3. poe2scout.com/api/leagues (array of strings or objects with value/name/id/league)
+ * 3. poe2scout.com/api/leagues (array of strings or objects with id/value/name/league/text)
  */
 export function parseLeaguesPayload(raw: unknown): string[] {
   let parsed: unknown = raw;
@@ -197,7 +287,9 @@ export function parseLeaguesPayload(raw: unknown): string[] {
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      throw new Error('Invalid JSON. Paste the raw JSON from pathofexile.com/api/trade2/data/leagues.');
+      throw new Error(
+        'Invalid JSON. Paste the raw JSON from pathofexile.com/api/trade2/data/leagues.'
+      );
     }
   }
 
@@ -205,15 +297,6 @@ export function parseLeaguesPayload(raw: unknown): string[] {
   if (rawItems.length === 0) {
     return [];
   }
-
-  // If items carry a `realm` field and at least one is `poe2`, filter strictly to `poe2`
-  const hasPoe2Realm = rawItems.some(
-    (item) =>
-      item &&
-      typeof item === 'object' &&
-      typeof (item as Record<string, unknown>).realm === 'string' &&
-      ((item as Record<string, unknown>).realm as string).toLowerCase() === 'poe2'
-  );
 
   const entries: RawLeagueEntry[] = [];
   for (const item of rawItems) {
@@ -224,20 +307,19 @@ export function parseLeaguesPayload(raw: unknown): string[] {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
 
-    if (hasPoe2Realm && typeof rec.realm === 'string' && rec.realm.toLowerCase() !== 'poe2') {
+    // Strictly enforce realm === "poe2" whenever realm is present
+    if (
+      typeof rec.realm === 'string' &&
+      rec.realm.trim() !== '' &&
+      rec.realm.trim().toLowerCase() !== 'poe2'
+    ) {
       continue;
     }
-    if (hasSsfRule(rec)) continue;
+    if (hasExcludedRule(rec)) continue;
 
-    const candidate =
-      (typeof rec.id === 'string' && rec.id.trim()) ||
-      (typeof rec.value === 'string' && rec.value.trim()) ||
-      (typeof rec.name === 'string' && rec.name.trim()) ||
-      (typeof rec.league === 'string' && rec.league.trim()) ||
-      (typeof rec.text === 'string' && rec.text.trim()) ||
-      '';
-
+    const candidate = extractCandidateName(rec);
     if (!candidate) continue;
+
     const startAt =
       typeof rec.startAt === 'string'
         ? rec.startAt
@@ -252,13 +334,14 @@ export function parseLeaguesPayload(raw: unknown): string[] {
 }
 
 /**
- * Returns the newest active softcore trade challenge league (first non-Standard / non-Hardcore entry),
- * or null if only permanent leagues exist.
+ * Returns the first active Softcore challenge league (does NOT start with "HC " / "Hardcore",
+ * is NOT "Standard" or "Hardcore", and is not excluded/poisoned), or null if none exists.
  */
 export function pickNewestChallengeLeague(leagues: readonly string[]): string | null {
   for (const league of leagues) {
-    const clean = league.trim();
+    const clean = stripPoe2DisplayPrefix(league);
     if (!clean) continue;
+    if (isExcludedLeague(clean) || isPoisonedPoe1LeagueName(clean)) continue;
     if (
       !isStandardLeague(clean) &&
       !isPermanentHardcoreLeague(clean) &&
@@ -267,24 +350,18 @@ export function pickNewestChallengeLeague(leagues: readonly string[]): string | 
       return clean;
     }
   }
-  for (const league of leagues) {
-    const clean = league.trim();
-    if (!clean) continue;
-    if (!isStandardLeague(clean) && !isPermanentHardcoreLeague(clean)) {
-      return clean;
-    }
-  }
   return null;
 }
 
 /**
- * Returns the default trade league: newest active challenge league, falling back to Standard.
+ * Always picks the first Softcore challenge league (e.g. "Forbidden Rites").
+ * Falls back to "Standard" ONLY if no Softcore challenge league exists.
  */
 export function pickDefaultLeague(leagues: readonly string[]): string {
   const challenge = pickNewestChallengeLeague(leagues);
   if (challenge) return challenge;
   const standard = leagues.find((l) => isStandardLeague(l));
-  return standard ?? leagues[0] ?? 'Standard';
+  return standard ? stripPoe2DisplayPrefix(standard) : 'Standard';
 }
 
 /**
@@ -301,8 +378,9 @@ export function buildLeagueDropdownOptions(
   const result: string[] = [];
 
   const pushUnique = (name: string) => {
-    const clean = name.trim();
+    const clean = stripPoe2DisplayPrefix(name);
     if (!clean) return;
+    if (isExcludedLeague(clean)) return;
     const key = clean.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
@@ -311,7 +389,9 @@ export function buildLeagueDropdownOptions(
 
   for (const c of customLeagues) pushUnique(c);
   for (const l of base) pushUnique(l);
-  if (activeLeague) pushUnique(activeLeague);
+  if (activeLeague && !isPoisonedPoe1LeagueName(activeLeague)) {
+    pushUnique(activeLeague);
+  }
 
   return result;
 }
@@ -335,8 +415,9 @@ export function addCustomLeagueToState(
 
 /**
  * Merges newly fetched PoE 2 leagues into persisted league state.
- * If a newer active challenge league is detected compared to `lastDetectedChallenge`,
- * switches selection automatically; otherwise preserves the user's current selection.
+ * If a newer active Softcore challenge league is detected compared to `lastDetectedChallenge`
+ * (or if the current selection was a poisoned PoE 1 league), switches selection automatically;
+ * otherwise preserves the user's current selection.
  */
 export function applyFetchedLeagues(
   currentState: StoredLeagueState,
@@ -357,6 +438,10 @@ export function applyFetchedLeagues(
 
   const newestChallenge = pickNewestChallengeLeague(fetchedLeagues);
   const prevChallenge = currentState.lastDetectedChallenge;
+  const currentIsPoisoned =
+    !currentSelectedLeague.trim() ||
+    isPoisonedPoe1LeagueName(currentSelectedLeague) ||
+    isExcludedLeague(currentSelectedLeague);
   const isNewerChallenge =
     Boolean(newestChallenge) &&
     (!prevChallenge || newestChallenge!.toLowerCase() !== prevChallenge.toLowerCase());
@@ -369,17 +454,18 @@ export function applyFetchedLeagues(
   };
 
   const nextSelectedLeague =
-    isNewerChallenge && newestChallenge
-      ? newestChallenge
-      : currentSelectedLeague.trim() || pickDefaultLeague(fetchedLeagues);
+    currentIsPoisoned
+      ? pickDefaultLeague(fetchedLeagues)
+      : isNewerChallenge && newestChallenge
+        ? newestChallenge
+        : currentSelectedLeague.trim() || pickDefaultLeague(fetchedLeagues);
 
   return {
     nextState,
     nextSelectedLeague,
     switchedToNewChallenge: Boolean(
-      isNewerChallenge &&
-        newestChallenge &&
-        newestChallenge.toLowerCase() !== currentSelectedLeague.trim().toLowerCase()
+      (isNewerChallenge || currentIsPoisoned) &&
+        nextSelectedLeague.toLowerCase() !== currentSelectedLeague.trim().toLowerCase()
     ),
   };
 }
@@ -388,9 +474,16 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 6500): Promise<unkn
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
+    }
+    const contentType = res.headers?.get?.('content-type') ?? '';
+    if (contentType && /text\/html/i.test(contentType)) {
+      throw new Error('Non-JSON HTML response');
     }
     return await res.json();
   } finally {
@@ -399,14 +492,16 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 6500): Promise<unkn
 }
 
 /**
- * Attempts to fetch active PoE 2 trade leagues from CORS-friendly endpoints in order:
- * 1. https://api.pathofexile.com/leagues?realm=poe2&type=main
- * 2. https://poe2scout.com/api/leagues
- * Never throws; returns a non-fatal warning if all endpoints fail or are blocked by CORS.
+ * Fetches active PoE 2 trade leagues in strict order:
+ * 1. /api/leagues (Vercel Serverless Proxy for official PoE 2 Trade API)
+ * 2. https://poe2scout.com/api/leagues (PoE 2 community API fallback)
+ *
+ * Rejects any response that looks like PoE 1 (e.g. contains "Ruthless" or "Covens").
+ * Never calls the legacy PoE 1 endpoint. Never throws.
  */
 export async function fetchActivePoe2Leagues(): Promise<LeagueFetchResult> {
   const endpoints: Array<{ url: string; label: string }> = [
-    { url: POE2_OFFICIAL_LEAGUES_URL, label: 'api.pathofexile.com' },
+    { url: VERCEL_LEAGUES_PROXY_URL, label: 'Official PoE 2 Trade' },
     { url: POE2SCOUT_LEAGUES_URL, label: 'poe2scout.com' },
   ];
 
@@ -415,6 +510,10 @@ export async function fetchActivePoe2Leagues(): Promise<LeagueFetchResult> {
   for (const endpoint of endpoints) {
     try {
       const json = await fetchJsonWithTimeout(endpoint.url);
+      if (containsPoe1Poison(json)) {
+        errors.push(`${endpoint.label}: rejected PoE 1 league payload`);
+        continue;
+      }
       const leagues = parseLeaguesPayload(json);
       if (leagues.length > 0) {
         return {
@@ -423,7 +522,7 @@ export async function fetchActivePoe2Leagues(): Promise<LeagueFetchResult> {
           warning: null,
         };
       }
-      errors.push(`${endpoint.label}: returned 0 trade leagues`);
+      errors.push(`${endpoint.label}: returned 0 PoE 2 trade leagues`);
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'network/CORS error';
       errors.push(`${endpoint.label}: ${reason}`);
@@ -435,6 +534,10 @@ export async function fetchActivePoe2Leagues(): Promise<LeagueFetchResult> {
     sourceLabel: null,
     warning: `Could not auto-fetch active PoE 2 leagues (${errors.join('; ')}). Using cached/built-in league list — you can add a custom league or paste leagues JSON anytime.`,
   };
+}
+
+function listHasPoisonedPoe1League(items: readonly string[]): boolean {
+  return items.some((name) => isPoisonedPoe1LeagueName(name));
 }
 
 export function loadLeagueState(): StoredLeagueState {
@@ -449,19 +552,58 @@ export function loadLeagueState(): StoredLeagueState {
     const raw = localStorage.getItem(LEAGUES_STATE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<StoredLeagueState>;
-    const fetched =
-      Array.isArray(parsed.fetchedLeagues) && parsed.fetchedLeagues.length > 0
-        ? parsed.fetchedLeagues.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-        : [...DEFAULT_FALLBACK_LEAGUES];
-    const custom = Array.isArray(parsed.customLeagues)
-      ? parsed.customLeagues.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+
+    const rawFetched = Array.isArray(parsed.fetchedLeagues)
+      ? parsed.fetchedLeagues.filter(
+          (x): x is string => typeof x === 'string' && x.trim().length > 0
+        )
       : [];
+    const rawCustom = Array.isArray(parsed.customLeagues)
+      ? parsed.customLeagues.filter(
+          (x): x is string => typeof x === 'string' && x.trim().length > 0
+        )
+      : [];
+    const rawLastDetected =
+      typeof parsed.lastDetectedChallenge === 'string'
+        ? parsed.lastDetectedChallenge.trim()
+        : null;
+
+    // One-time cache migration / auto-purge if previous cache was poisoned by PoE 1 leagues
+    const isCachePoisoned =
+      listHasPoisonedPoe1League(rawFetched) ||
+      (rawLastDetected ? isPoisonedPoe1LeagueName(rawLastDetected) : false);
+
+    if (isCachePoisoned) {
+      const cleanCustom = rawCustom.filter(
+        (name) => !isPoisonedPoe1LeagueName(name) && !isExcludedLeague(name)
+      );
+      const purgedState: StoredLeagueState = {
+        fetchedLeagues: [...DEFAULT_FALLBACK_LEAGUES],
+        customLeagues: cleanCustom,
+        lastDetectedChallenge: pickNewestChallengeLeague(DEFAULT_FALLBACK_LEAGUES),
+        updatedAt: null,
+      };
+      saveLeagueState(purgedState);
+      const savedActive = localStorage.getItem(LEGACY_LEAGUE_KEY);
+      if (savedActive && (isPoisonedPoe1LeagueName(savedActive) || isExcludedLeague(savedActive))) {
+        localStorage.setItem(LEGACY_LEAGUE_KEY, pickDefaultLeague(DEFAULT_FALLBACK_LEAGUES));
+      }
+      return purgedState;
+    }
+
+    const cleanedFetched = sortTradeLeagues(rawFetched.map((name) => ({ name })));
+    const fetched =
+      cleanedFetched.length > 0 ? cleanedFetched : [...DEFAULT_FALLBACK_LEAGUES];
+    const cleanedCustom = rawCustom.filter(
+      (name) => !isPoisonedPoe1LeagueName(name) && !isExcludedLeague(name)
+    );
+
     return {
-      fetchedLeagues: fetched.length > 0 ? fetched : [...DEFAULT_FALLBACK_LEAGUES],
-      customLeagues: custom,
+      fetchedLeagues: fetched,
+      customLeagues: cleanedCustom,
       lastDetectedChallenge:
-        typeof parsed.lastDetectedChallenge === 'string' && parsed.lastDetectedChallenge.trim()
-          ? parsed.lastDetectedChallenge.trim()
+        rawLastDetected && !isExcludedLeague(rawLastDetected)
+          ? stripPoe2DisplayPrefix(rawLastDetected)
           : pickNewestChallengeLeague(fetched),
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
     };
@@ -479,14 +621,23 @@ export function saveLeagueState(state: StoredLeagueState): void {
 }
 
 export function loadInitialSelectedLeague(state: StoredLeagueState): string {
+  const baseLeagues =
+    state.fetchedLeagues.length > 0 ? state.fetchedLeagues : DEFAULT_FALLBACK_LEAGUES;
+  const fallbackLeague = pickDefaultLeague(baseLeagues);
+
   try {
     const saved = localStorage.getItem(LEGACY_LEAGUE_KEY);
     if (saved && saved.trim()) {
-      return saved.trim();
+      const trimmed = stripPoe2DisplayPrefix(saved);
+      if (isPoisonedPoe1LeagueName(trimmed) || isExcludedLeague(trimmed)) {
+        // Purge poisoned PoE 1 league selection immediately
+        localStorage.setItem(LEGACY_LEAGUE_KEY, fallbackLeague);
+        return fallbackLeague;
+      }
+      return trimmed;
     }
   } catch {
     // Ignore
   }
-  const available = buildLeagueDropdownOptions(state.fetchedLeagues, state.customLeagues);
-  return pickDefaultLeague(available);
+  return fallbackLeague;
 }

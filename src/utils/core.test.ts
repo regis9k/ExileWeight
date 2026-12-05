@@ -59,13 +59,23 @@ import {
 } from './presetsStorage';
 import {
   DEFAULT_FALLBACK_LEAGUES,
+  POE2SCOUT_LEAGUES_URL,
+  VERCEL_LEAGUES_PROXY_URL,
   addCustomLeagueToState,
   applyFetchedLeagues,
   buildLeagueDropdownOptions,
+  containsPoe1Poison,
+  fetchActivePoe2Leagues,
+  loadInitialSelectedLeague,
+  loadLeagueState,
   parseLeaguesPayload,
   pickDefaultLeague,
+  pickNewestChallengeLeague,
   sortTradeLeagues,
 } from './leagues';
+import leaguesProxyHandler, {
+  extractPoe2LeaguesFromTradePayload,
+} from '../../api/leagues.js';
 import {
   buildPseudoResistanceMods,
   buildPseudoResistanceRequiredConstraint,
@@ -3210,8 +3220,8 @@ test('38. Dynamic PoE 2 trade league parsing, SSF filtering, sorting, custom lea
   const parsedOfficial = parseLeaguesPayload(officialApiSample);
   assert.deepEqual(parsedOfficial, [
     'Forbidden Rites',
-    'Dawn of the Hunt',
     'HC Forbidden Rites',
+    'Dawn of the Hunt',
     'HC Dawn of the Hunt',
     'Standard',
     'Hardcore',
@@ -3587,6 +3597,267 @@ test('Release 1.0: Single-folder subtree export and collision-safe Merge backup 
   assert.equal(merged.vmaxOverrides.modX, 77);
   assert.equal(merged.customMods.length, 1);
 });
+
+test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, exclusions, and HTTP headers', async () => {
+  const sampleTradePayload = {
+    result: [
+      { id: 'Covens', realm: 'pc', text: 'Covens' },
+      { id: 'Ruthless', realm: 'pc', text: 'Ruthless' },
+      { id: 'PoE2 - Forbidden Rites', realm: 'poe2', text: 'PoE2 - Forbidden Rites' },
+      { id: 'HC Forbidden Rites', realm: 'poe2', text: 'HC Forbidden Rites' },
+      { id: 'SSF Forbidden Rites', realm: 'poe2', text: 'SSF Forbidden Rites' },
+      { id: 'Solo Self-Found Runes of Aldur', realm: 'poe2', text: 'Solo Self-Found Runes of Aldur' },
+      { id: 'Ruthless Forbidden Rites', realm: 'poe2', text: 'Ruthless Forbidden Rites' },
+      { id: 'PoE2 Runes of Aldur', realm: 'poe2', text: 'PoE2 Runes of Aldur' },
+      { id: 'HC Runes of Aldur', realm: 'poe2', text: 'HC Runes of Aldur' },
+      { id: 'Standard', realm: 'poe2', text: 'Standard' },
+      { id: 'Hardcore', realm: 'poe2', text: 'Hardcore' },
+    ],
+  };
+
+  const extracted = extractPoe2LeaguesFromTradePayload(sampleTradePayload);
+  assert.deepEqual(extracted, [
+    'Forbidden Rites',
+    'HC Forbidden Rites',
+    'Runes of Aldur',
+    'HC Runes of Aldur',
+    'Standard',
+    'Hardcore',
+  ]);
+
+  // Test serverless handler GET + Cache-Control + 405 on POST
+  const originalFetch = globalThis.fetch;
+  let capturedUrl = '';
+  let capturedUserAgent = '';
+
+  const makeMockRes = () => {
+    const headers: Record<string, string> = {};
+    let statusCode = 200;
+    let body: unknown = null;
+    return {
+      headers,
+      get statusCode() {
+        return statusCode;
+      },
+      get body() {
+        return body;
+      },
+      setHeader(k: string, v: string) {
+        headers[k.toLowerCase()] = v;
+      },
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        body = payload;
+        return this;
+      },
+    };
+  };
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input);
+      const hdrs = init?.headers as Record<string, string> | undefined;
+      capturedUserAgent = hdrs?.['User-Agent'] ?? '';
+      return {
+        ok: true,
+        status: 200,
+        json: async () => sampleTradePayload,
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const postRes = makeMockRes();
+    await leaguesProxyHandler({ method: 'POST' }, postRes);
+    assert.equal(postRes.statusCode, 405);
+
+    const getRes = makeMockRes();
+    await leaguesProxyHandler({ method: 'GET' }, getRes);
+    assert.equal(getRes.statusCode, 200);
+    assert.equal(capturedUrl, 'https://www.pathofexile.com/api/trade2/data/leagues');
+    assert.equal(capturedUserAgent, 'ExileWeight/1.0');
+    assert.equal(
+      getRes.headers['cache-control'],
+      'public, s-maxage=3600, stale-while-revalidate=86400'
+    );
+    assert.deepEqual(getRes.body, {
+      leagues: [
+        'Forbidden Rites',
+        'HC Forbidden Rites',
+        'Runes of Aldur',
+        'HC Runes of Aldur',
+        'Standard',
+        'Hardcore',
+      ],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('PoE 2 Leagues Fix: fetch order (/api/leagues -> poe2scout), PoE 1 poison rejection, Softcore default, and localStorage auto-purge', async () => {
+  // 1. Default fallback list matches exact required order
+  assert.deepEqual(DEFAULT_FALLBACK_LEAGUES, [
+    'Forbidden Rites',
+    'HC Forbidden Rites',
+    'Runes of Aldur',
+    'HC Runes of Aldur',
+    'Standard',
+    'Hardcore',
+  ]);
+
+  // 2. pickDefaultLeague ALWAYS picks first Softcore challenge league, falling back to Standard (never HC challenge)
+  assert.equal(
+    pickDefaultLeague(['HC Forbidden Rites', 'Forbidden Rites', 'Standard', 'Hardcore']),
+    'Forbidden Rites'
+  );
+  assert.equal(pickDefaultLeague(['HC Forbidden Rites', 'Standard', 'Hardcore']), 'Standard');
+  assert.equal(pickDefaultLeague(['HC Forbidden Rites', 'Hardcore']), 'Standard');
+  assert.equal(pickNewestChallengeLeague(['HC Forbidden Rites', 'Hardcore']), null);
+
+  // 3. PoE 1 poison detection catches Ruthless / Covens before filtering
+  assert.equal(containsPoe1Poison([{ id: 'Covens' }, { id: 'Ruthless' }, { id: 'Standard' }]), true);
+  assert.equal(containsPoe1Poison({ leagues: ['Forbidden Rites', 'Standard'] }), false);
+
+  // 4. fetchActivePoe2Leagues tries /api/leagues first, handles Vite HTML SPA fallback cleanly,
+  //    rejects PoE 1 payloads, and falls back to poe2scout.com
+  const originalFetch = globalThis.fetch;
+  try {
+    const calledUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url === VERCEL_LEAGUES_PROXY_URL) {
+        // Simulate Vite dev server returning SPA index.html for /api/leagues
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+          json: async () => {
+            throw new SyntaxError('Unexpected token <');
+          },
+        } as unknown as Response;
+      }
+      if (url === POE2SCOUT_LEAGUES_URL) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => [
+            { value: 'PoE2 - Forbidden Rites' },
+            { value: 'HC Forbidden Rites' },
+            { value: 'Runes of Aldur' },
+            { value: 'HC Runes of Aldur' },
+            { value: 'SSF Forbidden Rites' },
+            { value: 'Standard' },
+            { value: 'Hardcore' },
+          ],
+        } as unknown as Response;
+      }
+      throw new Error(`Unexpected URL called: ${url}`);
+    }) as typeof fetch;
+
+    const scoutFallbackRes = await fetchActivePoe2Leagues();
+    assert.deepEqual(calledUrls, [VERCEL_LEAGUES_PROXY_URL, POE2SCOUT_LEAGUES_URL]);
+    assert.equal(scoutFallbackRes.sourceLabel, 'poe2scout.com');
+    assert.deepEqual(scoutFallbackRes.leagues, [
+      'Forbidden Rites',
+      'HC Forbidden Rites',
+      'Runes of Aldur',
+      'HC Runes of Aldur',
+      'Standard',
+      'Hardcore',
+    ]);
+
+    // Poisoned response on /api/leagues containing Ruthless/Covens is rejected
+    calledUrls.length = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url === VERCEL_LEAGUES_PROXY_URL) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ leagues: ['Covens', 'Ruthless', 'Standard'] }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ leagues: ['Forbidden Rites', 'Standard'] }),
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const poisonRejectedRes = await fetchActivePoe2Leagues();
+    assert.deepEqual(calledUrls, [VERCEL_LEAGUES_PROXY_URL, POE2SCOUT_LEAGUES_URL]);
+    assert.deepEqual(poisonRejectedRes.leagues, ['Forbidden Rites', 'Standard']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 5. One-time auto-purge of poisoned localStorage cache (Ruthless / Covens)
+  const memoryStorage = new Map<string, string>();
+  const originalLocalStorage = (globalThis as unknown as { localStorage?: Storage }).localStorage;
+  try {
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+      get length() {
+        return memoryStorage.size;
+      },
+      clear() {
+        memoryStorage.clear();
+      },
+      getItem(key: string) {
+        return memoryStorage.has(key) ? memoryStorage.get(key)! : null;
+      },
+      key(index: number) {
+        return Array.from(memoryStorage.keys())[index] ?? null;
+      },
+      removeItem(key: string) {
+        memoryStorage.delete(key);
+      },
+      setItem(key: string, value: string) {
+        memoryStorage.set(key, String(value));
+      },
+    };
+
+    memoryStorage.set(
+      'exileweight_leagues_state_v1',
+      JSON.stringify({
+        fetchedLeagues: ['Ruthless', 'Covens', 'HC Covens', 'Standard', 'Hardcore'],
+        customLeagues: ['My Guild League', 'Ruthless Custom'],
+        lastDetectedChallenge: 'Ruthless',
+        updatedAt: '2026-10-01T00:00:00Z',
+      })
+    );
+    memoryStorage.set('exileweight_league_v1', 'Ruthless');
+
+    const cleanedState = loadLeagueState();
+    assert.deepEqual(cleanedState.fetchedLeagues, [...DEFAULT_FALLBACK_LEAGUES]);
+    assert.deepEqual(cleanedState.customLeagues, ['My Guild League']);
+    assert.equal(cleanedState.lastDetectedChallenge, 'Forbidden Rites');
+    assert.equal(cleanedState.updatedAt, null);
+
+    const initialLeague = loadInitialSelectedLeague(cleanedState);
+    assert.equal(initialLeague, 'Forbidden Rites');
+    assert.equal(memoryStorage.get('exileweight_league_v1'), 'Forbidden Rites');
+
+    // Also test case where leagues state was fine, but legacy active league was "Covens"
+    memoryStorage.set('exileweight_league_v1', 'Covens');
+    const recoveredFromCovens = loadInitialSelectedLeague(cleanedState);
+    assert.equal(recoveredFromCovens, 'Forbidden Rites');
+    assert.equal(memoryStorage.get('exileweight_league_v1'), 'Forbidden Rites');
+  } finally {
+    if (originalLocalStorage === undefined) {
+      delete (globalThis as unknown as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as unknown as { localStorage: Storage }).localStorage = originalLocalStorage;
+    }
+  }
+});
+
 
 
 

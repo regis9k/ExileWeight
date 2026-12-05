@@ -14,7 +14,12 @@ import {
   normalizeFolders,
   reindexSiblingOrders,
 } from './folderTree';
-import { DEFAULT_FALLBACK_LEAGUES, pickDefaultLeague } from './leagues';
+import {
+  DEFAULT_FALLBACK_LEAGUES,
+  isExcludedLeague,
+  isPoisonedPoe1LeagueName,
+  pickDefaultLeague,
+} from './leagues';
 import { POE2_CATEGORIES } from '../data/categories';
 import { buildTradePayload, buildTradeUrl } from './tradeUrlBuilder';
 
@@ -447,7 +452,11 @@ export function mergeCategoryModsWithCustom(
 
 export function loadSavedLeague(): string {
   try {
-    return localStorage.getItem(LEAGUE_KEY) || pickDefaultLeague(DEFAULT_FALLBACK_LEAGUES);
+    const saved = localStorage.getItem(LEAGUE_KEY);
+    if (saved && saved.trim() && !isPoisonedPoe1LeagueName(saved) && !isExcludedLeague(saved)) {
+      return saved.trim();
+    }
+    return pickDefaultLeague(DEFAULT_FALLBACK_LEAGUES);
   } catch {
     return pickDefaultLeague(DEFAULT_FALLBACK_LEAGUES);
   }

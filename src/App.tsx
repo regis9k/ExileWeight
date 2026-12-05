@@ -401,6 +401,24 @@ export default function App() {
             setCategoryId(storedDb.categories[0].id);
           }
           setDbHydrated(true);
+          // Quietly refresh active PoE 2 leagues on startup without blocking UI
+          void fetchActivePoe2Leagues().then((leaguesRes) => {
+            if (!active) return;
+            if (leaguesRes.leagues && leaguesRes.leagues.length > 0) {
+              const merged = applyFetchedLeagues(
+                leagueStateRef.current,
+                quickFiltersRef.current.league,
+                leaguesRes.leagues
+              );
+              setLeagueState(merged.nextState);
+              if (merged.nextSelectedLeague !== quickFiltersRef.current.league) {
+                setQuickFilters((prev) => ({
+                  ...prev,
+                  league: merged.nextSelectedLeague,
+                }));
+              }
+            }
+          });
         } else {
           void runAutomaticDatabaseFetch(databaseRef.current);
         }
