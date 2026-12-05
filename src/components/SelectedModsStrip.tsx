@@ -12,6 +12,7 @@ export interface ResolvedSelectedMod {
   reqMin: string;
   resolvedStatId?: string;
   duplicateCandidateCount?: number;
+  isAmbiguousUnverified?: boolean;
 }
 
 interface SelectedModsStripProps {
@@ -123,6 +124,7 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
               reqMin,
               resolvedStatId,
               duplicateCandidateCount = 0,
+              isAmbiguousUnverified = false,
             }) => {
               const summary = computeModRollSummary(
                 mod,
@@ -200,11 +202,11 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                       </button>
                     )}
 
-                    {resolvedStatId && !mod.isPseudo && duplicateCandidateCount > 1 && (
+                    {resolvedStatId && !mod.isPseudo && isAmbiguousUnverified && duplicateCandidateCount > 1 && (
                       <button
                         type="button"
                         onClick={() => onOpenMapper(mod)}
-                        title={`${duplicateCandidateCount} matching Trade stat IDs (${resolvedStatId} active). Click to switch.`}
+                        title={`${duplicateCandidateCount} unverified Trade stat IDs share this text (${resolvedStatId} active). Click to switch.`}
                         className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#221d14] border border-[#6e5628]/80 text-[#e0b455] hover:bg-[#312819] cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         {duplicateCandidateCount} IDs

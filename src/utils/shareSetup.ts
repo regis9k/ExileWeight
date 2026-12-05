@@ -12,7 +12,11 @@ import {
   DEFAULT_THRESHOLD_SETTINGS,
   normalizeQuickTradeFilters,
 } from './presetsStorage';
-import { normalizeStatTemplate } from './statMatcher';
+import {
+  getPrimaryRepoeStatKey,
+  getRepoeManualMappingKey,
+  normalizeStatTemplate,
+} from './statMatcher';
 
 export const SHARE_HASH_PREFIX = '#s=';
 
@@ -135,8 +139,14 @@ export function encodeSharedSetupToHash(input: {
     i: Math.max(1, Math.min(85, Math.round(input.maxIlvl))),
     m: input.selectedMods.map((sel) => {
       const mod = input.categoryModById.get(sel.modId);
+      const primaryRepoeKey = mod ? getPrimaryRepoeStatKey(mod) : undefined;
       const statId = mod
-        ? input.manualMappings[mod.id]?.statId ?? mod.tradeStatId ?? ''
+        ? input.manualMappings[mod.id]?.statId ??
+          (primaryRepoeKey
+            ? input.manualMappings[getRepoeManualMappingKey(primaryRepoeKey)]?.statId
+            : undefined) ??
+          mod.tradeStatId ??
+          ''
         : '';
       const entry: [string, number, 0 | 1, string, string?, string?, string?, string?] = [
         sel.modId,
@@ -287,7 +297,11 @@ export function resolveSelectedModsForCategory(
     // Fallback 1: Match by Trade Stat ID (preferring same pool & affixType)
     if (!matchedMod && targetStatId) {
       const statMatches = categoryMods.filter((m) => {
-        const effectiveId = manualMappings[m.id]?.statId ?? m.tradeStatId;
+        const primaryKey = getPrimaryRepoeStatKey(m);
+        const effectiveId =
+          manualMappings[m.id]?.statId ??
+          (primaryKey ? manualMappings[getRepoeManualMappingKey(primaryKey)]?.statId : undefined) ??
+          m.tradeStatId;
         return effectiveId === targetStatId;
       });
       if (statMatches.length > 0) {

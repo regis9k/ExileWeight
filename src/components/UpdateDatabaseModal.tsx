@@ -1,10 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Database,
   Download,
   ExternalLink,
@@ -20,7 +22,13 @@ import {
   runFullDatabaseAutoFetch,
 } from '../utils/databaseAutoUpdater';
 import { loadDatabaseFromIndexedDB } from '../utils/indexedDb';
-import { parseTradeStatsJson, remapAllCategoryMods } from '../utils/statMatcher';
+import {
+  StatLookupIndex,
+  buildUnverifiedAmbiguousAudit,
+  formatAmbiguousAuditText,
+  parseTradeStatsJson,
+  remapAllCategoryMods,
+} from '../utils/statMatcher';
 import {
   DEFAULT_POB2_ESSENCE_URL,
   DEFAULT_REPOE_URL,
@@ -36,6 +44,7 @@ import {
 interface UpdateDatabaseModalProps {
   isOpen: boolean;
   database: ModDatabase;
+  statIndex: StatLookupIndex;
   manualMappings: ManualStatMappings;
   onClose: () => void;
   onDatabaseUpdated: (newDb: ModDatabase) => Promise<void>;
@@ -52,6 +61,7 @@ interface FetchStepStatus {
 export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
   isOpen,
   database,
+  statIndex,
   manualMappings,
   onClose,
   onDatabaseUpdated,
@@ -71,6 +81,7 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
     database.repoeDiagnostics ?? null
   );
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [auditCopied, setAuditCopied] = useState(false);
 
   // Plan B Manual Fallback Trade Stats Import state
   const [manualStatsText, setManualStatsText] = useState('');
@@ -85,6 +96,29 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  const ambiguousAuditEntries = useMemo(() => {
+    if (!isOpen) return [];
+    return buildUnverifiedAmbiguousAudit(database.modsByCategory, statIndex, manualMappings);
+  }, [isOpen, database.modsByCategory, statIndex, manualMappings]);
+
+  const handleCopyAudit = async () => {
+    const text = formatAmbiguousAuditText(ambiguousAuditEntries);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setAuditCopied(true);
+    window.setTimeout(() => setAuditCopied(false), 2000);
+  };
 
   if (!isOpen) return null;
 
@@ -450,9 +484,9 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
             )}
 
             {/* Collapsible RePoE & PoB2 Files Diagnostics */}
-            {(diagnostics ?? database.repoeDiagnostics) && (() => {
-              const diag = diagnostics ?? database.repoeDiagnostics!;
-              const pob2 = diag.pob2Essence;
+            {((diagnostics ?? database.repoeDiagnostics) || ambiguousAuditEntries.length > 0) && (() => {
+              const diag = diagnostics ?? database.repoeDiagnostics;
+              const pob2 = diag?.pob2Essence;
               const hasPob2Resolved = Boolean(pob2 && pob2.totalEssencesParsed > 0);
               return (
                 <div className="rounded-md bg-[#0e0e13] border border-[#22222c] overflow-hidden">
@@ -471,23 +505,32 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                       <FileSearch className="w-3.5 h-3.5 text-[#8f8c83]" />
                       <span>RePoE &amp; PoB2 Files Diagnostics</span>
                     </span>
-                    <span
-                      className={`font-mono text-[11px] truncate ${
-                        hasPob2Resolved || diag.essenceMappingFileUsed
-                          ? 'text-[#34d399]'
-                          : 'text-[#fbbf24]'
-                      }`}
-                    >
-                      {hasPob2Resolved
-                        ? `PoB2 (${pob2!.branchUsed ?? 'custom'}): ${pob2!.resolvedModCount} resolved`
-                        : diag.essenceMappingFileUsed
-                          ? `RePoE: ${diag.essenceMappingFileUsed}`
-                          : 'No Essence source loaded'}
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      {ambiguousAuditEntries.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-[#221d14] border border-[#6e5628]/80 text-[#e0b455] shrink-0">
+                          {ambiguousAuditEntries.length} ambiguous
+                        </span>
+                      )}
+                      {diag && (
+                        <span
+                          className={`font-mono text-[11px] truncate ${
+                            hasPob2Resolved || diag.essenceMappingFileUsed
+                              ? 'text-[#34d399]'
+                              : 'text-[#fbbf24]'
+                          }`}
+                        >
+                          {hasPob2Resolved
+                            ? `PoB2 (${pob2!.branchUsed ?? 'custom'}): ${pob2!.resolvedModCount} resolved`
+                            : diag.essenceMappingFileUsed
+                              ? `RePoE: ${diag.essenceMappingFileUsed}`
+                              : 'No Essence source loaded'}
+                        </span>
+                      )}
                     </span>
                   </button>
 
                   {diagnosticsOpen && (
-                    <div className="px-3 pb-3 pt-2 border-t border-[#1e1e28] text-[11px] text-[#9c9990] space-y-1.5">
+                    <div className="px-3 pb-3 pt-2 border-t border-[#1e1e28] text-[11px] text-[#9c9990] space-y-2">
                       {pob2 && (
                         <>
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -583,19 +626,106 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                         </>
                       )}
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#1c1c26]">
-                        <span>
-                          RePoE <code className="font-mono">*essence*</code> /{' '}
-                          <code className="font-mono">*crafting*</code> files
-                          {diag.rootFilesChecked ? ` (${diag.totalRootFiles} root files)` : ''}:
-                        </span>
-                        <span className="font-mono text-[#d4d1c8]">
-                          {diag.matchedEssenceOrCraftingFiles.length > 0
-                            ? diag.matchedEssenceOrCraftingFiles.join(', ')
-                            : diag.rootFilesChecked
-                              ? 'None'
-                              : 'Root listing unavailable'}
-                        </span>
+                      {diag && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#1c1c26]">
+                          <span>
+                            RePoE <code className="font-mono">*essence*</code> /{' '}
+                            <code className="font-mono">*crafting*</code> files
+                            {diag.rootFilesChecked ? ` (${diag.totalRootFiles} root files)` : ''}:
+                          </span>
+                          <span className="font-mono text-[#d4d1c8]">
+                            {diag.matchedEssenceOrCraftingFiles.length > 0
+                              ? diag.matchedEssenceOrCraftingFiles.join(', ')
+                              : diag.rootFilesChecked
+                                ? 'None'
+                                : 'Root listing unavailable'}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Compact Ambiguous Trade IDs Audit (deduplicated by unique RePoE stat ID across all categories) */}
+                      <div className="pt-2 border-t border-[#1c1c26] space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-[#e5d8b8]">
+                            Unverified Ambiguous Stats (2+ IDs){' '}
+                            <span className="font-mono text-[10.5px] text-[#9c9990]">
+                              ({ambiguousAuditEntries.length} unique across all categories)
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyAudit()}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium bg-[#1a1a24] border border-[#2f2f3f] text-[#d4d1c8] hover:border-[#c89b3c] hover:text-[#f0e6cc] transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            {auditCopied ? (
+                              <>
+                                <Check className="w-3 h-3 text-[#34d399]" />
+                                <span className="text-[#34d399]">Copied!</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3 text-[#c89b3c]" />
+                                <span>Copy Audit</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        {ambiguousAuditEntries.length === 0 ? (
+                          <div className="text-[10.5px] text-[#34d399] bg-[#10221b] border border-[#1f4d3b] rounded px-2.5 py-1.5">
+                            All multi-ID Trade stats across your loaded categories are cleanly resolved.
+                          </div>
+                        ) : (
+                          <div className="bg-[#121219] border border-[#242432] rounded max-h-56 overflow-y-auto divide-y divide-[#1d1d28]">
+                            {ambiguousAuditEntries.map((entry) => (
+                              <div key={entry.repoeStatId} className="px-2.5 py-2 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                    <code className="font-mono text-[10.5px] text-[#ecebe6] break-all">
+                                      {entry.repoeStatId}
+                                    </code>
+                                    <span
+                                      className={`px-1 py-0 rounded text-[9px] font-mono font-semibold tracking-wider shrink-0 ${
+                                        entry.isLocal
+                                          ? 'bg-[#2a2112] text-[#f5d07a] border border-[#6e5628]/80'
+                                          : 'bg-[#172133] text-[#93c5fd] border border-[#2b4269]'
+                                      }`}
+                                    >
+                                      {entry.isLocal ? 'LOCAL' : 'GLOBAL'}
+                                    </span>
+                                  </div>
+                                  <span className="font-mono text-[10px] text-[#7a7870] shrink-0">
+                                    {entry.categories.length}{' '}
+                                    {entry.categories.length === 1 ? 'cat' : 'cats'}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-[#c9c6bc]">{entry.text}</div>
+                                <div className="font-mono text-[10px] text-[#9c9990] space-y-0.5 pl-2 border-l border-[#2a2a38]">
+                                  {entry.candidates.map((cand) => {
+                                    const isActive = cand.id === entry.activeStatId;
+                                    return (
+                                      <div key={cand.id} className="leading-snug break-words">
+                                        <span className={isActive ? 'text-[#e0b455] font-semibold' : 'text-[#a6a399]'}>
+                                          {cand.id}
+                                        </span>
+                                        {isActive && (
+                                          <span className="ml-1 text-[9px] uppercase text-[#e0b455]">
+                                            (active)
+                                          </span>
+                                        )}
+                                        {cand.ref && (
+                                          <span className="text-[#78756d] ml-1.5">
+                                            · ref: {cand.ref}
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}

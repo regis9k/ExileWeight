@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { ModDefinition } from '../types/poe2';
+import { TradeStatResolutionTier } from '../utils/statMatcher';
 import {
   calculateFinalWeight,
   computeModRollSummary,
@@ -31,6 +32,8 @@ interface ModRowProps {
   resolvedStatId?: string;
   resolvedStatText?: string;
   isManualMapping: boolean;
+  resolutionTier?: TradeStatResolutionTier;
+  isAmbiguousUnverified: boolean;
   duplicateCandidateCount: number;
   vmaxOverride?: number;
   onToggle: (modId: string) => void;
@@ -67,6 +70,8 @@ export const ModRow: React.FC<ModRowProps> = ({
   resolvedStatId,
   resolvedStatText,
   isManualMapping,
+  resolutionTier,
+  isAmbiguousUnverified,
   duplicateCandidateCount,
   vmaxOverride,
   onToggle,
@@ -345,17 +350,29 @@ export const ModRow: React.FC<ModRowProps> = ({
                     type="button"
                     onClick={() => onOpenMapper(mod)}
                     aria-label={`Change Trade stat ID mapping for ${mod.text}`}
-                    title={`Trade stat: ${resolvedStatText || mod.text}\nID: ${resolvedStatId}\nClick to remap or switch Trade stat ID`}
-                    className="inline-flex items-center gap-1 text-[#78756d] hover:text-[#e0b455] transition-colors cursor-pointer"
+                    title={`Trade stat: ${resolvedStatText || mod.text}\nID: ${resolvedStatId}${
+                      resolutionTier === 'user_override'
+                        ? '\nSource: User override'
+                        : resolutionTier === 'verified_map'
+                          ? '\nSource: Verified PoE 2 mapping'
+                          : resolutionTier === 'ee2_local_hint'
+                            ? '\nSource: EE2 (Local) metadata'
+                            : ''
+                    }\nClick to inspect or switch Trade stat ID`}
+                    className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                      isManualMapping
+                        ? 'text-[#c89b3c] hover:text-[#f5d07a]'
+                        : 'text-[#78756d] hover:text-[#e0b455]'
+                    }`}
                   >
                     <Link2 className="w-3 h-3 shrink-0" />
                   </button>
-                  {duplicateCandidateCount > 1 && (
+                  {isAmbiguousUnverified && duplicateCandidateCount > 1 && (
                     <button
                       type="button"
                       onClick={() => onOpenMapper(mod)}
                       aria-label={`Switch among ${duplicateCandidateCount} matching Trade stat IDs for ${mod.text}`}
-                      title={`${duplicateCandidateCount} Trade stats share this text (${resolvedStatId} active). Click to switch IDs.`}
+                      title={`${duplicateCandidateCount} unverified Trade stats share this text (${resolvedStatId} active). Click to inspect or switch IDs.`}
                       className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold bg-[#221d14] border border-[#6e5628]/80 text-[#e0b455] hover:bg-[#312819] hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap"
                     >
                       {duplicateCandidateCount} IDs

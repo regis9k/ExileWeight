@@ -161,13 +161,18 @@ export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
     if (typeof id !== 'string' || typeof text !== 'string') return;
     const cleanId = id.trim();
     const cleanText = cleanPoe2Markup(text);
-    const cleanRef = typeof ref === 'string' && ref.trim() ? cleanPoe2Markup(ref) : undefined;
+    // Preserve raw EE2 `ref` string cleanly (keeping any `(Local)`, `(Global)`, `(Shield)` tags intact)
+    const rawRef = typeof ref === 'string' && ref.trim() ? ref.trim() : undefined;
     if (!cleanId || !cleanText) return;
 
     const existing = entryById.get(cleanId);
     if (existing) {
-      if (cleanRef && (!existing.ref || (/\(local\)|\blocal\b/i.test(cleanRef) && !/\(local\)|\blocal\b/i.test(existing.ref)))) {
-        existing.ref = cleanRef;
+      if (
+        rawRef &&
+        (!existing.ref ||
+          (/\(local\)|\blocal\b/i.test(rawRef) && !/\(local\)|\blocal\b/i.test(existing.ref)))
+      ) {
+        existing.ref = rawRef;
       }
       if (aliases && aliases.length > 0) {
         const merged = new Set(existing.aliases ?? []);
@@ -197,7 +202,7 @@ export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
       id: cleanId,
       text: cleanText,
       type: inferredType,
-      ...(cleanRef ? { ref: cleanRef } : {}),
+      ...(rawRef ? { ref: rawRef } : {}),
       ...(cleanAliases && cleanAliases.length > 0 ? { aliases: cleanAliases } : {}),
     };
     entryById.set(cleanId, entry);
@@ -420,124 +425,358 @@ function hasLocalHint(entry: TradeStatEntry): boolean {
   return false;
 }
 
-function matchSingleTemplate(
+export const REPOE_OVERRIDE_PREFIX = 'repoe::';
+
+/**
+ * Built-in verified RePoE internal `stat_id` -> canonical PoE 2 Trade stat hash (`stat_XXXXXXXXXX`).
+ * Pool prefixes (`explicit.`, `desecrated.`, `implicit.`) are applied dynamically so one verified entry
+ * resolves Base, Desecrated, Essence, Vaal Implicit, and Hybrid mods across all 28 equipment categories.
+ */
+export const VERIFIED_REPOE_TRADE_MAP: Record<string, string> = {
+  // Confirmed Local vs. Global #% increased Armour
+  'local_physical_damage_reduction_rating_+%': 'stat_1062208444',
+  'physical_damage_reduction_rating_+%': 'stat_2866361420',
+  // Confirmed Local Sceptre vs. Global #% increased Spirit
+  'local_spirit_+%': 'stat_3984865854',
+  'spirit_+%': 'stat_1416406066',
+};
+
+export type TradeStatResolutionTier =
+  | 'user_override'
+  | 'verified_map'
+  | 'ee2_local_hint'
+  | 'unique'
+  | 'unverified_ambiguous'
+  | 'fallback_stored'
+  | 'unmapped';
+
+export interface ModTradeStatMatchResult {
+  statId?: string;
+  statText?: string;
+  isManual: boolean;
+  resolutionTier: TradeStatResolutionTier;
+  primaryRepoeStatId?: string;
+  isLocal: boolean;
+}
+
+export interface ResolvedTradeStatResult extends ModTradeStatMatchResult {
+  /** Duplicate/variant Trade stats sharing the same text within the active pool */
+  samePoolCandidates: TradeStatEntry[];
+  /** All Trade stats sharing the same text across pools (same-pool first) */
+  allSameTextCandidates: TradeStatEntry[];
+  /** True ONLY when 2+ same-pool candidates remain without Tier 1/2/3 resolution */
+  isAmbiguousUnverified: boolean;
+}
+
+export interface AmbiguousStatAuditEntry {
+  repoeStatId: string;
+  isLocal: boolean;
+  text: string;
+  activeStatId: string;
+  candidates: Array<{
+    id: string;
+    text: string;
+    ref?: string;
+    type: string;
+  }>;
+  categories: string[];
+}
+
+export function getRepoeManualMappingKey(repoeStatId: string): string {
+  return `${REPOE_OVERRIDE_PREFIX}${repoeStatId}`;
+}
+
+export function extractTradeStatHash(statId: string): string | null {
+  const dotIdx = statId.indexOf('.');
+  if (dotIdx <= 0 || dotIdx >= statId.length - 1) return null;
+  return statId.slice(dotIdx + 1);
+}
+
+export function getPreferredPoolTypesForMod(mod: ModDefinition): string[] {
+  if (mod.pool === 'corrupted') return ['implicit', 'explicit', 'enchant'];
+  if (mod.pool === 'desecrated') return ['desecrated', 'explicit', 'pseudo'];
+  return ['explicit', 'desecrated', 'pseudo'];
+}
+
+/**
+ * Returns the canonical RePoE internal stat key that governs a mod's Trade stat mapping:
+ * - Single-stat mods -> `statIds[0]`
+ * - Split Hybrid mods (`mod.isHybrid`, e.g. `#% increased Armour / +# to maximum Life`) -> `statIds[0]`
+ * - Merged Essence mods (union of `local_X` + `X` for one label) -> `local_X` if local else `X`
+ * - Combined single-line multi-stat mods (e.g. `#% increased Armour and Energy Shield`) or range mods -> sorted `statIds.join('+')`
+ */
+export function getPrimaryRepoeStatKey(mod: ModDefinition): string | undefined {
+  const statIds = mod.statIds?.filter((id) => Boolean(id && id.trim()));
+  if (!statIds || statIds.length === 0) return undefined;
+  if (statIds.length === 1) return statIds[0];
+
+  // Split hybrid mod (`A / B`): Trade maps the primary constituent stat (`statIds[0]`)
+  if (mod.isHybrid) {
+    return statIds[0];
+  }
+
+  // Merged Essence mod with both local_X and X for the exact same stat text
+  if (mod.pool === 'essence' && !mod.isRangeMod) {
+    const strippedRoots = new Set(statIds.map((id) => id.replace(/^local_/i, '').toLowerCase()));
+    if (strippedRoots.size === 1) {
+      const localId = statIds.find((id) => /^local_/i.test(id));
+      const globalId = statIds.find((id) => !/^local_/i.test(id));
+      return mod.isLocal ? (localId ?? statIds[0]) : (globalId ?? statIds[0]);
+    }
+  }
+
+  // Combined single-line multi-stat (e.g. Armour & Energy Shield) or min+max range mod
+  return [...statIds].sort().join('+');
+}
+
+/**
+ * Determines whether a mod's primary mapped stat should be treated as local.
+ */
+export function isModPrimaryStatLocal(mod: ModDefinition, primaryRepoeStatId?: string): boolean {
+  if (primaryRepoeStatId) {
+    // Combined keys like `local_a+local_b` or single `local_a`
+    const parts = primaryRepoeStatId.split('+');
+    if (parts.some((p) => /^local_/i.test(p))) return true;
+    // Explicit non-local RePoE stat ID on a non-hybrid mod overrides loose text heuristics
+    if (mod.statIds && mod.statIds.length > 0 && !mod.statIds.some((id) => /^local_/i.test(id))) {
+      return Boolean(mod.isLocal);
+    }
+  }
+  return Boolean(mod.isLocal || mod.statIds?.some((id) => /^local_/i.test(id)));
+}
+
+function resolveStatHashInIndex(
+  statHash: string,
+  preferredTypes: string[],
+  index: StatLookupIndex
+): TradeStatEntry | undefined {
+  for (const pool of preferredTypes) {
+    const hit = index.byId.get(`${pool}.${statHash}`);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/**
+ * Checks Tier 1 manual user overrides (both legacy `mod.id` keys and RePoE-keyed `repoe::statId` keys).
+ * For RePoE-keyed overrides, dynamically projects the numeric stat hash across pools (`explicit.` / `desecrated.` / `implicit.`)
+ * when that hash exists in the mod's preferred Trade pool.
+ */
+export function lookupManualOverrideForMod(
+  mod: ModDefinition,
+  index: StatLookupIndex,
+  manualMappings: ManualStatMappings,
+  primaryRepoeStatId?: string
+): { statId: string; statText: string; isRepoeScoped: boolean } | null {
+  // 1a. Backwards-compatible legacy or explicit per-mod override keyed by `mod.id`
+  const direct = manualMappings[mod.id];
+  if (direct && direct.statId) {
+    return { statId: direct.statId, statText: direct.statText, isRepoeScoped: false };
+  }
+
+  // 1b. Cross-category RePoE stat ID override (`repoe::<statId>`)
+  const keyId = primaryRepoeStatId ?? getPrimaryRepoeStatKey(mod);
+  if (!keyId) return null;
+  const repoeOverride = manualMappings[getRepoeManualMappingKey(keyId)];
+  if (!repoeOverride || !repoeOverride.statId) return null;
+
+  const preferredTypes = getPreferredPoolTypesForMod(mod);
+  const hash = extractTradeStatHash(repoeOverride.statId);
+  const overrideType = repoeOverride.statId.includes('.')
+    ? repoeOverride.statId.split('.')[0].toLowerCase()
+    : 'explicit';
+
+  if (hash && overrideType !== preferredTypes[0]) {
+    const poolProjected = index.byId.get(`${preferredTypes[0]}.${hash}`);
+    if (poolProjected) {
+      return {
+        statId: poolProjected.id,
+        statText: poolProjected.text,
+        isRepoeScoped: true,
+      };
+    }
+  }
+
+  return {
+    statId: repoeOverride.statId,
+    statText: repoeOverride.statText,
+    isRepoeScoped: true,
+  };
+}
+
+interface CandidatePickResult {
+  entry: TradeStatEntry;
+  tier: 'ee2_local_hint' | 'unique' | 'unverified_ambiguous';
+}
+
+function pickBestCandidateWithTier(
+  candidates: TradeStatEntry[],
+  preferredTypes: string[],
+  preferLocal: boolean
+): CandidatePickResult | undefined {
+  if (candidates.length === 0) return undefined;
+
+  // Step 1: Select highest-priority Trade pool (e.g. `explicit` for Base, `desecrated` for Desecrated, `implicit` for Vaal)
+  let bestPoolScore = -Infinity;
+  let poolCandidates: TradeStatEntry[] = [];
+
+  for (const cand of candidates) {
+    const typeIdx = preferredTypes.indexOf(cand.type);
+    const poolScore =
+      typeIdx >= 0 ? (preferredTypes.length - typeIdx) * 10 : cand.type === 'explicit' ? 5 : 0;
+
+    if (poolScore > bestPoolScore) {
+      bestPoolScore = poolScore;
+      poolCandidates = [cand];
+    } else if (poolScore === bestPoolScore) {
+      if (!poolCandidates.some((c) => c.id === cand.id)) {
+        poolCandidates.push(cand);
+      }
+    }
+  }
+
+  if (poolCandidates.length === 0) return undefined;
+  if (poolCandidates.length === 1) {
+    return { entry: poolCandidates[0], tier: 'unique' };
+  }
+
+  // Tier 3: EE2 `ref` / `text` / `matchers` `(Local)` signal disambiguation.
+  // Only resolves cleanly when candidates genuinely split into `(Local)` vs non-`(Local)`.
+  const localTagged = poolCandidates.filter(hasLocalHint);
+  const nonLocalTagged = poolCandidates.filter((c) => !hasLocalHint(c));
+
+  if (localTagged.length > 0 && nonLocalTagged.length > 0) {
+    const chosenGroup = preferLocal ? localTagged : nonLocalTagged;
+    if (chosenGroup.length === 1) {
+      return { entry: chosenGroup[0], tier: 'ee2_local_hint' };
+    }
+    return { entry: chosenGroup[0], tier: 'unverified_ambiguous' };
+  }
+
+  // Tier 4: Safe fallback — NEVER blindly pick #2 for `local_*` stats.
+  // Default to candidate #1 and keep marked as `unverified_ambiguous` so the amber `N IDs` badge stays visible.
+  return { entry: poolCandidates[0], tier: 'unverified_ambiguous' };
+}
+
+function matchSingleTemplateWithTier(
   templateText: string,
   index: StatLookupIndex,
   preferredTypes: string[],
   isLocal: boolean
-): TradeStatEntry | undefined {
+): CandidatePickResult | undefined {
   const rawNorm = normalizeStatTemplate(templateText);
   const strippedNorm = stripLocalSuffix(rawNorm);
   const rawStem = normalizeStemTemplate(templateText);
   const strippedStem = stripLocalSuffix(rawStem);
 
-  const normCandidates: string[] = isLocal
-    ? [`${strippedNorm} (local)`, rawNorm, strippedNorm]
-    : [strippedNorm, rawNorm, `${strippedNorm} (local)`];
+  // Pass 1: Exact normalized template (including both `(Local)` and non-`(Local)` variants together
+  // so Tier 3 EE2 `(Local)` disambiguation and Tier 4 ambiguity detection see the full candidate set)
+  const strippedNormCandidates = index.byStrippedNorm.get(strippedNorm);
+  if (strippedNormCandidates && strippedNormCandidates.length > 0) {
+    const picked = pickBestCandidateWithTier(strippedNormCandidates, preferredTypes, isLocal);
+    if (picked) return picked;
+  }
 
-  const stemCandidates: string[] = isLocal
-    ? [`${strippedStem} (local)`, rawStem, strippedStem]
-    : [strippedStem, rawStem, `${strippedStem} (local)`];
-
-  // Pass 1a: Exact pool prefix + exact normalized template (strict local-first when isLocal is true)
-  if (isLocal) {
-    for (const type of preferredTypes) {
-      const localHits = index.byTypeAndNorm.get(`${type}::${strippedNorm} (local)`);
-      if (localHits && localHits.length > 0) {
-        const best = pickBestCandidate(localHits, preferredTypes, true);
-        if (best) return best;
-      }
-      const localStemHits = index.byTypeAndStem.get(`${type}::${strippedStem} (local)`);
-      if (localStemHits && localStemHits.length > 0) {
-        const best = pickBestCandidate(localStemHits, preferredTypes, true);
-        if (best) return best;
-      }
+  // Pass 2: Exact raw norm (if distinct from stripped)
+  if (rawNorm !== strippedNorm) {
+    const rawNormCandidates = index.byNorm.get(rawNorm);
+    if (rawNormCandidates && rawNormCandidates.length > 0) {
+      const picked = pickBestCandidateWithTier(rawNormCandidates, preferredTypes, isLocal);
+      if (picked) return picked;
     }
   }
 
-  for (const type of preferredTypes) {
-    for (const tpl of normCandidates) {
-      const hits = index.byTypeAndNorm.get(`${type}::${tpl}`);
-      if (hits && hits.length > 0) {
-        const best = pickBestCandidate(hits, preferredTypes, isLocal);
-        if (best) return best;
-      }
-    }
+  // Pass 3: Pluralization/synonym-tolerant stem template (stripped + raw)
+  const strippedStemCandidates = index.byStrippedStem.get(strippedStem);
+  if (strippedStemCandidates && strippedStemCandidates.length > 0) {
+    const picked = pickBestCandidateWithTier(strippedStemCandidates, preferredTypes, isLocal);
+    if (picked) return picked;
   }
 
-  // Pass 1b: Exact pool prefix + plural/synonym-tolerant stem template
-  for (const type of preferredTypes) {
-    for (const tpl of stemCandidates) {
-      const hits = index.byTypeAndStem.get(`${type}::${tpl}`);
-      if (hits && hits.length > 0) {
-        const best = pickBestCandidate(hits, preferredTypes, isLocal);
-        if (best) return best;
-      }
+  if (rawStem !== strippedStem) {
+    const rawStemCandidates = index.byStem.get(rawStem);
+    if (rawStemCandidates && rawStemCandidates.length > 0) {
+      const picked = pickBestCandidateWithTier(rawStemCandidates, preferredTypes, isLocal);
+      if (picked) return picked;
     }
-  }
-
-  // Pass 2: Any matching normalized or stemmed template, strictly scored by pool + local preference
-  for (const tpl of normCandidates) {
-    const candidates = index.byNorm.get(tpl);
-    if (candidates && candidates.length > 0) {
-      const best = pickBestCandidate(candidates, preferredTypes, isLocal);
-      if (best) return best;
-    }
-  }
-  for (const tpl of stemCandidates) {
-    const candidates = index.byStem.get(tpl);
-    if (candidates && candidates.length > 0) {
-      const best = pickBestCandidate(candidates, preferredTypes, isLocal);
-      if (best) return best;
-    }
-  }
-
-  // Pass 3: Stripped local fallback (strictly preferring (Local) if isLocal, else global)
-  const strippedCandidates =
-    index.byStrippedNorm.get(strippedNorm) ?? index.byStrippedStem.get(strippedStem);
-  if (strippedCandidates && strippedCandidates.length > 0) {
-    const best = pickBestCandidate(strippedCandidates, preferredTypes, isLocal);
-    if (best) return best;
   }
 
   return undefined;
 }
 
 /**
- * Matches a single ModDefinition to the best TradeStatEntry, prioritizing:
- * 1. User manual overrides (persisted in localStorage)
- * 2. Exact pool type + normalized template (strictly preferring "(Local)" / local ref / second identical duplicate when mod.isLocal is true)
- * 3. Pluralization/synonym-tolerant stemmed template
- * 4. For Hybrid (multi-stat) mods, matching the primary constituent stat cleanly
- * 5. Canonical token set match (self-heals raw RePoE stat IDs when stat_translations is missing)
+ * Matches a single ModDefinition to the best TradeStatEntry using a strict 4-tier priority:
+ * 1. User override (keyed by `repoe::<repoeStatId>` across categories & pools, with legacy `mod.id` fallback)
+ * 2. Built-in `VERIFIED_REPOE_TRADE_MAP` keyed by `repoeStatId` (dynamic pool prefix swap)
+ * 3. Exiled Exchange 2 `ref` / `matchers` `(Local)` signal disambiguation
+ * 4. Safe fallback to candidate #1 (never blindly picking #2 for local) flagged as `unverified_ambiguous`
  */
 export function matchModToTradeStat(
   mod: ModDefinition,
   index: StatLookupIndex,
   manualMappings: ManualStatMappings
-): { statId?: string; statText?: string; isManual: boolean } {
-  const manual = manualMappings[mod.id];
-  if (manual && manual.statId) {
-    return { statId: manual.statId, statText: manual.statText, isManual: true };
+): ModTradeStatMatchResult {
+  const primaryRepoeStatId = getPrimaryRepoeStatKey(mod);
+  const effectiveIsLocal = isModPrimaryStatLocal(mod, primaryRepoeStatId);
+
+  if (mod.isPseudo) {
+    return {
+      statId: mod.tradeStatId,
+      statText: mod.tradeStatText,
+      isManual: false,
+      resolutionTier: mod.tradeStatId ? 'unique' : 'unmapped',
+      primaryRepoeStatId,
+      isLocal: false,
+    };
   }
 
-  const preferredTypes: string[] =
-    mod.pool === 'corrupted'
-      ? ['implicit', 'explicit', 'enchant']
-      : mod.pool === 'desecrated'
-        ? ['desecrated', 'explicit', 'pseudo']
-        : ['explicit', 'desecrated', 'pseudo'];
+  // Tier 1: User manual override (legacy `mod.id` or RePoE-keyed `repoe::<statId>`)
+  const manual = lookupManualOverrideForMod(mod, index, manualMappings, primaryRepoeStatId);
+  if (manual) {
+    return {
+      statId: manual.statId,
+      statText: manual.statText,
+      isManual: true,
+      resolutionTier: 'user_override',
+      primaryRepoeStatId,
+      isLocal: effectiveIsLocal,
+    };
+  }
 
-  const effectiveIsLocal =
-    mod.isLocal || Boolean(mod.statIds?.some((id) => /^local_/i.test(id)));
+  const preferredTypes = getPreferredPoolTypesForMod(mod);
 
-  // Try full mod text first (handles single-stat mods and combined Trade stats like Armour & Evasion)
-  const fullHit = matchSingleTemplate(mod.text, index, preferredTypes, effectiveIsLocal);
+  // Tier 2: Built-in verified RePoE -> Trade hash dictionary (`VERIFIED_REPOE_TRADE_MAP`)
+  if (primaryRepoeStatId) {
+    const verifiedHash = VERIFIED_REPOE_TRADE_MAP[primaryRepoeStatId];
+    if (verifiedHash) {
+      const verifiedHit = resolveStatHashInIndex(verifiedHash, preferredTypes, index);
+      if (verifiedHit) {
+        return {
+          statId: verifiedHit.id,
+          statText: verifiedHit.text,
+          isManual: false,
+          resolutionTier: 'verified_map',
+          primaryRepoeStatId,
+          isLocal: effectiveIsLocal,
+        };
+      }
+    }
+  }
+
+  // Tier 3 & 4: Full mod text match (handles single-stat mods and combined Trade stats like Armour & Evasion)
+  const fullHit = matchSingleTemplateWithTier(mod.text, index, preferredTypes, effectiveIsLocal);
   if (fullHit) {
-    return { statId: fullHit.id, statText: fullHit.text, isManual: false };
+    return {
+      statId: fullHit.entry.id,
+      statText: fullHit.entry.text,
+      isManual: false,
+      resolutionTier: fullHit.tier,
+      primaryRepoeStatId,
+      isLocal: effectiveIsLocal,
+    };
   }
 
-  // For Hybrid (multi-stat) mods (e.g. `#% increased Physical Damage / +# to Accuracy Rating`),
+  // For Hybrid (multi-stat) mods (e.g. `#% increased Armour / +# to maximum Life`),
   // match the primary constituent stat line cleanly
   const subLines =
     mod.statTexts && mod.statTexts.length >= 2
@@ -546,10 +785,50 @@ export function matchModToTradeStat(
         ? mod.text.split(' / ').map((s) => s.trim()).filter(Boolean)
         : [];
 
-  for (const subText of subLines) {
-    const subHit = matchSingleTemplate(subText, index, preferredTypes, effectiveIsLocal);
+  for (let i = 0; i < subLines.length; i++) {
+    const subText = subLines[i];
+    const subRepoeId = mod.statIds && mod.statIds[i] ? mod.statIds[i] : primaryRepoeStatId;
+    const subIsLocal = isModPrimaryStatLocal(mod, subRepoeId);
+
+    // Check Tier 1/2 specifically for secondary subline if primary subline didn't exist in Trade
+    if (i > 0 && subRepoeId) {
+      const subManual = lookupManualOverrideForMod(mod, index, manualMappings, subRepoeId);
+      if (subManual) {
+        return {
+          statId: subManual.statId,
+          statText: subManual.statText,
+          isManual: true,
+          resolutionTier: 'user_override',
+          primaryRepoeStatId: subRepoeId,
+          isLocal: subIsLocal,
+        };
+      }
+      const subVerifiedHash = VERIFIED_REPOE_TRADE_MAP[subRepoeId];
+      if (subVerifiedHash) {
+        const subVerifiedHit = resolveStatHashInIndex(subVerifiedHash, preferredTypes, index);
+        if (subVerifiedHit) {
+          return {
+            statId: subVerifiedHit.id,
+            statText: subVerifiedHit.text,
+            isManual: false,
+            resolutionTier: 'verified_map',
+            primaryRepoeStatId: subRepoeId,
+            isLocal: subIsLocal,
+          };
+        }
+      }
+    }
+
+    const subHit = matchSingleTemplateWithTier(subText, index, preferredTypes, subIsLocal);
     if (subHit) {
-      return { statId: subHit.id, statText: subHit.text, isManual: false };
+      return {
+        statId: subHit.entry.id,
+        statText: subHit.entry.text,
+        isManual: false,
+        resolutionTier: subHit.tier,
+        primaryRepoeStatId: subRepoeId,
+        isLocal: subIsLocal,
+      };
     }
   }
 
@@ -561,67 +840,44 @@ export function matchModToTradeStat(
     const tokenKey = tokens.join('|');
     const tokCandidates = index.byTokenKey.get(tokenKey);
     if (tokCandidates && tokCandidates.length > 0) {
-      const best = pickBestCandidate(tokCandidates, preferredTypes, effectiveIsLocal);
-      if (best) {
-        return { statId: best.id, statText: best.text, isManual: false };
+      const picked = pickBestCandidateWithTier(tokCandidates, preferredTypes, effectiveIsLocal);
+      if (picked) {
+        return {
+          statId: picked.entry.id,
+          statText: picked.entry.text,
+          isManual: false,
+          resolutionTier: picked.tier,
+          primaryRepoeStatId,
+          isLocal: effectiveIsLocal,
+        };
       }
     }
   }
 
   // Preserve pre-bundled tradeStatId if no new index matches (e.g. starter mode)
   if (mod.tradeStatId) {
-    return { statId: mod.tradeStatId, statText: mod.tradeStatText ?? mod.text, isManual: false };
+    return {
+      statId: mod.tradeStatId,
+      statText: mod.tradeStatText ?? mod.text,
+      isManual: false,
+      resolutionTier: 'fallback_stored',
+      primaryRepoeStatId,
+      isLocal: effectiveIsLocal,
+    };
   }
 
-  return { statId: undefined, statText: undefined, isManual: false };
-}
-
-function pickBestCandidate(
-  candidates: TradeStatEntry[],
-  preferredTypes: string[],
-  preferLocal: boolean
-): TradeStatEntry | undefined {
-  let bestScore = -Infinity;
-  let tiedBest: TradeStatEntry[] = [];
-
-  for (const cand of candidates) {
-    let score = 0;
-    const typeIdx = preferredTypes.indexOf(cand.type);
-    if (typeIdx >= 0) {
-      score += (preferredTypes.length - typeIdx) * 10;
-    } else if (cand.type === 'explicit') {
-      score += 5;
-    }
-
-    const isLocalEntry = hasLocalHint(cand);
-    // Strict Local vs Global prioritization when `(Local)` / local `ref` hint is present
-    if (preferLocal) {
-      score += isLocalEntry ? 30 : -15;
-    } else {
-      score += !isLocalEntry ? 30 : -15;
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      tiedBest = [cand];
-    } else if (score === bestScore) {
-      tiedBest.push(cand);
-    }
-  }
-
-  if (tiedBest.length === 0) return undefined;
-
-  // Disambiguate identical-text duplicate stats without `(Local)` hints (e.g., `#% increased Spirit`
-  // where Trade's first `explicit` entry is global and the second entry is local for Sceptres).
-  if (preferLocal && tiedBest.length >= 2 && !hasLocalHint(tiedBest[0])) {
-    return tiedBest[1];
-  }
-
-  return tiedBest[0];
+  return {
+    statId: undefined,
+    statText: undefined,
+    isManual: false,
+    resolutionTier: 'unmapped',
+    primaryRepoeStatId,
+    isLocal: effectiveIsLocal,
+  };
 }
 
 export interface MatchingTradeCandidatesResult {
-  /** Duplicate/variant Trade stats sharing the same text within the mod's active pool type (drives the `N IDs` badge) */
+  /** Duplicate/variant Trade stats sharing the same text within the mod's active pool type */
   samePoolCandidates: TradeStatEntry[];
   /** All Trade stats sharing the same text across pools, ordered same-pool first (drives the modal's Matching Candidates section) */
   allSameTextCandidates: TradeStatEntry[];
@@ -629,7 +885,7 @@ export interface MatchingTradeCandidatesResult {
 
 /**
  * Finds all imported Trade stats matching a mod's template text (preserving all duplicate identical-label IDs
- * such as global vs. local Sceptre `#% increased Spirit`).
+ * such as global vs. local `#% increased Spirit` or `#% increased Armour`).
  */
 export function findMatchingTradeCandidates(
   mod: ModDefinition,
@@ -699,6 +955,143 @@ export function findMatchingTradeCandidates(
     samePoolCandidates,
     allSameTextCandidates: [...samePoolCandidates, ...otherPoolCandidates],
   };
+}
+
+/**
+ * Live 4-tier runtime resolver for UI components (ModRow, SelectedModsStrip, StatIdMapperModal, Trade Payload).
+ * Immediately reflects `VERIFIED_REPOE_TRADE_MAP` and `repoe::` manual overrides across all 28 categories
+ * even on already-cached IndexedDB databases.
+ */
+export function resolveModTradeStat(
+  mod: ModDefinition,
+  index: StatLookupIndex,
+  manualMappings: ManualStatMappings
+): ResolvedTradeStatResult {
+  const match = matchModToTradeStat(mod, index, manualMappings);
+  if (mod.isPseudo || !match.statId) {
+    return {
+      ...match,
+      samePoolCandidates: [],
+      allSameTextCandidates: [],
+      isAmbiguousUnverified: false,
+    };
+  }
+
+  const candidates = findMatchingTradeCandidates(mod, index, match.statId);
+  const isAmbiguousUnverified =
+    match.resolutionTier === 'unverified_ambiguous' && candidates.samePoolCandidates.length > 1;
+
+  return {
+    ...match,
+    samePoolCandidates: candidates.samePoolCandidates,
+    allSameTextCandidates: candidates.allSameTextCandidates,
+    isAmbiguousUnverified,
+  };
+}
+
+/**
+ * Scans all categories and returns a deduplicated list of unverified ambiguous Trade stats
+ * (Tier 4 stats with 2+ same-pool candidates lacking a user override, verified map entry, or EE2 `(Local)` signal),
+ * keyed by unique `repoeStatId`.
+ */
+export function buildUnverifiedAmbiguousAudit(
+  modsByCategory: Record<string, ModDefinition[]>,
+  index: StatLookupIndex,
+  manualMappings: ManualStatMappings
+): AmbiguousStatAuditEntry[] {
+  const byRepoeId = new Map<
+    string,
+    {
+      repoeStatId: string;
+      isLocal: boolean;
+      text: string;
+      activeStatId: string;
+      candidates: Array<{ id: string; text: string; ref?: string; type: string }>;
+      categorySet: Set<string>;
+    }
+  >();
+
+  for (const [catId, mods] of Object.entries(modsByCategory)) {
+    for (const mod of mods) {
+      if (mod.isPseudo) continue;
+      const resolved = resolveModTradeStat(mod, index, manualMappings);
+      if (!resolved.isAmbiguousUnverified || !resolved.statId) continue;
+
+      const repoeId = resolved.primaryRepoeStatId ?? getPrimaryRepoeStatKey(mod) ?? mod.text;
+      const existing = byRepoeId.get(repoeId);
+      if (existing) {
+        existing.categorySet.add(catId);
+        // Prefer displaying a clean non-hybrid text label if we previously saw a hybrid
+        if (existing.text.includes(' / ') && !mod.text.includes(' / ')) {
+          existing.text = mod.text;
+        }
+      } else {
+        const displayText =
+          mod.isHybrid && mod.statTexts && mod.statTexts[0]
+            ? mod.statTexts[0]
+            : mod.text;
+        byRepoeId.set(repoeId, {
+          repoeStatId: repoeId,
+          isLocal: resolved.isLocal,
+          text: displayText,
+          activeStatId: resolved.statId,
+          candidates: resolved.samePoolCandidates.map((c) => ({
+            id: c.id,
+            text: c.text,
+            ...(c.ref ? { ref: c.ref } : {}),
+            type: c.type,
+          })),
+          categorySet: new Set([catId]),
+        });
+      }
+    }
+  }
+
+  return Array.from(byRepoeId.values())
+    .map((item) => ({
+      repoeStatId: item.repoeStatId,
+      isLocal: item.isLocal,
+      text: item.text,
+      activeStatId: item.activeStatId,
+      candidates: item.candidates,
+      categories: Array.from(item.categorySet).sort(),
+    }))
+    .sort((a, b) => {
+      if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1;
+      return a.repoeStatId.localeCompare(b.repoeStatId);
+    });
+}
+
+/**
+ * Formats the deduplicated ambiguous Trade stats audit as concise plain text for copying.
+ */
+export function formatAmbiguousAuditText(entries: AmbiguousStatAuditEntry[]): string {
+  if (entries.length === 0) {
+    return 'ExileWeight Ambiguous Trade Stats Audit: 0 unverified ambiguous stats remaining.';
+  }
+
+  const lines: string[] = [
+    `ExileWeight Unverified Ambiguous Trade Stats Audit (${entries.length} unique RePoE stat IDs)`,
+    '------------------------------------------------------------------------',
+  ];
+
+  entries.forEach((entry, idx) => {
+    const scope = entry.isLocal ? 'LOCAL' : 'GLOBAL';
+    const catCount = entry.categories.length;
+    lines.push(
+      `${idx + 1}. ${entry.repoeStatId} [${scope}] — "${entry.text}" (${catCount} ${
+        catCount === 1 ? 'category' : 'categories'
+      })`
+    );
+    lines.push(`   Active: ${entry.activeStatId}`);
+    lines.push('   Candidates:');
+    for (const c of entry.candidates) {
+      const refPart = c.ref ? ` | ref: ${c.ref}` : '';
+      lines.push(`     - ${c.id}${refPart}`);
+    }
+  });
+
+  return lines.join('\n');
 }
 
 /**

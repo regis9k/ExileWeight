@@ -7,7 +7,7 @@ import {
   SelectedModConfig,
   VmaxOverrides,
 } from '../types/poe2';
-import { StatLookupIndex, findMatchingTradeCandidates } from '../utils/statMatcher';
+import { StatLookupIndex, resolveModTradeStat } from '../utils/statMatcher';
 import { ModRow } from './ModRow';
 
 interface ModListSectionsProps {
@@ -89,12 +89,10 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
 
   const renderModRow = (mod: ModDefinition) => {
     const sel = selectedMap.get(mod.id);
-    const manual = manualMappings[mod.id];
-    const resolvedStatId = manual?.statId ?? mod.tradeStatId;
-    const resolvedStatText = manual?.statText ?? mod.tradeStatText;
-    const duplicateCandidateCount = resolvedStatId
-      ? findMatchingTradeCandidates(mod, statIndex, resolvedStatId).samePoolCandidates.length
-      : 0;
+    const resolved = resolveModTradeStat(mod, statIndex, manualMappings);
+    const resolvedStatId = resolved.statId;
+    const resolvedStatText = resolved.statText;
+    const duplicateCandidateCount = resolved.samePoolCandidates.length;
 
     return (
       <ModRow
@@ -108,7 +106,9 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
         reqMin={sel?.reqMin ?? ''}
         resolvedStatId={resolvedStatId}
         resolvedStatText={resolvedStatText}
-        isManualMapping={Boolean(manual?.statId)}
+        isManualMapping={resolved.isManual}
+        resolutionTier={resolved.resolutionTier}
+        isAmbiguousUnverified={resolved.isAmbiguousUnverified}
         duplicateCandidateCount={duplicateCandidateCount}
         vmaxOverride={vmaxOverrides[mod.id]}
         onToggle={onToggleMod}

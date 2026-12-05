@@ -106,7 +106,13 @@ import {
   encodeSharedSetupToHash,
   resolveSelectedModsForCategory,
 } from './utils/shareSetup';
-import { buildStatLookupIndex, findMatchingTradeCandidates } from './utils/statMatcher';
+import {
+  buildStatLookupIndex,
+  getPreferredPoolTypesForMod,
+  getPrimaryRepoeStatKey,
+  getRepoeManualMappingKey,
+  resolveModTradeStat,
+} from './utils/statMatcher';
 import {
   RequiredFilterEntry,
   WeightedFilterEntry,
@@ -341,7 +347,7 @@ export default function App() {
             required: sel.required,
             reqMin: sel.reqMin,
             tradeStatId: oldMod
-              ? manualMappingsRef.current[oldMod.id]?.statId ?? oldMod.tradeStatId
+              ? resolveModTradeStat(oldMod, buildStatLookupIndex(prevDb.tradeStats), manualMappingsRef.current).statId
               : undefined,
             pool: oldMod?.pool,
             affixType: oldMod?.affixType,
@@ -621,11 +627,9 @@ export default function App() {
       if (!mod) continue;
       const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
       if (summary.availableTiers.length === 0) continue;
-      const manual = manualMappings[mod.id];
-      const resolvedStatId = manual?.statId ?? mod.tradeStatId;
-      const duplicateCandidateCount = resolvedStatId
-        ? findMatchingTradeCandidates(mod, statLookupIndex, resolvedStatId).samePoolCandidates.length
-        : 0;
+      const resolved = resolveModTradeStat(mod, statLookupIndex, manualMappings);
+      const resolvedStatId = resolved.statId;
+      const duplicateCandidateCount = resolved.samePoolCandidates.length;
       result.push({
         mod,
         multiplier: sel.multiplier,
@@ -634,6 +638,7 @@ export default function App() {
         reqMin: sel.reqMin ?? '',
         resolvedStatId,
         duplicateCandidateCount,
+        isAmbiguousUnverified: resolved.isAmbiguousUnverified,
       });
     }
     return result;
@@ -833,11 +838,10 @@ export default function App() {
 
   const activeMappedCount = mappedSelectedEntries.length + requiredConstraintData.requiredOnlyCount;
 
-  // Matching same-text candidates for the currently open Stat ID Mapper modal
-  const mappingModCandidates = useMemo(() => {
-    if (!mappingMod) return [];
-    const currentId = manualMappings[mappingMod.id]?.statId ?? mappingMod.tradeStatId;
-    return findMatchingTradeCandidates(mappingMod, statLookupIndex, currentId).allSameTextCandidates;
+  // Live 4-tier resolution & matching same-text candidates for the currently open Stat ID Mapper modal
+  const mappingModResolved = useMemo(() => {
+    if (!mappingMod) return null;
+    return resolveModTradeStat(mappingMod, statLookupIndex, manualMappings);
   }, [mappingMod, manualMappings, statLookupIndex]);
 
   // Handlers
@@ -975,17 +979,37 @@ export default function App() {
     showLeagueToast('success', `Added and selected custom league "${clean}".`, 3000);
   };
 
-  const handleAssignManualStat = (modId: string, stat: TradeStatEntry) => {
-    setManualMappings((prev) => ({
-      ...prev,
-      [modId]: { statId: stat.id, statText: stat.text },
-    }));
-  };
+  const handleAssignManualStat = (mod: ModDefinition, stat: TradeStatEntry) => {
+    const primaryRepoeKey = getPrimaryRepoeStatKey(mod);
+    const expectedPoolType = getPreferredPoolTypesForMod(mod)[0];
+    const statPoolType = (stat.type || (stat.id.includes('.') ? stat.id.split('.')[0] : 'explicit')).toLowerCase();
 
-  const handleClearManualMapping = (modId: string) => {
     setManualMappings((prev) => {
       const next = { ...prev };
-      delete next[modId];
+      // Store overrides keyed by RePoE internal stat_id when mapping within the mod's pool so all 28 categories
+      // and hybrids sharing this RePoE stat inherit the fix automatically.
+      // Fall back to `mod.id` only when the mod has no RePoE stat ID (custom/starter) or the user explicitly picked a cross-pool ID.
+      if (primaryRepoeKey && statPoolType === expectedPoolType) {
+        delete next[mod.id];
+        next[getRepoeManualMappingKey(primaryRepoeKey)] = {
+          statId: stat.id,
+          statText: stat.text,
+        };
+      } else {
+        next[mod.id] = { statId: stat.id, statText: stat.text };
+      }
+      return next;
+    });
+  };
+
+  const handleClearManualMapping = (mod: ModDefinition) => {
+    const primaryRepoeKey = getPrimaryRepoeStatKey(mod);
+    setManualMappings((prev) => {
+      const next = { ...prev };
+      delete next[mod.id];
+      if (primaryRepoeKey) {
+        delete next[getRepoeManualMappingKey(primaryRepoeKey)];
+      }
       return next;
     });
   };
@@ -1879,6 +1903,7 @@ export default function App() {
       <UpdateDatabaseModal
         isOpen={updateModalOpen}
         database={database}
+        statIndex={statLookupIndex}
         manualMappings={manualMappings}
         onClose={() => setUpdateModalOpen(false)}
         onDatabaseUpdated={handleDatabaseUpdated}
@@ -1888,14 +1913,11 @@ export default function App() {
 
       <StatIdMapperModal
         mod={mappingMod}
-        currentStatId={
-          mappingMod
-            ? manualMappings[mappingMod.id]?.statId ?? mappingMod.tradeStatId
-            : undefined
-        }
-        isManual={Boolean(mappingMod && manualMappings[mappingMod.id]?.statId)}
+        currentStatId={mappingModResolved?.statId}
+        isManual={Boolean(mappingModResolved?.isManual)}
+        resolutionTier={mappingModResolved?.resolutionTier}
         tradeStats={database.tradeStats}
-        matchingCandidates={mappingModCandidates}
+        matchingCandidates={mappingModResolved?.allSameTextCandidates ?? []}
         onClose={() => setMappingMod(null)}
         onSelectStat={handleAssignManualStat}
         onClearManualMapping={handleClearManualMapping}

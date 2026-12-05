@@ -1,24 +1,57 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, RotateCcw, Search, X } from 'lucide-react';
 import { ModDefinition, TradeStatEntry } from '../types/poe2';
+import { TradeStatResolutionTier, getPrimaryRepoeStatKey } from '../utils/statMatcher';
 
 interface StatIdMapperModalProps {
   mod: ModDefinition | null;
   currentStatId?: string;
   isManual: boolean;
+  resolutionTier?: TradeStatResolutionTier;
   tradeStats: TradeStatEntry[];
   matchingCandidates?: TradeStatEntry[];
   onClose: () => void;
-  onSelectStat: (modId: string, stat: TradeStatEntry) => void;
-  onClearManualMapping: (modId: string) => void;
+  onSelectStat: (mod: ModDefinition, stat: TradeStatEntry) => void;
+  onClearManualMapping: (mod: ModDefinition) => void;
 }
 
 const POOL_TYPE_FILTERS = ['all', 'explicit', 'desecrated', 'pseudo', 'implicit', 'enchant'];
+
+function formatResolutionBadge(tier?: TradeStatResolutionTier): {
+  label: string;
+  className: string;
+} | null {
+  switch (tier) {
+    case 'user_override':
+      return {
+        label: 'Override',
+        className: 'bg-[#c89b3c]/20 border-[#c89b3c]/60 text-[#f5d07a]',
+      };
+    case 'verified_map':
+      return {
+        label: 'Verified',
+        className: 'bg-[#0f2920] border-[#1f5c45] text-[#6ee7b7]',
+      };
+    case 'ee2_local_hint':
+      return {
+        label: 'EE2 Local',
+        className: 'bg-[#12253a] border-[#254d78] text-[#93c5fd]',
+      };
+    case 'unverified_ambiguous':
+      return {
+        label: 'Unverified',
+        className: 'bg-[#2a2112] border-[#78591a] text-[#fbbf24]',
+      };
+    default:
+      return null;
+  }
+}
 
 export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
   mod,
   currentStatId,
   isManual,
+  resolutionTier,
   tradeStats,
   matchingCandidates = [],
   onClose,
@@ -71,6 +104,10 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
 
   if (!mod) return null;
 
+  const repoeStatIds = mod.statIds?.filter((id) => Boolean(id && id.trim())) ?? [];
+  const primaryRepoeKey = getPrimaryRepoeStatKey(mod);
+  const tierBadge = formatResolutionBadge(resolutionTier);
+
   return (
     <div
       role="dialog"
@@ -79,12 +116,39 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
     >
       <div className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-xl border border-[#2d2d39] bg-[#131318] shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#24242f]">
-          <div className="min-w-0 pr-3">
+        <div className="flex items-start justify-between px-5 py-3.5 border-b border-[#24242f]">
+          <div className="min-w-0 pr-3 space-y-1">
             <h2 id="map-stat-id-title" className="font-display text-sm font-semibold text-[#f0e6cc]">
               Map PoE 2 Trade Stat ID
             </h2>
-            <p className="text-xs text-[#b7b4aa] mt-0.5 truncate">{mod.text}</p>
+            <p className="text-xs text-[#d4d1c8] truncate">{mod.text}</p>
+            {repoeStatIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#7a7870]">
+                  RePoE:
+                </span>
+                {repoeStatIds.map((statId) => {
+                  const isLocalStat = /^local_/i.test(statId);
+                  return (
+                    <span
+                      key={statId}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#181822] border border-[#2a2a38] text-[10.5px] font-mono text-[#c9c6bc]"
+                    >
+                      <span className="break-all">{statId}</span>
+                      <span
+                        className={`px-1 py-0 rounded text-[9px] font-semibold tracking-wider ${
+                          isLocalStat
+                            ? 'bg-[#2a2112] text-[#f5d07a] border border-[#6e5628]/80'
+                            : 'bg-[#172133] text-[#93c5fd] border border-[#2b4269]'
+                        }`}
+                      >
+                        {isLocalStat ? 'LOCAL' : 'GLOBAL'}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -98,15 +162,24 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
 
         <div className="p-4 border-b border-[#22222c] space-y-2.5 bg-[#101015]">
           {currentStatId && (
-            <div className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded bg-[#181820] border border-[#2a2a36]">
-              <span className="truncate text-[#b7b4aa]">
-                Current: <code className="font-mono text-[#e0b455]">{currentStatId}</code>
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded bg-[#181820] border border-[#2a2a36]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="truncate text-[#b7b4aa]">
+                  Current: <code className="font-mono text-[#e0b455]">{currentStatId}</code>
+                </span>
+                {tierBadge && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold shrink-0 ${tierBadge.className}`}
+                  >
+                    {tierBadge.label}
+                  </span>
+                )}
+              </div>
               {isManual && (
                 <button
                   type="button"
                   onClick={() => {
-                    onClearManualMapping(mod.id);
+                    onClearManualMapping(mod);
                     onClose();
                   }}
                   className="inline-flex items-center gap-1 text-[11px] text-[#fca5a5] hover:underline cursor-pointer shrink-0"
@@ -118,6 +191,12 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
             </div>
           )}
 
+          {primaryRepoeKey && (
+            <p className="text-[11px] text-[#85827a] leading-snug">
+              Overrides are keyed by <code className="font-mono text-[#b7b4aa]">{primaryRepoeKey}</code> — choosing an ID updates all equipment categories &amp; hybrids sharing this RePoE stat.
+            </p>
+          )}
+
           <div className="relative">
             <Search className="w-4 h-4 text-[#7a7870] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -125,7 +204,7 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search Trade stats by text or stat_id..."
+              placeholder="Search Trade stats by text, stat_id, or EE2 ref..."
               aria-label="Search imported Trade stats"
               className="w-full pl-9 pr-3 py-2 text-xs rounded bg-[#0c0c10] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
             />
@@ -172,7 +251,7 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
                       key={stat.id}
                       type="button"
                       onClick={() => {
-                        onSelectStat(mod.id, stat);
+                        onSelectStat(mod, stat);
                         onClose();
                       }}
                       className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
@@ -192,10 +271,12 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
                         </div>
                         <div className="text-[11px] font-mono text-[#c8b893] truncate mt-0.5 pl-6">
                           {stat.id}
-                          {stat.ref && stat.ref.toLowerCase() !== stat.text.toLowerCase() && (
-                            <span className="text-[#85827a] ml-2">· ref: {stat.ref}</span>
-                          )}
                         </div>
+                        {stat.ref && (
+                          <div className="text-[10.5px] font-mono text-[#85827a] truncate mt-0.5 pl-6">
+                            ref: {stat.ref}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase bg-[#1e1e28] text-[#b7b4aa] border border-[#2f2f3d]">
@@ -229,7 +310,7 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
                     key={stat.id}
                     type="button"
                     onClick={() => {
-                      onSelectStat(mod.id, stat);
+                      onSelectStat(mod, stat);
                       onClose();
                     }}
                     className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#1c1c25] transition-colors cursor-pointer ${
@@ -241,6 +322,11 @@ export const StatIdMapperModal: React.FC<StatIdMapperModalProps> = ({
                       <div className="text-[11px] font-mono text-[#7a7870] truncate mt-0.5">
                         {stat.id}
                       </div>
+                      {stat.ref && (
+                        <div className="text-[10.5px] font-mono text-[#6a6860] truncate mt-0.5">
+                          ref: {stat.ref}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="text-[10px] font-mono uppercase text-[#9c9990]">
