@@ -1,5 +1,5 @@
 import { POE2_CATEGORIES } from './categories';
-import { ModDatabase, ModDefinition, TradeStatEntry } from '../types/poe2';
+import { BaseItemEntry, ModDatabase, ModDefinition, TradeStatEntry } from '../types/poe2';
 
 /**
  * Real official Path of Exile 2 Trade API stat IDs for the Starter Demo catalog.
@@ -880,6 +880,52 @@ const STARTER_BOOTS_MODS: ModDefinition[] = [
   },
 ];
 
+const STARTER_BASES_BY_CATEGORY: Record<string, BaseItemEntry[]> = {
+  'armour.gloves': [
+    { name: 'Stocky Mitts', dropLevel: 1, defenseSubtype: 'str', sortPower: 22, summary: 'Lvl 1 · 22 AR' },
+    { name: 'Suede Bracers', dropLevel: 1, defenseSubtype: 'dex', sortPower: 20, summary: 'Lvl 1 · 20 EV' },
+    { name: 'Torn Gloves', dropLevel: 1, defenseSubtype: 'int', sortPower: 11, summary: 'Lvl 1 · 11 ES' },
+    { name: 'Riveted Mitts', dropLevel: 16, defenseSubtype: 'str', sortPower: 58, summary: 'Lvl 16 · 58 AR' },
+    { name: 'Ringmail Gauntlets', dropLevel: 26, defenseSubtype: 'str_dex', sortPower: 76, summary: 'Lvl 26 · 38 AR / 38 EV' },
+    { name: 'Tempered Mitts', dropLevel: 33, defenseSubtype: 'str', sortPower: 98, summary: 'Lvl 33 · 98 AR' },
+    { name: 'Moulded Mitts', dropLevel: 45, defenseSubtype: 'str', sortPower: 132, summary: 'Lvl 45 · 132 AR' },
+    { name: 'Expert Riveted Mitts', dropLevel: 54, defenseSubtype: 'str', sortPower: 164, summary: 'Lvl 54 · 164 AR' },
+    { name: 'Expert Spined Bracers', dropLevel: 58, defenseSubtype: 'dex', sortPower: 158, summary: 'Lvl 58 · 158 EV' },
+    { name: 'Expert Sombre Gloves', dropLevel: 60, defenseSubtype: 'int', sortPower: 74, summary: 'Lvl 60 · 74 ES' },
+    { name: 'Expert Moulded Mitts', dropLevel: 72, defenseSubtype: 'str', sortPower: 214, summary: 'Lvl 72 · 214 AR' },
+  ],
+  'armour.boots': [
+    { name: 'Rough Greaves', dropLevel: 1, defenseSubtype: 'str', sortPower: 24, summary: 'Lvl 1 · 24 AR' },
+    { name: 'Rawhide Boots', dropLevel: 1, defenseSubtype: 'dex', sortPower: 22, summary: 'Lvl 1 · 22 EV' },
+    { name: 'Straw Sandals', dropLevel: 1, defenseSubtype: 'int', sortPower: 12, summary: 'Lvl 1 · 12 ES' },
+    { name: 'Iron Greaves', dropLevel: 16, defenseSubtype: 'str', sortPower: 64, summary: 'Lvl 16 · 64 AR' },
+    { name: 'Bronze Greaves', dropLevel: 33, defenseSubtype: 'str', sortPower: 108, summary: 'Lvl 33 · 108 AR' },
+    { name: 'Expert Iron Greaves', dropLevel: 54, defenseSubtype: 'str', sortPower: 178, summary: 'Lvl 54 · 178 AR' },
+    { name: 'Expert Lizardscale Boots', dropLevel: 58, defenseSubtype: 'dex', sortPower: 172, summary: 'Lvl 58 · 172 EV' },
+    { name: 'Expert Silk Slippers', dropLevel: 62, defenseSubtype: 'int', sortPower: 82, summary: 'Lvl 62 · 82 ES' },
+    { name: 'Expert Stone Greaves', dropLevel: 72, defenseSubtype: 'str', sortPower: 230, summary: 'Lvl 72 · 230 AR' },
+  ],
+  'weapon.bow': [
+    { name: 'Crude Bow', dropLevel: 1, sortPower: 11, summary: 'Lvl 1 · 6-12 dmg' },
+    { name: 'Shortbow', dropLevel: 5, sortPower: 16, summary: 'Lvl 5 · 8-18 dmg' },
+    { name: 'Warden Bow', dropLevel: 16, sortPower: 31, summary: 'Lvl 16 · 16-34 dmg' },
+    { name: 'Composite Bow', dropLevel: 28, sortPower: 48, summary: 'Lvl 28 · 24-52 dmg' },
+    { name: 'Dualstring Bow', dropLevel: 45, sortPower: 74, summary: 'Lvl 45 · 34-68 dmg' },
+    { name: 'Expert Zealot Bow', dropLevel: 62, sortPower: 108, summary: 'Lvl 62 · 52-94 dmg' },
+    { name: 'Expert Dualstring Bow', dropLevel: 78, sortPower: 132, summary: 'Lvl 78 · 61-114 dmg' },
+  ],
+  'accessory.ring': [
+    { name: 'Iron Ring', dropLevel: 1, sortPower: 0, summary: 'Lvl 1' },
+    { name: 'Lazuli Ring', dropLevel: 1, sortPower: 0, summary: 'Lvl 1' },
+    { name: 'Ruby Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8' },
+    { name: 'Sapphire Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8' },
+    { name: 'Topaz Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8' },
+    { name: 'Amethyst Ring', dropLevel: 20, sortPower: 0, summary: 'Lvl 20' },
+    { name: 'Prismatic Ring', dropLevel: 35, sortPower: 0, summary: 'Lvl 35' },
+    { name: 'Breach Ring', dropLevel: 65, sortPower: 0, summary: 'Lvl 65' },
+  ],
+};
+
 export function createStarterDatabase(): ModDatabase {
   const starterCategoryIds = new Set(['armour.gloves', 'armour.boots', 'weapon.bow', 'accessory.ring']);
   const categories = POE2_CATEGORIES.filter((c) => starterCategoryIds.has(c.id));
@@ -895,6 +941,7 @@ export function createStarterDatabase(): ModDatabase {
       'weapon.bow': STARTER_BOW_MODS,
       'accessory.ring': STARTER_RING_MODS,
     },
+    basesByCategory: STARTER_BASES_BY_CATEGORY,
     tradeStats: STARTER_TRADE_STATS,
     emptyPrefixStatId: 'pseudo.pseudo_number_of_empty_prefix_mods',
     emptySuffixStatId: 'pseudo.pseudo_number_of_empty_suffix_mods',

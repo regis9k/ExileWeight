@@ -72,6 +72,7 @@ export const DEFAULT_QUICK_FILTERS: QuickTradeFilters = {
   minEvasion: '',
   minEnergyShield: '',
   minSpirit: '',
+  minSockets: '',
   maxReqLvl: '',
   maxReqStr: '',
   maxReqDex: '',
@@ -96,6 +97,7 @@ export function normalizeQuickTradeFilters(
     minEvasion: typeof raw?.minEvasion === 'string' ? raw.minEvasion : '',
     minEnergyShield: typeof raw?.minEnergyShield === 'string' ? raw.minEnergyShield : '',
     minSpirit: typeof raw?.minSpirit === 'string' ? raw.minSpirit : '',
+    minSockets: typeof raw?.minSockets === 'string' ? raw.minSockets : '',
     maxReqLvl: typeof raw?.maxReqLvl === 'string' ? raw.maxReqLvl : '',
     maxReqStr: typeof raw?.maxReqStr === 'string' ? raw.maxReqStr : '',
     maxReqDex: typeof raw?.maxReqDex === 'string' ? raw.maxReqDex : '',
@@ -297,6 +299,7 @@ export function loadInitialFoldersAndPresets(
     presets: Array.isArray(parsedPresets)
       ? parsedPresets.map((preset, idx) => ({
           ...preset,
+          baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
           order:
             typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
           selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
@@ -336,6 +339,7 @@ export function loadPresets(): SavedPreset[] {
   if (!Array.isArray(stored)) return [];
   return stored.map((preset, idx) => ({
     ...preset,
+    baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
     order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
     selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
     filters: normalizeQuickTradeFilters(preset.filters),
@@ -594,6 +598,7 @@ export function parseBackupJson(rawText: string): BackupPayload {
     folders: normalizedFolders,
     presets: candidate.presets.map((preset, idx) => ({
       ...preset,
+      baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
       order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
       selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
       filters: normalizeQuickTradeFilters(preset.filters),
@@ -705,6 +710,7 @@ export function mergeImportedBackup(
       ...preset,
       id: nextId,
       folderId: remappedFolderId,
+      baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
       order: nextOrder,
       selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
       filters: normalizeQuickTradeFilters(preset.filters),

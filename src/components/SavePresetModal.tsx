@@ -8,6 +8,7 @@ interface SavePresetModalProps {
   folders: PresetFolder[];
   category: ItemCategoryMeta;
   defenseSubtype: DefenseSubtype;
+  baseType?: string;
   maxIlvl: number;
   selectedCount: number;
   onClose: () => void;
@@ -20,6 +21,7 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
   folders,
   category,
   defenseSubtype,
+  baseType,
   maxIlvl,
   selectedCount,
   onClose,
@@ -93,8 +95,9 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
           <div className="text-xs text-[#9c9990] px-3 py-2 rounded bg-[#0e0e13] border border-[#22222c]">
             {category.label}
-            {category.hasDefenseSubtypes ? ` (${defenseSubtype.toUpperCase()})` : ''} · Max iLvl{' '}
-            {maxIlvl} · {selectedCount} selected {selectedCount === 1 ? 'mod' : 'mods'}
+            {category.hasDefenseSubtypes ? ` (${defenseSubtype.toUpperCase()})` : ''}
+            {baseType?.trim() ? ` · ${baseType.trim()}` : ''} · Max iLvl {maxIlvl} ·{' '}
+            {selectedCount} selected {selectedCount === 1 ? 'mod' : 'mods'}
           </div>
 
           <div>

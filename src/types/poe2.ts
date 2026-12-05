@@ -126,6 +126,14 @@ export interface RepoeFilesDiagnostics {
   pob2Essence?: Pob2EssenceDiagnostics;
 }
 
+export interface BaseItemEntry {
+  name: string;
+  dropLevel: number;
+  defenseSubtype?: Exclude<DefenseSubtype, 'all'>;
+  sortPower: number;
+  summary: string;
+}
+
 export interface ModDatabase {
   version: number;
   source: 'starter' | 'repoe';
@@ -136,6 +144,7 @@ export interface ModDatabase {
   repoeDiagnostics?: RepoeFilesDiagnostics;
   categories: ItemCategoryMeta[];
   modsByCategory: Record<string, ModDefinition[]>;
+  basesByCategory?: Record<string, BaseItemEntry[]>;
   tradeStats: TradeStatEntry[];
   emptyPrefixStatId?: string;
   emptySuffixStatId?: string;
@@ -171,6 +180,7 @@ export interface QuickTradeFilters {
   minEvasion: string;
   minEnergyShield: string;
   minSpirit: string;
+  minSockets: string;
   maxReqLvl: string;
   maxReqStr: string;
   maxReqDex: string;
@@ -233,6 +243,7 @@ export interface SavedPreset {
   updatedAt: string;
   categoryId: string;
   defenseSubtype: DefenseSubtype;
+  baseType?: string;
   maxIlvl: number;
   selectedMods: Array<{
     modId: string;
@@ -299,6 +310,7 @@ export interface Poe2TradePayload {
     status: {
       option: ListingStatusOption;
     };
+    type?: string;
     stats: TradeStatGroup[];
     filters: {
       type_filters: {
@@ -335,6 +347,7 @@ export interface Poe2TradePayload {
           ev?: { min: number };
           es?: { min: number };
           spirit?: { min: number };
+          rune_sockets?: { min: number };
         };
       };
       req_filters?: {

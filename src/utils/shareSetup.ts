@@ -44,6 +44,7 @@ export interface SharedModDescriptor {
 export interface SharedSetupState {
   categoryId: string;
   defenseSubtype: DefenseSubtype;
+  baseType: string;
   maxIlvl: number;
   selectedMods: SharedModDescriptor[];
   threshold: ThresholdSettings;
@@ -54,6 +55,7 @@ interface CompactSharedPayloadV1 {
   v: 1;
   c: string;
   d: DefenseSubtype;
+  b?: string;
   i: number;
   // [modId, multiplier, required(0|1), reqMin, tradeStatId?, pool?, affixType?, text?]
   m: Array<[string, number, 0 | 1, string, string?, string?, string?, string?]>;
@@ -116,6 +118,7 @@ function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilt
   if (filters.minEvasion.trim()) out.minEvasion = filters.minEvasion.trim();
   if (filters.minEnergyShield.trim()) out.minEnergyShield = filters.minEnergyShield.trim();
   if (filters.minSpirit.trim()) out.minSpirit = filters.minSpirit.trim();
+  if (filters.minSockets.trim()) out.minSockets = filters.minSockets.trim();
   if (filters.maxReqLvl.trim()) out.maxReqLvl = filters.maxReqLvl.trim();
   if (filters.maxReqStr.trim()) out.maxReqStr = filters.maxReqStr.trim();
   if (filters.maxReqDex.trim()) out.maxReqDex = filters.maxReqDex.trim();
@@ -129,6 +132,7 @@ function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilt
 export function encodeSharedSetupToHash(input: {
   categoryId: string;
   defenseSubtype: DefenseSubtype;
+  baseType?: string;
   maxIlvl: number;
   selectedMods: SelectedModConfig[];
   categoryModById: Map<string, ModDefinition>;
@@ -136,10 +140,12 @@ export function encodeSharedSetupToHash(input: {
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
 }): string {
+  const cleanBaseType = (input.baseType ?? '').trim();
   const payload: CompactSharedPayloadV1 = {
     v: 1,
     c: input.categoryId,
     d: input.defenseSubtype,
+    ...(cleanBaseType ? { b: cleanBaseType } : {}),
     i: Math.max(1, Math.min(85, Math.round(input.maxIlvl))),
     m: input.selectedMods.map((sel) => {
       const mod = input.categoryModById.get(sel.modId);
@@ -245,9 +251,12 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
           })
         : { ...DEFAULT_QUICK_FILTERS };
 
+    const baseType = typeof parsed.b === 'string' ? parsed.b.trim() : '';
+
     return {
       categoryId: parsed.c.trim(),
       defenseSubtype,
+      baseType,
       maxIlvl,
       selectedMods,
       threshold,

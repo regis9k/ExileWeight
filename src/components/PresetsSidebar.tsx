@@ -522,8 +522,16 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
                 >
                   {preset.name}
                 </div>
-                <div className="text-[10.5px] text-[#8f8c83] truncate mt-0.5">
-                  {getCategoryLabel(preset.categoryId)} · iLvl {preset.maxIlvl} ·{' '}
+                <div
+                  className="text-[10.5px] text-[#8f8c83] truncate mt-0.5"
+                  title={
+                    preset.baseType?.trim()
+                      ? `${getCategoryLabel(preset.categoryId)} · ${preset.baseType.trim()} · iLvl ${preset.maxIlvl} · ${preset.selectedMods.length} ${preset.selectedMods.length === 1 ? 'mod' : 'mods'}`
+                      : undefined
+                  }
+                >
+                  {getCategoryLabel(preset.categoryId)}
+                  {preset.baseType?.trim() ? ` · ${preset.baseType.trim()}` : ''} · iLvl {preset.maxIlvl} ·{' '}
                   {preset.selectedMods.length} {preset.selectedMods.length === 1 ? 'mod' : 'mods'}
                 </div>
               </div>

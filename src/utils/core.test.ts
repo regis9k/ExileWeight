@@ -33,6 +33,9 @@ import {
   applyIndexHandler,
   canModSpawnOnBaseItem,
   detectExactDefenseSubtypeFromTags,
+  extractCategoryBaseItems,
+  filterBaseItemsForCategory,
+  formatBaseTypeOptionLabel,
   parseRepoeToDatabase,
   resolveCategoryFromEssenceClass,
   scaleStatRange,
@@ -55,6 +58,7 @@ import {
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
+  isSocketableCategory,
 } from '../data/categories';
 import {
   DEFAULT_MAX_ILVL,
@@ -123,7 +127,7 @@ import {
   normalizeFolders,
   suggestDuplicatePresetName,
 } from './folderTree';
-import { isDatabaseStale } from './databaseAutoUpdater';
+import { databaseNeedsBaseTypesMigration, isDatabaseStale } from './databaseAutoUpdater';
 import {
   SHARE_HASH_PREFIX,
   decodeSharedSetupFromHash,
@@ -4005,8 +4009,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.006 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.006');
+  // 3. APP_VERSION bumped to 1.007 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.007');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -4725,6 +4729,354 @@ test('Requirements (Max) filters: 80% affix rule Max ilvl derivation, req_filter
   assert.equal(decodedWithReqs!.filters.maxReqStr, '55');
   assert.equal(decodedWithReqs!.filters.maxReqDex, '');
   assert.equal(decodedWithReqs!.filters.maxReqInt, '40');
+});
+
+test('Base Type indexing from RePoE base_items, progression sorting, defense filtering, Min Sockets (rune_sockets), migration check, and persistence round-trips', () => {
+  // 1. RePoE base_items extraction: strict released filtering, dedup by name, defense subtype, progression sort
+  const extracted = extractCategoryBaseItems({
+    'Metadata/Items/Armours/BodyArmours/BodyStr3': {
+      name: 'Expert Steel Plate',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 65,
+      tags: ['body_armour', 'str_armour', 'armour'],
+      properties: { armour: { min: 230, max: 260 } },
+    },
+    'Metadata/Items/Armours/BodyArmours/BodyStr1': {
+      name: 'Rusted Cuirass',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['body_armour', 'str_armour', 'armour'],
+      properties: { armour: 35 },
+    },
+    'Metadata/Items/Armours/BodyArmours/BodyStr1Higher': {
+      name: 'Fur Plate',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['body_armour', 'str_armour', 'armour'],
+      properties: { armour: 48 },
+    },
+    'Metadata/Items/Armours/BodyArmours/BodyHybridDexInt': {
+      name: 'Expert Waxed Jacket',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 52,
+      tags: ['body_armour', 'dex_int_armour', 'armour'],
+      properties: { evasion: 110, energy_shield: 45 },
+    },
+    'Metadata/Items/Armours/BodyArmours/BodyStr3Duplicate': {
+      name: 'Expert Steel Plate',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 65,
+      tags: ['body_armour', 'str_armour', 'armour'],
+      properties: { armour: 200 },
+    },
+    'Metadata/Items/Armours/BodyArmours/UnreleasedBody': {
+      name: 'Ghostly Plate',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'unreleased',
+      drop_level: 70,
+      tags: ['body_armour', 'str_armour', 'armour'],
+      properties: { armour: 400 },
+    },
+    'Metadata/Items/Armours/BodyArmours/UniqueOnlyBody': {
+      name: 'Unique-Only Plate',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'unique_only',
+      drop_level: 60,
+      tags: ['body_armour', 'str_armour', 'armour'],
+      properties: { armour: 300 },
+    },
+    'Metadata/Items/Armours/BodyArmours/QuestBody': {
+      name: 'Quest Relic Armour',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 10,
+      tags: ['body_armour', 'quest_item'],
+      properties: { armour: 50 },
+    },
+    'Metadata/Items/Armours/BodyArmours/DntBody': {
+      name: '[DNT] Test Armour',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 10,
+      tags: ['body_armour', 'str_armour'],
+      properties: { armour: 50 },
+    },
+    'Metadata/Items/Weapons/OneHandWeapons/Sceptres/Sceptre1': {
+      name: 'Rattling Sceptre',
+      item_class: 'Sceptre',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['sceptre', 'weapon'],
+      properties: { spirit: 100 },
+    },
+    'Metadata/Items/Weapons/TwoHandWeapons/Bows/BowHigh': {
+      name: 'Expert Dualstring Bow',
+      item_class: 'Bow',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 78,
+      tags: ['bow', 'weapon'],
+      properties: { physical_damage_min: 50, physical_damage_max: 90, attack_time: 850 },
+    },
+    'Metadata/Items/Weapons/TwoHandWeapons/Bows/BowLow': {
+      name: 'Crude Bow',
+      item_class: 'Bow',
+      domain: 'item',
+      release_state: 'released',
+      requirements: { level: 1 },
+      tags: ['bow', 'weapon'],
+      properties: { physical_damage_min: 6, physical_damage_max: 12, attack_time: 850 },
+    },
+    'Metadata/Items/Rings/RingRuby': {
+      name: 'Ruby Ring',
+      item_class: 'Ring',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 8,
+      tags: ['ring'],
+    },
+    'Metadata/Items/Rings/RingIron': {
+      name: 'Iron Ring',
+      item_class: 'Ring',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['ring'],
+    },
+  });
+
+  const chestBases = extracted['armour.chest'] ?? [];
+  // Excludes unreleased, unique_only, quest_item, [DNT], and deduplicates Expert Steel Plate (keeping higher 245 AR)
+  assert.deepEqual(
+    chestBases.map((b) => b.name),
+    ['Rusted Cuirass', 'Fur Plate', 'Expert Waxed Jacket', 'Expert Steel Plate']
+  );
+  assert.equal(chestBases[0].summary, 'Lvl 1 · 35 AR');
+  assert.equal(chestBases[2].defenseSubtype, 'dex_int');
+  assert.equal(chestBases[2].summary, 'Lvl 52 · 110 EV / 45 ES');
+  assert.equal(chestBases[3].sortPower, 245);
+  assert.equal(chestBases[3].summary, 'Lvl 65 · 245 AR');
+
+  const sceptreBases = extracted['weapon.sceptre'] ?? [];
+  assert.equal(sceptreBases.length, 1);
+  assert.equal(sceptreBases[0].summary, 'Lvl 1 · 100 Spirit');
+
+  const bowBases = extracted['weapon.bow'] ?? [];
+  assert.deepEqual(
+    bowBases.map((b) => b.name),
+    ['Crude Bow', 'Expert Dualstring Bow']
+  );
+  assert.equal(bowBases[1].summary, 'Lvl 78 · 50-90 dmg');
+
+  const ringBases = extracted['accessory.ring'] ?? [];
+  assert.deepEqual(
+    ringBases.map((b) => b.name),
+    ['Iron Ring', 'Ruby Ring']
+  );
+  assert.equal(ringBases[0].summary, 'Lvl 1');
+
+  // 2. Defense Base filtering + option label formatting
+  const chestCat = POE2_CATEGORIES.find((c) => c.id === 'armour.chest')!;
+  const strChestBases = filterBaseItemsForCategory(chestBases, chestCat, 'str');
+  assert.deepEqual(
+    strChestBases.map((b) => b.name),
+    ['Rusted Cuirass', 'Fur Plate', 'Expert Steel Plate']
+  );
+  const dexIntChestBases = filterBaseItemsForCategory(chestBases, chestCat, 'dex_int');
+  assert.deepEqual(
+    dexIntChestBases.map((b) => b.name),
+    ['Expert Waxed Jacket']
+  );
+  const allChestBases = filterBaseItemsForCategory(chestBases, chestCat, 'all');
+  assert.equal(allChestBases.length, 4);
+  assert.equal(
+    formatBaseTypeOptionLabel(chestBases[3], false),
+    'Expert Steel Plate (Lvl 65 · 245 AR)'
+  );
+  assert.equal(
+    formatBaseTypeOptionLabel(chestBases[2], true),
+    'Expert Waxed Jacket [DEX/INT] (Lvl 52 · 110 EV / 45 ES)'
+  );
+
+  // 3. IndexedDB schema migration detector
+  const starterDb = createStarterDatabase();
+  assert.equal(databaseNeedsBaseTypesMigration(starterDb), false);
+  assert.ok((starterDb.basesByCategory?.['armour.gloves']?.length ?? 0) > 0);
+  const legacyRepoeDb = { ...starterDb, source: 'repoe' as const, basesByCategory: undefined };
+  assert.equal(databaseNeedsBaseTypesMigration(legacyRepoeDb), true);
+  const migratedRepoeDb = { ...starterDb, source: 'repoe' as const, basesByCategory: extracted };
+  assert.equal(databaseNeedsBaseTypesMigration(migratedRepoeDb), false);
+
+  // 4. Socketable vs non-socketable categories & Trade Payload emission (`query.type` + `rune_sockets`)
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+  const bowCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.bow')!;
+  const wandCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.wand')!;
+  const staffCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.staff')!;
+  const sceptreCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.sceptre')!;
+  const shieldCat = POE2_CATEGORIES.find((c) => c.id === 'armour.shield')!;
+  const focusCat = POE2_CATEGORIES.find((c) => c.id === 'armour.focus')!;
+  const ringCat = POE2_CATEGORIES.find((c) => c.id === 'accessory.ring')!;
+  const amuletCat = POE2_CATEGORIES.find((c) => c.id === 'accessory.amulet')!;
+  const beltCat = POE2_CATEGORIES.find((c) => c.id === 'accessory.belt')!;
+  const quiverCat = POE2_CATEGORIES.find((c) => c.id === 'armour.quiver')!;
+
+  for (const cat of [glovesCat, chestCat, shieldCat, focusCat, bowCat, wandCat, staffCat, sceptreCat]) {
+    assert.equal(isSocketableCategory(cat), true, `${cat.id} should be socketable`);
+  }
+  for (const cat of [ringCat, amuletCat, beltCat, quiverCat]) {
+    assert.equal(isSocketableCategory(cat), false, `${cat.id} should NOT be socketable`);
+  }
+
+  // Empty baseType & blank minSockets -> omits `type` and omits `equipment_filters`
+  const blankPayload = buildTradePayload({
+    category: glovesCat,
+    baseType: '',
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 0.719 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '' },
+  });
+  assert.equal('type' in blankPayload.query, false);
+  assert.equal(blankPayload.query.filters.equipment_filters, undefined);
+
+  // Gloves with selected baseType + minSockets=2
+  const glovesBaseSocketPayload = buildTradePayload({
+    category: glovesCat,
+    baseType: 'Expert Moulded Mitts',
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 0.719 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minArmour: '150', minSockets: '2' },
+  });
+  assert.equal(glovesBaseSocketPayload.query.type, 'Expert Moulded Mitts');
+  assert.deepEqual(glovesBaseSocketPayload.query.filters.equipment_filters, {
+    filters: {
+      ar: { min: 150 },
+      rune_sockets: { min: 2 },
+    },
+  });
+
+  // Wand (caster weapon) with minSockets=1 emits equipment_filters.filters.rune_sockets
+  const wandSocketPayload = buildTradePayload({
+    category: wandCat,
+    baseType: 'Siphoning Wand',
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '1' },
+  });
+  assert.equal(wandSocketPayload.query.type, 'Siphoning Wand');
+  assert.deepEqual(wandSocketPayload.query.filters.equipment_filters, {
+    filters: {
+      rune_sockets: { min: 1 },
+    },
+  });
+
+  // Ring & Quiver ignore stale minSockets even if populated, while still emitting query.type
+  const ringPayload = buildTradePayload({
+    category: ringCat,
+    baseType: 'Breach Ring',
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '2' },
+  });
+  assert.equal(ringPayload.query.type, 'Breach Ring');
+  assert.equal(ringPayload.query.filters.equipment_filters, undefined);
+
+  // Invalid minSockets (0, 7, negative, decimal) are safely ignored
+  const invalidSocketPayload = buildTradePayload({
+    category: bowCat,
+    weightedFilters: [{ statId: 'explicit.stat_1509134228', weight: 1 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '7' },
+  });
+  assert.equal(invalidSocketPayload.query.filters.equipment_filters, undefined);
+
+  // 5. Persistence & Sharing round-trips (legacy preset default, Backup JSON, Duplicate, Share Setup Link)
+  const legacyFilters = normalizeQuickTradeFilters({ league: 'Standard' });
+  assert.equal(legacyFilters.minSockets, '');
+
+  const presetWithBaseAndSockets: SavedPreset = {
+    ...createExampleBootsPreset('f-1', 'Standard'),
+    baseType: 'Expert Stone Greaves',
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      minSockets: '2',
+    },
+  };
+  const backup = createBackupPayload(
+    [
+      {
+        id: 'f-1',
+        name: 'Boots',
+        parentId: null,
+        order: 0,
+        icon: 'folder',
+        color: 'slate',
+        isExpanded: true,
+        createdAt: '2026-12-05T00:00:00Z',
+      },
+    ],
+    [presetWithBaseAndSockets],
+    {}
+  );
+  const parsedBackup = parseBackupJson(JSON.stringify(backup));
+  assert.equal(parsedBackup.presets[0].baseType, 'Expert Stone Greaves');
+  assert.equal(parsedBackup.presets[0].filters.minSockets, '2');
+
+  // Legacy preset JSON lacking `baseType` safely defaults to ''
+  const legacyBackupJson = JSON.stringify({
+    ...backup,
+    presets: [{ ...presetWithBaseAndSockets, baseType: undefined }],
+  });
+  const parsedLegacyBackup = parseBackupJson(legacyBackupJson);
+  assert.equal(parsedLegacyBackup.presets[0].baseType, '');
+
+  // Duplicate preset clones baseType & minSockets cleanly
+  const dupRes = duplicatePresetInList(
+    [presetWithBaseAndSockets],
+    backup.folders,
+    presetWithBaseAndSockets.id,
+    'Example: Endgame Boots 1',
+    'f-1',
+    'dup-base-1'
+  );
+  assert.equal(dupRes.duplicated?.baseType, 'Expert Stone Greaves');
+  assert.equal(dupRes.duplicated?.filters.minSockets, '2');
+
+  // Share Setup Link (#s=...) round-trip preserves baseType & minSockets
+  const bootsMods = starterDb.modsByCategory['armour.boots'] ?? [];
+  const bootsModById = new Map(bootsMods.map((m) => [m.id, m]));
+  const shareHash = encodeSharedSetupToHash({
+    categoryId: 'armour.boots',
+    defenseSubtype: 'str',
+    baseType: 'Expert Stone Greaves',
+    maxIlvl: 85,
+    selectedMods: bootsMods[0] ? [{ modId: bootsMods[0].id, multiplier: 1.0 }] : [],
+    categoryModById: bootsModById,
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      minSockets: '2',
+    },
+  });
+  const decodedShare = decodeSharedSetupFromHash(shareHash);
+  assert.ok(decodedShare);
+  assert.equal(decodedShare!.baseType, 'Expert Stone Greaves');
+  assert.equal(decodedShare!.filters.minSockets, '2');
 });
 
 

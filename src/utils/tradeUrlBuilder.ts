@@ -2,6 +2,7 @@ import {
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
+  isSocketableCategory,
 } from '../data/categories';
 import {
   ItemCategoryMeta,
@@ -22,6 +23,7 @@ export interface RequiredFilterEntry {
 
 export interface BuildTradePayloadInput {
   category: ItemCategoryMeta;
+  baseType?: string;
   weightedFilters: WeightedFilterEntry[];
   requiredFilters?: RequiredFilterEntry[];
   extraStatGroups?: TradeStatGroup[];
@@ -63,6 +65,7 @@ export function deriveMaxIlvlFromCharLevel(rawLevel: string): number | null {
 export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePayload {
   const {
     category,
+    baseType,
     weightedFilters,
     requiredFilters = [],
     extraStatGroups = [],
@@ -236,6 +239,13 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     }
   }
 
+  if (isSocketableCategory(category)) {
+    const sockets = parsePositiveIntFilter(filters.minSockets, 6);
+    if (sockets !== null) {
+      equipFilters.rune_sockets = { min: sockets };
+    }
+  }
+
   if (Object.keys(equipFilters).length > 0) {
     queryFilters.equipment_filters = {
       filters: equipFilters,
@@ -274,11 +284,14 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
       ? { price: 'asc' }
       : { 'statgroup.0': 'desc' };
 
+  const cleanBaseType = (baseType ?? '').trim();
+
   return {
     query: {
       status: {
         option: filters.status,
       },
+      ...(cleanBaseType ? { type: cleanBaseType } : {}),
       stats,
       filters: queryFilters,
     },

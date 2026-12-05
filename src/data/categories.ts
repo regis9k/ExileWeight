@@ -283,6 +283,30 @@ export function hasEquipmentSpiritFilter(category: ItemCategoryMeta): boolean {
   return category.id === 'weapon.sceptre' || isArmourDefenseCategory(category);
 }
 
+/**
+ * True for equipment categories that can have Augmentable Sockets (Runes / Soul Cores):
+ * Body Armour, Helmet, Gloves, Boots, Shields, Bucklers, Focuses, and all Weapons.
+ * Excludes Rings, Amulets, Belts, Quivers, Charms, and Jewels.
+ */
+export function isSocketableCategory(category: ItemCategoryMeta): boolean {
+  return isArmourDefenseCategory(category) || category.isWeapon;
+}
+
+const DEFENSE_SHORT_LABELS: Record<Exclude<DefenseSubtype, 'all'>, string> = {
+  str: 'STR',
+  dex: 'DEX',
+  int: 'INT',
+  str_dex: 'STR/DEX',
+  str_int: 'STR/INT',
+  dex_int: 'DEX/INT',
+};
+
+export function getDefenseSubtypeShortLabel(
+  subtype?: Exclude<DefenseSubtype, 'all'>
+): string | null {
+  return subtype ? DEFENSE_SHORT_LABELS[subtype] ?? null : null;
+}
+
 export function getCategoryById(id: string, categories: ItemCategoryMeta[] = POE2_CATEGORIES): ItemCategoryMeta | undefined {
   return categories.find((c) => c.id === id);
 }

@@ -47,6 +47,16 @@ export function isDatabaseStale(
   return ageMs > maxAgeDays * 24 * 60 * 60 * 1000;
 }
 
+/**
+ * Returns true when an IndexedDB-cached RePoE database was built before `basesByCategory`
+ * existed, so the app can quietly trigger a background RePoE refresh without blocking the UI.
+ */
+export function databaseNeedsBaseTypesMigration(db: ModDatabase | null | undefined): boolean {
+  if (!db || db.source !== 'repoe') return false;
+  if (!db.basesByCategory || typeof db.basesByCategory !== 'object') return true;
+  return Object.keys(db.basesByCategory).length === 0;
+}
+
 export interface FullAutoFetchOptions {
   repoeUrl?: string;
   tradeStatsUrl?: string;

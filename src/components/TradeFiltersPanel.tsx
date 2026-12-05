@@ -15,6 +15,7 @@ import {
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
+  isSocketableCategory,
 } from '../data/categories';
 import {
   CorruptedOption,
@@ -699,7 +700,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             <span className="block text-xs font-medium text-[#e5d8b8]">
               Weapon DPS Filters ({category.label})
             </span>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <label htmlFor="min-dps-input" className="block text-[11px] text-[#9c9990] mb-1">
                   Min Total DPS
@@ -742,32 +743,111 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
                 />
               </div>
+              <div>
+                <label
+                  htmlFor="min-sockets-input"
+                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  className="block text-[11px] text-[#9c9990] mb-1"
+                >
+                  Min Sockets
+                </label>
+                <input
+                  id="min-sockets-input"
+                  type="number"
+                  min="1"
+                  max="6"
+                  step="1"
+                  placeholder="Any"
+                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  value={filters.minSockets ?? ''}
+                  onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
+                  className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+                />
+              </div>
             </div>
           </div>
         )}
 
-        {/* Sceptre Equipment Filters (Min Spirit instead of Weapon DPS) */}
+        {/* Sceptre Equipment Filters (Min Spirit + Min Sockets) */}
         {!isArmourDefenseCategory(category) && hasEquipmentSpiritFilter(category) && (
           <div className="pt-2.5 border-t border-[#22222c] space-y-2">
             <span className="block text-xs font-medium text-[#e5d8b8]">
               Equipment Filters ({category.label})
             </span>
-            <div>
-              <label htmlFor="min-spirit-input" className="block text-[11px] text-[#9c9990] mb-1">
-                Min Spirit
-              </label>
-              <input
-                id="min-spirit-input"
-                type="number"
-                min="0"
-                placeholder="Any"
-                value={filters.minSpirit ?? ''}
-                onChange={(e) => onFiltersChange({ minSpirit: e.target.value })}
-                className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="min-spirit-input" className="block text-[11px] text-[#9c9990] mb-1">
+                  Min Spirit
+                </label>
+                <input
+                  id="min-spirit-input"
+                  type="number"
+                  min="0"
+                  placeholder="Any"
+                  value={filters.minSpirit ?? ''}
+                  onChange={(e) => onFiltersChange({ minSpirit: e.target.value })}
+                  className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="min-sockets-input"
+                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  className="block text-[11px] text-[#9c9990] mb-1"
+                >
+                  Min Sockets
+                </label>
+                <input
+                  id="min-sockets-input"
+                  type="number"
+                  min="1"
+                  max="6"
+                  step="1"
+                  placeholder="Any"
+                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  value={filters.minSockets ?? ''}
+                  onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
+                  className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+                />
+              </div>
             </div>
           </div>
         )}
+
+        {/* Caster Weapons (Wands & Staves) Equipment Filters (Min Sockets) */}
+        {isSocketableCategory(category) &&
+          !isAttackWeaponCategory(category) &&
+          !isArmourDefenseCategory(category) &&
+          !hasEquipmentSpiritFilter(category) && (
+            <div className="pt-2.5 border-t border-[#22222c] space-y-2">
+              <span className="block text-xs font-medium text-[#e5d8b8]">
+                Equipment Filters ({category.label})
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    htmlFor="min-sockets-input"
+                    title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                    className="block text-[11px] text-[#9c9990] mb-1"
+                  >
+                    Min Sockets
+                  </label>
+                  <input
+                    id="min-sockets-input"
+                    type="number"
+                    min="1"
+                    max="6"
+                    step="1"
+                    placeholder="Any"
+                    title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                    value={filters.minSockets ?? ''}
+                    onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
+                    className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
         {/* Armour & Equipment Filters (rendered for Armour & Defensive Offhand categories) */}
         {isArmourDefenseCategory(category) && (
@@ -829,6 +909,27 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   placeholder="Any"
                   value={filters.minSpirit ?? ''}
                   onChange={(e) => onFiltersChange({ minSpirit: e.target.value })}
+                  className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="min-sockets-input"
+                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  className="block text-[11px] text-[#9c9990] mb-1"
+                >
+                  Min Sockets
+                </label>
+                <input
+                  id="min-sockets-input"
+                  type="number"
+                  min="1"
+                  max="6"
+                  step="1"
+                  placeholder="Any"
+                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  value={filters.minSockets ?? ''}
+                  onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
                   className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
                 />
               </div>

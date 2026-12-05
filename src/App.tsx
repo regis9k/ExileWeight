@@ -39,6 +39,7 @@ import {
 } from './types/poe2';
 import {
   AUTO_FETCH_STEP_LABELS,
+  databaseNeedsBaseTypesMigration,
   isDatabaseStale,
   runFullDatabaseAutoFetch,
 } from './utils/databaseAutoUpdater';
@@ -115,6 +116,10 @@ import {
   remapAllCategoryMods,
   resolveModTradeStat,
 } from './utils/statMatcher';
+import {
+  filterBaseItemsForCategory,
+  formatBaseTypeOptionLabel,
+} from './utils/repoeParser';
 import {
   RequiredFilterEntry,
   WeightedFilterEntry,
@@ -230,6 +235,7 @@ export default function App() {
   // Item & Mod Selection State
   const [categoryId, setCategoryId] = useState<string>('armour.gloves');
   const [defenseSubtype, setDefenseSubtype] = useState<DefenseSubtype>('str');
+  const [baseType, setBaseType] = useState<string>('');
   const [maxIlvl, setMaxIlvl] = useState<number>(DEFAULT_MAX_ILVL);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedMods, setSelectedMods] = useState<SelectedModConfig[]>([]);
@@ -292,111 +298,123 @@ export default function App() {
   selectedModsRef.current = selectedMods;
   const autoFetchInFlightRef = useRef(false);
 
-  const runAutomaticDatabaseFetch = useCallback(async (baseDb?: ModDatabase) => {
-    if (autoFetchInFlightRef.current) return;
-    autoFetchInFlightRef.current = true;
-    const urls = loadSourceUrls();
+  const runAutomaticDatabaseFetch = useCallback(
+    async (baseDb?: ModDatabase, options?: { quiet?: boolean }) => {
+      if (autoFetchInFlightRef.current) return;
+      autoFetchInFlightRef.current = true;
+      const quiet = Boolean(options?.quiet);
+      const urls = loadSourceUrls();
 
-    setAutoFetchState({
-      status: 'loading',
-      stepLabel: AUTO_FETCH_STEP_LABELS[0],
-      stepProgress: `Step 1/${AUTO_FETCH_STEP_LABELS.length}`,
-      errorMessage: null,
-    });
-
-    try {
-      const result = await runFullDatabaseAutoFetch({
-        repoeUrl: urls.repoeUrl,
-        tradeStatsUrl: urls.tradeStatsUrl,
-        pob2EssenceUrl: urls.pob2EssenceUrl,
-        existingDb: baseDb ?? databaseRef.current,
-        manualMappings: manualMappingsRef.current,
-        onStep: (ev) => {
-          const label = AUTO_FETCH_STEP_LABELS[ev.index] ?? 'Indexing PoE 2 mods';
-          const progress = `Step ${ev.index + 1}/${AUTO_FETCH_STEP_LABELS.length}${
-            ev.detail ? ` · ${ev.detail}` : ''
-          }`;
-          setAutoFetchState((prev) =>
-            prev.status === 'loading'
-              ? { ...prev, stepLabel: label, stepProgress: progress }
-              : prev
-          );
-        },
-      });
-
-      const prevDb = databaseRef.current;
-      const currentSelected = selectedModsRef.current;
-      if (currentSelected.length > 0) {
-        const oldSnapshot = buildCategoryModsSnapshot(
-          prevDb,
-          categoryIdRef.current,
-          defenseSubtypeRef.current,
-          maxIlvlRef.current,
-          customModsRef.current
-        );
-        const oldById = new Map(oldSnapshot.map((m) => [m.id, m]));
-        const newSnapshot = buildCategoryModsSnapshot(
-          result.database,
-          categoryIdRef.current,
-          defenseSubtypeRef.current,
-          maxIlvlRef.current,
-          customModsRef.current
-        );
-        const descriptors = currentSelected.map((sel) => {
-          const oldMod = oldById.get(sel.modId);
-          return {
-            modId: sel.modId,
-            multiplier: sel.multiplier,
-            required: sel.required,
-            reqMin: sel.reqMin,
-            tradeStatId: oldMod
-              ? resolveModTradeStat(oldMod, buildStatLookupIndex(prevDb.tradeStats), manualMappingsRef.current).statId
-              : undefined,
-            pool: oldMod?.pool,
-            affixType: oldMod?.affixType,
-            text: oldMod?.text,
-          };
+      if (!quiet) {
+        setAutoFetchState({
+          status: 'loading',
+          stepLabel: AUTO_FETCH_STEP_LABELS[0],
+          stepProgress: `Step 1/${AUTO_FETCH_STEP_LABELS.length}`,
+          errorMessage: null,
         });
-        setSelectedMods(
-          resolveSelectedModsForCategory(descriptors, newSnapshot, manualMappingsRef.current)
-        );
       }
 
-      setDatabase(result.database);
-      if (result.leaguesResult.leagues && result.leaguesResult.leagues.length > 0) {
-        const leagueRes = applyFetchedLeagues(
-          leagueStateRef.current,
-          quickFiltersRef.current.league,
-          result.leaguesResult.leagues
-        );
-        setLeagueState(leagueRes.nextState);
-        if (leagueRes.nextSelectedLeague !== quickFiltersRef.current.league) {
-          setQuickFilters((prev) => ({ ...prev, league: leagueRes.nextSelectedLeague }));
+      try {
+        const result = await runFullDatabaseAutoFetch({
+          repoeUrl: urls.repoeUrl,
+          tradeStatsUrl: urls.tradeStatsUrl,
+          pob2EssenceUrl: urls.pob2EssenceUrl,
+          existingDb: baseDb ?? databaseRef.current,
+          manualMappings: manualMappingsRef.current,
+          onStep: quiet
+            ? undefined
+            : (ev) => {
+                const label = AUTO_FETCH_STEP_LABELS[ev.index] ?? 'Indexing PoE 2 mods';
+                const progress = `Step ${ev.index + 1}/${AUTO_FETCH_STEP_LABELS.length}${
+                  ev.detail ? ` · ${ev.detail}` : ''
+                }`;
+                setAutoFetchState((prev) =>
+                  prev.status === 'loading'
+                    ? { ...prev, stepLabel: label, stepProgress: progress }
+                    : prev
+                );
+              },
+        });
+
+        const prevDb = databaseRef.current;
+        const currentSelected = selectedModsRef.current;
+        if (currentSelected.length > 0) {
+          const oldSnapshot = buildCategoryModsSnapshot(
+            prevDb,
+            categoryIdRef.current,
+            defenseSubtypeRef.current,
+            maxIlvlRef.current,
+            customModsRef.current
+          );
+          const oldById = new Map(oldSnapshot.map((m) => [m.id, m]));
+          const newSnapshot = buildCategoryModsSnapshot(
+            result.database,
+            categoryIdRef.current,
+            defenseSubtypeRef.current,
+            maxIlvlRef.current,
+            customModsRef.current
+          );
+          const descriptors = currentSelected.map((sel) => {
+            const oldMod = oldById.get(sel.modId);
+            return {
+              modId: sel.modId,
+              multiplier: sel.multiplier,
+              required: sel.required,
+              reqMin: sel.reqMin,
+              tradeStatId: oldMod
+                ? resolveModTradeStat(oldMod, buildStatLookupIndex(prevDb.tradeStats), manualMappingsRef.current).statId
+                : undefined,
+              pool: oldMod?.pool,
+              affixType: oldMod?.affixType,
+              text: oldMod?.text,
+            };
+          });
+          setSelectedMods(
+            resolveSelectedModsForCategory(descriptors, newSnapshot, manualMappingsRef.current)
+          );
         }
-      }
 
-      setAutoFetchState({
-        status: 'idle',
-        stepLabel: '',
-        stepProgress: '',
-        errorMessage: null,
-      });
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Could not download latest PoE 2 mod database (network or CORS error).';
-      setAutoFetchState({
-        status: 'error',
-        stepLabel: '',
-        stepProgress: '',
-        errorMessage: msg,
-      });
-    } finally {
-      autoFetchInFlightRef.current = false;
-      setDbHydrated(true);
-    }
-  }, []);
+        setDatabase(result.database);
+        if (result.leaguesResult.leagues && result.leaguesResult.leagues.length > 0) {
+          const leagueRes = applyFetchedLeagues(
+            leagueStateRef.current,
+            quickFiltersRef.current.league,
+            result.leaguesResult.leagues
+          );
+          setLeagueState(leagueRes.nextState);
+          if (leagueRes.nextSelectedLeague !== quickFiltersRef.current.league) {
+            setQuickFilters((prev) => ({ ...prev, league: leagueRes.nextSelectedLeague }));
+          }
+        }
+
+        if (!quiet) {
+          setAutoFetchState({
+            status: 'idle',
+            stepLabel: '',
+            stepProgress: '',
+            errorMessage: null,
+          });
+        }
+      } catch (err) {
+        if (!quiet) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Could not download latest PoE 2 mod database (network or CORS error).';
+          setAutoFetchState({
+            status: 'error',
+            stepLabel: '',
+            stepProgress: '',
+            errorMessage: msg,
+          });
+        }
+      } finally {
+        autoFetchInFlightRef.current = false;
+        setDbHydrated(true);
+      }
+    },
+    []
+  );
 
   // Hydrate database from IndexedDB on mount; if empty (first visit), auto-fetch latest PoE 2 data
   useEffect(() => {
@@ -410,24 +428,29 @@ export default function App() {
             setCategoryId(storedDb.categories[0].id);
           }
           setDbHydrated(true);
-          // Quietly refresh active PoE 2 leagues on startup without blocking UI
-          void fetchActivePoe2Leagues().then((leaguesRes) => {
-            if (!active) return;
-            if (leaguesRes.leagues && leaguesRes.leagues.length > 0) {
-              const merged = applyFetchedLeagues(
-                leagueStateRef.current,
-                quickFiltersRef.current.league,
-                leaguesRes.leagues
-              );
-              setLeagueState(merged.nextState);
-              if (merged.nextSelectedLeague !== quickFiltersRef.current.league) {
-                setQuickFilters((prev) => ({
-                  ...prev,
-                  league: merged.nextSelectedLeague,
-                }));
+          // Smooth IndexedDB schema migration: quietly refresh RePoE in background if basesByCategory is missing
+          if (databaseNeedsBaseTypesMigration(storedDb)) {
+            void runAutomaticDatabaseFetch(storedDb, { quiet: true });
+          } else {
+            // Quietly refresh active PoE 2 leagues on startup without blocking UI
+            void fetchActivePoe2Leagues().then((leaguesRes) => {
+              if (!active) return;
+              if (leaguesRes.leagues && leaguesRes.leagues.length > 0) {
+                const merged = applyFetchedLeagues(
+                  leagueStateRef.current,
+                  quickFiltersRef.current.league,
+                  leaguesRes.leagues
+                );
+                setLeagueState(merged.nextState);
+                if (merged.nextSelectedLeague !== quickFiltersRef.current.league) {
+                  setQuickFilters((prev) => ({
+                    ...prev,
+                    league: merged.nextSelectedLeague,
+                  }));
+                }
               }
-            }
-          });
+            });
+          }
         } else {
           void runAutomaticDatabaseFetch(databaseRef.current);
         }
@@ -479,6 +502,7 @@ export default function App() {
 
     setCategoryId(targetCategory);
     setDefenseSubtype(pendingSharedSetup.defenseSubtype);
+    setBaseType(pendingSharedSetup.baseType ?? '');
     setMaxIlvl(pendingSharedSetup.maxIlvl);
     setSelectedMods(resolvedSelections);
     setThresholdSettings({ ...pendingSharedSetup.threshold });
@@ -546,6 +570,17 @@ export default function App() {
       POE2_CATEGORIES[0]
     );
   }, [database.categories, categoryId]);
+
+  // Sorted Base Type entries for active Item Category + Defense Base
+  const availableBaseItems = useMemo(
+    () =>
+      filterBaseItemsForCategory(
+        database.basesByCategory?.[activeCategory.id],
+        activeCategory,
+        defenseSubtype
+      ),
+    [database.basesByCategory, activeCategory, defenseSubtype]
+  );
 
   // Count of non-duplicate saved custom/essence mods per category for dropdown counts
   const customModCountByCategory = useMemo(() => {
@@ -821,6 +856,7 @@ export default function App() {
   const tradePayload = useMemo(() => {
     return buildTradePayload({
       category: activeCategory,
+      baseType,
       weightedFilters: deduplicatedTradeFilters,
       requiredFilters: requiredConstraintData.requiredFilters,
       extraStatGroups: requiredConstraintData.extraStatGroups,
@@ -831,6 +867,7 @@ export default function App() {
     });
   }, [
     activeCategory,
+    baseType,
     deduplicatedTradeFilters,
     requiredConstraintData,
     thresholdCalc.effectiveMin,
@@ -854,8 +891,28 @@ export default function App() {
   // Handlers
   const handleCategoryChange = (newCategoryId: string) => {
     setCategoryId(newCategoryId);
+    setBaseType('');
     setSelectedMods([]);
     setSearchQuery('');
+  };
+
+  const handleDefenseSubtypeChange = (nextDefense: DefenseSubtype) => {
+    setDefenseSubtype(nextDefense);
+    if (baseType && nextDefense !== 'all') {
+      const matching = filterBaseItemsForCategory(
+        database.basesByCategory?.[activeCategory.id],
+        activeCategory,
+        nextDefense
+      );
+      if (matching.length > 0 && !matching.some((entry) => entry.name === baseType)) {
+        setBaseType('');
+      } else if (
+        (database.basesByCategory?.[activeCategory.id]?.length ?? 0) > 0 &&
+        !matching.some((entry) => entry.name === baseType)
+      ) {
+        setBaseType('');
+      }
+    }
   };
 
   const handleToggleMod = (modId: string) => {
@@ -925,6 +982,7 @@ export default function App() {
     setDatabase(starter);
     setCategoryId('armour.gloves');
     setDefenseSubtype('str');
+    setBaseType('');
     setMaxIlvl(DEFAULT_MAX_ILVL);
     setSelectedMods([]);
     setThresholdSettings(DEFAULT_THRESHOLD_SETTINGS);
@@ -1197,6 +1255,7 @@ export default function App() {
       updatedAt: now,
       categoryId: activeCategory.id,
       defenseSubtype,
+      baseType,
       maxIlvl,
       selectedMods: normalizeSavedSelectedMods(selectedMods),
       threshold: { ...thresholdSettings },
@@ -1235,6 +1294,7 @@ export default function App() {
 
     setCategoryId(preset.categoryId);
     setDefenseSubtype(preset.defenseSubtype);
+    setBaseType(preset.baseType ?? '');
     setMaxIlvl(preset.maxIlvl);
     setSelectedMods(resolvedSelections);
     setThresholdSettings({ ...preset.threshold });
@@ -1268,6 +1328,7 @@ export default function App() {
               updatedAt: now,
               categoryId: activeCategory.id,
               defenseSubtype,
+              baseType,
               maxIlvl,
               selectedMods: normalizeSavedSelectedMods(selectedMods),
               threshold: { ...thresholdSettings },
@@ -1308,6 +1369,7 @@ export default function App() {
     const hash = encodeSharedSetupToHash({
       categoryId: activeCategory.id,
       defenseSubtype,
+      baseType,
       maxIlvl,
       selectedMods,
       categoryModById,
@@ -1725,7 +1787,7 @@ export default function App() {
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
                   {/* Item Category */}
-                  <div className="lg:col-span-4">
+                  <div className="lg:col-span-3">
                     <label htmlFor="item-category-select" className="block text-xs text-[#b7b4aa] mb-1">
                       Item Category
                     </label>
@@ -1733,7 +1795,7 @@ export default function App() {
                       id="item-category-select"
                       value={activeCategory.id}
                       onChange={(e) => handleCategoryChange(e.target.value)}
-                      className="w-full px-3 py-2 text-sm rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+                      className="w-full px-2.5 py-2 text-sm rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
                     >
                       {groupedCategories.map((grp) => (
                         <optgroup key={grp.group} label={grp.label}>
@@ -1752,8 +1814,35 @@ export default function App() {
                     </select>
                   </div>
 
+                  {/* Base Type */}
+                  <div className="lg:col-span-3">
+                    <label htmlFor="base-type-select" className="block text-xs text-[#b7b4aa] mb-1">
+                      Base Type
+                    </label>
+                    <select
+                      id="base-type-select"
+                      aria-label="Base Type"
+                      value={baseType}
+                      onChange={(e) => setBaseType(e.target.value)}
+                      className="w-full px-2.5 py-2 text-sm rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+                    >
+                      <option value="">Any Base</option>
+                      {baseType && !availableBaseItems.some((b) => b.name === baseType) && (
+                        <option value={baseType}>{baseType}</option>
+                      )}
+                      {availableBaseItems.map((entry) => (
+                        <option key={entry.name} value={entry.name}>
+                          {formatBaseTypeOptionLabel(
+                            entry,
+                            Boolean(activeCategory.hasDefenseSubtypes && defenseSubtype === 'all')
+                          )}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   {/* Max ilvl Slider + Numeric Input */}
-                  <div className="lg:col-span-4">
+                  <div className="lg:col-span-3">
                     <div className="flex items-center justify-between mb-1">
                       <label htmlFor="max-ilvl-number" className="text-xs text-[#b7b4aa] inline-flex items-center gap-1.5">
                         <SlidersHorizontal className="w-3.5 h-3.5 text-[#c89b3c]" />
@@ -1784,7 +1873,7 @@ export default function App() {
                   </div>
 
                   {/* Quick Mod Search */}
-                  <div className="sm:col-span-2 lg:col-span-4">
+                  <div className="lg:col-span-3">
                     <label htmlFor="mod-search-input" className="block text-xs text-[#b7b4aa] mb-1">
                       Filter Mods
                     </label>
@@ -1795,7 +1884,7 @@ export default function App() {
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search life, resistance, attack speed..."
+                        placeholder="Search life, res, speed..."
                         className="w-full pl-8 pr-7 py-2 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
                       />
                       {searchQuery && (
@@ -1823,7 +1912,7 @@ export default function App() {
                           <button
                             key={def.id}
                             type="button"
-                            onClick={() => setDefenseSubtype(def.id)}
+                            onClick={() => handleDefenseSubtypeChange(def.id)}
                             aria-pressed={active}
                             title={def.label}
                             className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors cursor-pointer whitespace-nowrap ${
@@ -1976,6 +2065,7 @@ export default function App() {
         folders={folders}
         category={activeCategory}
         defenseSubtype={defenseSubtype}
+        baseType={baseType}
         maxIlvl={maxIlvl}
         selectedCount={resolvedSelectedMods.length}
         onClose={() => setSavePresetModalOpen(false)}

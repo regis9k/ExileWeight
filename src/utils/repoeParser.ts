@@ -1,6 +1,7 @@
-import { POE2_CATEGORIES } from '../data/categories';
+import { POE2_CATEGORIES, getDefenseSubtypeShortLabel } from '../data/categories';
 import {
   AffixType,
+  BaseItemEntry,
   DefenseSubtype,
   EssenceSourceMode,
   ItemCategoryMeta,
@@ -23,11 +24,43 @@ import {
   stripLocalSuffix,
 } from './statMatcher';
 
-interface RepoeBaseItem {
+type RepoePropValue = number | { min?: number; max?: number };
+
+export interface RepoeBaseItem {
+  name?: string;
   item_class?: string;
   tags?: string[];
   domain?: string;
   release_state?: string;
+  drop_level?: number;
+  requirements?: {
+    level?: number;
+    lvl?: number;
+    strength?: number;
+    dexterity?: number;
+    intelligence?: number;
+  } | null;
+  properties?: {
+    armour?: RepoePropValue;
+    ar?: RepoePropValue;
+    evasion?: RepoePropValue;
+    ev?: RepoePropValue;
+    energy_shield?: RepoePropValue;
+    es?: RepoePropValue;
+    spirit?: RepoePropValue;
+    physical_damage_min?: number;
+    physical_damage_max?: number;
+    fire_damage_min?: number;
+    fire_damage_max?: number;
+    cold_damage_min?: number;
+    cold_damage_max?: number;
+    lightning_damage_min?: number;
+    lightning_damage_max?: number;
+    chaos_damage_min?: number;
+    chaos_damage_max?: number;
+    attack_time?: number;
+    block?: number;
+  } | null;
 }
 
 interface RepoeModStat {
@@ -484,7 +517,9 @@ const PURE_AND_HYBRID_DEFENSE_SUBTYPES: DefenseSubtype[] = [
  * Strictly classifies a released Armour/Shield base item into its exact defense subtype
  * from its real RePoE `tags` array — never allowing Focus or mismatched hybrid tags to bleed in.
  */
-export function detectExactDefenseSubtypeFromTags(tags: string[]): DefenseSubtype | null {
+export function detectExactDefenseSubtypeFromTags(
+  tags: string[]
+): Exclude<DefenseSubtype, 'all'> | null {
   const tagSet = new Set(tags);
 
   // Never allow Focus or triple-hybrid bases into standard 6 defense subtypes
@@ -599,6 +634,226 @@ function buildCategoryBaseProfiles(
   }
 
   return profiles;
+}
+
+const EXCLUDED_BASE_ITEM_TAGS = new Set([
+  'quest',
+  'quest_item',
+  'hidden',
+  'unique_only',
+  'unobtainable',
+]);
+
+function readRepoePropNumber(val: RepoePropValue | undefined): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, val);
+  if (val && typeof val === 'object') {
+    const min = typeof val.min === 'number' && Number.isFinite(val.min) ? val.min : undefined;
+    const max = typeof val.max === 'number' && Number.isFinite(val.max) ? val.max : undefined;
+    if (min !== undefined && max !== undefined) {
+      return Math.max(0, Math.round((min + max) / 2));
+    }
+    if (max !== undefined) return Math.max(0, Math.round(max));
+    if (min !== undefined) return Math.max(0, Math.round(min));
+  }
+  return 0;
+}
+
+function detectDefenseSubtypeFromBaseProperties(
+  item: RepoeBaseItem,
+  cat: ItemCategoryMeta
+): Exclude<DefenseSubtype, 'all'> | undefined {
+  if (!cat.hasDefenseSubtypes) return undefined;
+  const props = item.properties;
+  const ar = readRepoePropNumber(props?.armour ?? props?.ar);
+  const ev = readRepoePropNumber(props?.evasion ?? props?.ev);
+  const es = readRepoePropNumber(props?.energy_shield ?? props?.es);
+
+  const hasAr = ar > 0;
+  const hasEv = ev > 0;
+  const hasEs = es > 0;
+
+  if (hasAr && hasEv && !hasEs) return 'str_dex';
+  if (hasAr && hasEs && !hasEv) return 'str_int';
+  if (hasEv && hasEs && !hasAr) return 'dex_int';
+  if (hasAr && !hasEv && !hasEs) return 'str';
+  if (hasEv && !hasAr && !hasEs) return 'dex';
+  if (hasEs && !hasAr && !hasEv) return 'int';
+
+  if (Array.isArray(item.tags)) {
+    return detectExactDefenseSubtypeFromTags(item.tags) ?? undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Extracts all released equippable base items per equipment category from RePoE `base_items.min.json`,
+ * deduplicated by exact `name` and sorted strictly ascending by progression:
+ *   1. `dropLevel` asc
+ *   2. `sortPower` asc (armour/evasion/ES sum, weapon damage/DPS, or sceptre spirit)
+ *   3. `name` asc
+ */
+export function extractCategoryBaseItems(
+  baseItems: Record<string, RepoeBaseItem>
+): Record<string, BaseItemEntry[]> {
+  const result: Record<string, BaseItemEntry[]> = {};
+  if (!baseItems || typeof baseItems !== 'object') {
+    return result;
+  }
+
+  const categoryById = new Map<string, ItemCategoryMeta>();
+  const dedupByCategory = new Map<string, Map<string, BaseItemEntry>>();
+  for (const cat of POE2_CATEGORIES) {
+    categoryById.set(cat.id, cat);
+    dedupByCategory.set(cat.id, new Map());
+  }
+
+  for (const item of Object.values(baseItems)) {
+    if (!item || typeof item.item_class !== 'string') continue;
+    // Strictly require released equippable item bases
+    if (item.release_state !== 'released') continue;
+    if (item.domain && item.domain !== 'item') continue;
+
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    if (!name) continue;
+    if (/\[(dnt|unused|wip)\]|\(unused\)/i.test(name)) continue;
+
+    const tags = Array.isArray(item.tags) ? item.tags : [];
+    if (tags.some((t) => EXCLUDED_BASE_ITEM_TAGS.has(t.toLowerCase()))) continue;
+
+    const catId = ITEM_CLASS_TO_CATEGORY[item.item_class];
+    if (!catId) continue;
+
+    const catMeta = categoryById.get(catId);
+    if (!catMeta) continue;
+    if (catMeta.hasDefenseSubtypes && tags.includes('focus')) continue;
+
+    const rawDrop =
+      typeof item.drop_level === 'number' && Number.isFinite(item.drop_level)
+        ? item.drop_level
+        : undefined;
+    const rawReqLvl =
+      typeof item.requirements?.level === 'number' && Number.isFinite(item.requirements.level)
+        ? item.requirements.level
+        : typeof item.requirements?.lvl === 'number' && Number.isFinite(item.requirements.lvl)
+          ? item.requirements.lvl
+          : undefined;
+    const dropLevel = Math.max(0, Math.round(rawDrop ?? rawReqLvl ?? 0));
+
+    const defenseSubtype = detectDefenseSubtypeFromBaseProperties(item, catMeta);
+    const props = item.properties;
+    let sortPower = 0;
+    let summary = `Lvl ${dropLevel}`;
+
+    if (catMeta.group === 'armour' || catMeta.group === 'offhand') {
+      const ar = readRepoePropNumber(props?.armour ?? props?.ar);
+      const ev = readRepoePropNumber(props?.evasion ?? props?.ev);
+      const es = readRepoePropNumber(props?.energy_shield ?? props?.es);
+      const spirit = readRepoePropNumber(props?.spirit);
+      sortPower = ar + ev + es + spirit;
+
+      const statParts: string[] = [];
+      if (ar > 0) statParts.push(`${ar} AR`);
+      if (ev > 0) statParts.push(`${ev} EV`);
+      if (es > 0) statParts.push(`${es} ES`);
+      if (spirit > 0) statParts.push(`${spirit} Spirit`);
+      if (statParts.length > 0) {
+        summary = `Lvl ${dropLevel} · ${statParts.join(' / ')}`;
+      }
+    } else if (catMeta.isWeapon) {
+      const spirit = readRepoePropNumber(props?.spirit);
+      const physMin = readRepoePropNumber(props?.physical_damage_min);
+      const physMax = readRepoePropNumber(props?.physical_damage_max);
+      const fireMin = readRepoePropNumber(props?.fire_damage_min);
+      const fireMax = readRepoePropNumber(props?.fire_damage_max);
+      const coldMin = readRepoePropNumber(props?.cold_damage_min);
+      const coldMax = readRepoePropNumber(props?.cold_damage_max);
+      const lightMin = readRepoePropNumber(props?.lightning_damage_min);
+      const lightMax = readRepoePropNumber(props?.lightning_damage_max);
+      const chaosMin = readRepoePropNumber(props?.chaos_damage_min);
+      const chaosMax = readRepoePropNumber(props?.chaos_damage_max);
+
+      const totalMin = physMin + fireMin + coldMin + lightMin + chaosMin;
+      const totalMax = physMax + fireMax + coldMax + lightMax + chaosMax;
+      const avgDmg = (totalMin + totalMax) / 2;
+      const attackTimeMs =
+        typeof props?.attack_time === 'number' && props.attack_time > 0 ? props.attack_time : 0;
+
+      if (catId === 'weapon.sceptre' && spirit > 0) {
+        sortPower = spirit;
+        summary = `Lvl ${dropLevel} · ${spirit} Spirit`;
+      } else if (totalMax > 0) {
+        sortPower =
+          attackTimeMs > 0
+            ? Math.round(((avgDmg * 1000) / attackTimeMs) * 10) / 10
+            : Math.round(avgDmg * 10) / 10;
+        summary = `Lvl ${dropLevel} · ${Math.round(totalMin)}-${Math.round(totalMax)} dmg`;
+      } else if (spirit > 0) {
+        sortPower = spirit;
+        summary = `Lvl ${dropLevel} · ${spirit} Spirit`;
+      }
+    }
+
+    const entry: BaseItemEntry = {
+      name,
+      dropLevel,
+      ...(defenseSubtype ? { defenseSubtype } : {}),
+      sortPower,
+      summary,
+    };
+
+    const catMap = dedupByCategory.get(catId)!;
+    const existing = catMap.get(name);
+    if (
+      !existing ||
+      entry.dropLevel > existing.dropLevel ||
+      (entry.dropLevel === existing.dropLevel && entry.sortPower > existing.sortPower)
+    ) {
+      catMap.set(name, entry);
+    }
+  }
+
+  for (const [catId, map] of dedupByCategory.entries()) {
+    if (map.size === 0) continue;
+    const entries = Array.from(map.values()).sort((a, b) => {
+      if (a.dropLevel !== b.dropLevel) return a.dropLevel - b.dropLevel;
+      if (a.sortPower !== b.sortPower) return a.sortPower - b.sortPower;
+      return a.name.localeCompare(b.name);
+    });
+    result[catId] = entries;
+  }
+
+  return result;
+}
+
+/**
+ * Filters a category's sorted base item list by the active `Defense Base` subtype.
+ * When `defenseSubtype === 'all'` or the category has no defense subtypes, returns all bases.
+ */
+export function filterBaseItemsForCategory(
+  bases: BaseItemEntry[] | undefined,
+  category: ItemCategoryMeta,
+  defenseSubtype: DefenseSubtype
+): BaseItemEntry[] {
+  if (!Array.isArray(bases) || bases.length === 0) return [];
+  if (!category.hasDefenseSubtypes || defenseSubtype === 'all') {
+    return bases;
+  }
+  return bases.filter((b) => b.defenseSubtype === defenseSubtype);
+}
+
+/**
+ * Formats a Base Type dropdown option cleanly:
+ * e.g. `Expert Steel Plate (Lvl 65 · 245 AR)` or `Expert Steel Plate [STR] (Lvl 65 · 245 AR)` when All is active.
+ */
+export function formatBaseTypeOptionLabel(
+  entry: BaseItemEntry,
+  showDefenseTag: boolean
+): string {
+  const defTag =
+    showDefenseTag && entry.defenseSubtype
+      ? ` [${getDefenseSubtypeShortLabel(entry.defenseSubtype)}]`
+      : '';
+  return `${entry.name}${defTag} (${entry.summary})`;
 }
 
 /**
@@ -1118,6 +1373,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
   const translations = buildTranslationMap(statTranslations);
   const baseProfiles = buildCategoryBaseProfiles(baseItems);
+  const basesByCategory = extractCategoryBaseItems(baseItems);
   const statIndex = buildStatLookupIndex(tradeStats);
 
   const hasPob2EssenceMap = Boolean(
@@ -1616,6 +1872,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     repoeDiagnostics: finalDiagnostics,
     categories: availableCategories.length > 0 ? availableCategories : POE2_CATEGORIES,
     modsByCategory,
+    basesByCategory,
     tradeStats,
     emptyPrefixStatId,
     emptySuffixStatId,
