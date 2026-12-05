@@ -3989,26 +3989,36 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.002 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.002');
+  // 3. APP_VERSION bumped to 1.003 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.003');
   assert.equal(
-    formatVersionTooltip('1.002', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
-    'ExileWeight v1.002 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
+    formatVersionTooltip('1.003', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
+    'ExileWeight v1.003 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
   );
 });
 
-test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category/hybrid overrides, EE2 (Local) signal, safe Tier 4 fallback, and deduplicated Audit', () => {
-  // Verify built-in dictionary entries
-  assert.equal(
-    VERIFIED_REPOE_TRADE_MAP['local_physical_damage_reduction_rating_+%'],
-    'stat_1062208444'
-  );
-  assert.equal(
-    VERIFIED_REPOE_TRADE_MAP['physical_damage_reduction_rating_+%'],
-    'stat_2866361420'
-  );
+test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix swapping, EE2 (Local) signal, unverified local_block_chance_+%, and deduplicated Audit', () => {
+  // Verify all 19 built-in dictionary entries (and confirm local_block_chance_+% remains unverified)
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_physical_damage_reduction_rating_+%'], 'stat_1062208444');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['physical_damage_reduction_rating_+%'], 'stat_2866361420');
   assert.equal(VERIFIED_REPOE_TRADE_MAP['local_spirit_+%'], 'stat_3984865854');
   assert.equal(VERIFIED_REPOE_TRADE_MAP['spirit_+%'], 'stat_1416406066');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_accuracy_rating'], 'stat_691932474');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['accuracy_rating'], 'stat_803737631');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_attack_speed_+%'], 'stat_210067635');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['attack_speed_+%'], 'stat_681332047');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_base_physical_damage_reduction_rating'], 'stat_3484657501');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['base_physical_damage_reduction_rating'], 'stat_809229260');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_base_evasion_rating'], 'stat_53045048');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['base_evasion_rating'], 'stat_2144192055');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_evasion_rating_+%'], 'stat_124859000');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['evasion_rating_+%'], 'stat_2106365538');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_energy_shield'], 'stat_4052037485');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['base_maximum_energy_shield'], 'stat_3489782002');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['additional_all_attributes'], 'stat_1379411836');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['base_item_found_rarity_+%'], 'stat_3917489142');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['base_spirit_from_equipment'], 'stat_3981240776');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_block_chance_+%'], undefined);
 
   // Build realistic EE2 stats.ndjson payload (matching real PoE 2 candidate ordering!)
   const ndjson = [
@@ -4019,6 +4029,8 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
         ids: {
           explicit: ['explicit.stat_1062208444', 'explicit.stat_2866361420'],
           desecrated: ['desecrated.stat_1062208444', 'desecrated.stat_2866361420'],
+          implicit: ['implicit.stat_1062208444', 'implicit.stat_2866361420'],
+          fractured: ['fractured.stat_1062208444', 'fractured.stat_2866361420'],
         },
       },
     }),
@@ -4026,6 +4038,16 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
       ref: '#% increased Armour and Energy Shield',
       matchers: [{ string: '#% increased Armour and Energy Shield' }],
       trade: { ids: { explicit: ['explicit.stat_3321629045'] } },
+    }),
+    JSON.stringify({
+      ref: '+# to Spirit',
+      matchers: [{ string: '+# to Spirit' }],
+      trade: {
+        ids: {
+          explicit: ['explicit.stat_1111111111', 'explicit.stat_3981240776'],
+          desecrated: ['desecrated.stat_1111111111', 'desecrated.stat_3981240776'],
+        },
+      },
     }),
     JSON.stringify({
       ref: '#% increased Evasion Rating',
@@ -4038,14 +4060,33 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
       },
     }),
     JSON.stringify({
-      ref: '#% increased Attack Speed (Local)',
-      matchers: [{ string: '#% increased Attack Speed' }],
-      trade: { ids: { explicit: ['explicit.stat_210067635'] } },
-    }),
-    JSON.stringify({
       ref: '#% increased Attack Speed',
       matchers: [{ string: '#% increased Attack Speed' }],
-      trade: { ids: { explicit: ['explicit.stat_681332047'] } },
+      trade: {
+        ids: {
+          explicit: ['explicit.stat_210067635', 'explicit.stat_681332047'],
+        },
+      },
+    }),
+    JSON.stringify({
+      ref: '#% increased Block chance',
+      matchers: [{ string: '#% increased Block chance' }],
+      trade: {
+        ids: {
+          explicit: ['explicit.stat_4253454700', 'explicit.stat_3512921365'],
+          desecrated: ['desecrated.stat_4253454700', 'desecrated.stat_3512921365'],
+        },
+      },
+    }),
+    JSON.stringify({
+      ref: '#% increased Critical Hit Chance (Local)',
+      matchers: [{ string: '#% increased Critical Hit Chance' }],
+      trade: { ids: { explicit: ['explicit.stat_crit_local'] } },
+    }),
+    JSON.stringify({
+      ref: '#% increased Critical Hit Chance',
+      matchers: [{ string: '#% increased Critical Hit Chance' }],
+      trade: { ids: { explicit: ['explicit.stat_crit_global'] } },
     }),
   ].join('\n');
 
@@ -4054,7 +4095,7 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
 
   // Confirm raw EE2 `ref` preserved on all entries
   assert.equal(index.byId.get('explicit.stat_1062208444')?.ref, '#% increased Armour');
-  assert.equal(index.byId.get('explicit.stat_210067635')?.ref, '#% increased Attack Speed (Local)');
+  assert.equal(index.byId.get('explicit.stat_crit_local')?.ref, '#% increased Critical Hit Chance (Local)');
 
   const glovesArmour: ModDefinition = {
     id: 'armour.gloves::DefencesPercent::prefix::base',
@@ -4105,6 +4146,18 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
     statIds: ['local_physical_damage_reduction_rating_+%'],
     tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 75, values: [{ min: 50, max: 70 }] }],
   };
+  const corruptedArmour: ModDefinition = {
+    ...glovesArmour,
+    id: 'armour.gloves::CorruptedArmour::implicit::corrupted',
+    affixType: 'implicit',
+    pool: 'corrupted',
+  };
+  const fracturedArmour: ModDefinition = {
+    ...glovesArmour,
+    id: 'armour.gloves::FracturedArmour::prefix::special',
+    pool: 'special',
+    poolLabel: 'Fractured',
+  };
   const amuletGlobalArmour: ModDefinition = {
     id: 'accessory.amulet::GlobalArmour::prefix::base',
     group: 'GlobalArmour',
@@ -4116,6 +4169,42 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
     isLocal: false,
     statIds: ['physical_damage_reduction_rating_+%'],
     tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 20, max: 30 }] }],
+  };
+  const chestSpirit: ModDefinition = {
+    id: 'armour.chest::Spirit::prefix::base',
+    group: 'Spirit',
+    categoryId: 'armour.chest',
+    text: '+# to Spirit',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_spirit_from_equipment'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 75, values: [{ min: 51, max: 60 }] }],
+  };
+  const glovesGlobalAs: ModDefinition = {
+    id: 'armour.gloves::GlobalAS::suffix::base',
+    group: 'GlobalAS',
+    categoryId: 'armour.gloves',
+    text: '#% increased Attack Speed',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['attack_speed_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 10, max: 14 }] }],
+  };
+  const amuletGlobalEvasion: ModDefinition = {
+    id: 'accessory.amulet::GlobalEvasion::prefix::base',
+    group: 'GlobalEvasion',
+    categoryId: 'accessory.amulet',
+    text: '#% increased Evasion Rating',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['evasion_rating_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 25, max: 35 }] }],
   };
   const combinedArmourEs: ModDefinition = {
     id: 'armour.chest::ArmourES::prefix::base',
@@ -4131,7 +4220,7 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
     tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 75, values: [{ min: 80, max: 100 }] }],
   };
 
-  // Tier 2 Verified Map fixes Gloves, Hybrid Armour/Life, Desecrated Armour (pool-swapped!), and Global Amulet Armour — and hides `2 IDs` badge!
+  // Tier 2 Verified Map resolves Armour across explicit/desecrated/implicit/fractured + Spirit + Attack Speed + Evasion — hiding `2 IDs`!
   const resGlovesArmour = resolveModTradeStat(glovesArmour, index, {});
   assert.equal(resGlovesArmour.statId, 'explicit.stat_1062208444');
   assert.equal(resGlovesArmour.resolutionTier, 'verified_map');
@@ -4142,15 +4231,25 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
   assert.equal(resHybridArmour.resolutionTier, 'verified_map');
   assert.equal(resHybridArmour.isAmbiguousUnverified, false);
 
-  const resDesecratedArmour = resolveModTradeStat(desecratedArmour, index, {});
-  assert.equal(resDesecratedArmour.statId, 'desecrated.stat_1062208444');
-  assert.equal(resDesecratedArmour.resolutionTier, 'verified_map');
-  assert.equal(resDesecratedArmour.isAmbiguousUnverified, false);
+  assert.equal(resolveModTradeStat(desecratedArmour, index, {}).statId, 'desecrated.stat_1062208444');
+  assert.equal(resolveModTradeStat(corruptedArmour, index, {}).statId, 'implicit.stat_1062208444');
+  assert.equal(resolveModTradeStat(fracturedArmour, index, {}).statId, 'fractured.stat_1062208444');
+  assert.equal(resolveModTradeStat(amuletGlobalArmour, index, {}).statId, 'explicit.stat_2866361420');
 
-  const resGlobalArmour = resolveModTradeStat(amuletGlobalArmour, index, {});
-  assert.equal(resGlobalArmour.statId, 'explicit.stat_2866361420');
-  assert.equal(resGlobalArmour.resolutionTier, 'verified_map');
-  assert.equal(resGlobalArmour.isAmbiguousUnverified, false);
+  const resChestSpirit = resolveModTradeStat(chestSpirit, index, {});
+  assert.equal(resChestSpirit.statId, 'explicit.stat_3981240776');
+  assert.equal(resChestSpirit.resolutionTier, 'verified_map');
+  assert.equal(resChestSpirit.isAmbiguousUnverified, false);
+
+  const resGlovesAs = resolveModTradeStat(glovesGlobalAs, index, {});
+  assert.equal(resGlovesAs.statId, 'explicit.stat_681332047');
+  assert.equal(resGlovesAs.resolutionTier, 'verified_map');
+  assert.equal(resGlovesAs.isAmbiguousUnverified, false);
+
+  const resAmuletEvasion = resolveModTradeStat(amuletGlobalEvasion, index, {});
+  assert.equal(resAmuletEvasion.statId, 'explicit.stat_2106365538');
+  assert.equal(resAmuletEvasion.resolutionTier, 'verified_map');
+  assert.equal(resAmuletEvasion.isAmbiguousUnverified, false);
 
   // Combined single-line multi-stat mod (`Armour and Energy Shield`) must NOT be hijacked by `local_physical_damage_reduction_rating_+%`
   assert.equal(
@@ -4162,125 +4261,126 @@ test('4-tier RePoE-keyed stat resolution: verified Armour/Spirit, cross-category
   assert.equal(resCombined.resolutionTier, 'unique');
   assert.equal(resCombined.isAmbiguousUnverified, false);
 
-  // Tier 3 EE2 `(Local)` signal resolves local Weapon Attack Speed vs global Gloves Attack Speed cleanly and hides `2 IDs` badge
-  const weaponLocalAs: ModDefinition = {
-    id: 'weapon.bow::LocalAS::suffix::base',
-    group: 'LocalAS',
+  // Tier 3 EE2 `(Local)` signal disambiguates unverified local vs global Critical Hit Chance and hides `2 IDs` badge
+  const weaponLocalCrit: ModDefinition = {
+    id: 'weapon.bow::LocalCrit::suffix::base',
+    group: 'LocalCrit',
     categoryId: 'weapon.bow',
-    text: '#% increased Attack Speed',
+    text: '#% increased Critical Hit Chance',
     affixType: 'suffix',
     pool: 'base',
     isRangeMod: false,
     isLocal: true,
-    statIds: ['local_attack_speed_+%'],
-    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 20, max: 25 }] }],
+    statIds: ['local_critical_strike_chance_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 25, max: 35 }] }],
   };
-  const glovesGlobalAs: ModDefinition = {
-    id: 'armour.gloves::GlobalAS::suffix::base',
-    group: 'GlobalAS',
-    categoryId: 'armour.gloves',
-    text: '#% increased Attack Speed',
+  const amuletGlobalCrit: ModDefinition = {
+    id: 'accessory.amulet::GlobalCrit::suffix::base',
+    group: 'GlobalCrit',
+    categoryId: 'accessory.amulet',
+    text: '#% increased Critical Hit Chance',
     affixType: 'suffix',
     pool: 'base',
     isRangeMod: false,
     isLocal: false,
-    statIds: ['attack_speed_+%'],
-    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 10, max: 14 }] }],
+    statIds: ['critical_strike_chance_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 25, max: 35 }] }],
   };
-  const resWeaponAs = resolveModTradeStat(weaponLocalAs, index, {});
-  assert.equal(resWeaponAs.statId, 'explicit.stat_210067635');
-  assert.equal(resWeaponAs.resolutionTier, 'ee2_local_hint');
-  assert.equal(resWeaponAs.isAmbiguousUnverified, false);
+  const resWeaponCrit = resolveModTradeStat(weaponLocalCrit, index, {});
+  assert.equal(resWeaponCrit.statId, 'explicit.stat_crit_local');
+  assert.equal(resWeaponCrit.resolutionTier, 'ee2_local_hint');
+  assert.equal(resWeaponCrit.isAmbiguousUnverified, false);
 
-  const resGlovesAs = resolveModTradeStat(glovesGlobalAs, index, {});
-  assert.equal(resGlovesAs.statId, 'explicit.stat_681332047');
-  assert.equal(resGlovesAs.resolutionTier, 'ee2_local_hint');
-  assert.equal(resGlovesAs.isAmbiguousUnverified, false);
+  const resAmuletCrit = resolveModTradeStat(amuletGlobalCrit, index, {});
+  assert.equal(resAmuletCrit.statId, 'explicit.stat_crit_global');
+  assert.equal(resAmuletCrit.resolutionTier, 'ee2_local_hint');
+  assert.equal(resAmuletCrit.isAmbiguousUnverified, false);
 
-  // Tier 4 Safe fallback: unverified local Evasion defaults safely to candidate #1 (NOT blindly #2!) and keeps `isAmbiguousUnverified: true`
-  const glovesLocalEvasion: ModDefinition = {
-    id: 'armour.gloves::LocalEvasion::prefix::base',
-    group: 'LocalEvasion',
-    categoryId: 'armour.gloves',
-    text: '#% increased Evasion Rating',
+  // Tier 4 Safe fallback: unverified `local_block_chance_+%` defaults safely to candidate #1 and keeps `isAmbiguousUnverified: true`
+  const shieldLocalBlock: ModDefinition = {
+    id: 'armour.shield::LocalBlock::prefix::base',
+    group: 'LocalBlock',
+    categoryId: 'armour.shield',
+    text: '#% increased Block chance',
     affixType: 'prefix',
     pool: 'base',
     isRangeMod: false,
     isLocal: true,
-    statIds: ['local_evasion_rating_+%'],
-    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 80, max: 100 }] }],
+    statIds: ['local_block_chance_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 20, max: 25 }] }],
   };
-  const bootsLocalEvasion: ModDefinition = {
-    ...glovesLocalEvasion,
-    id: 'armour.boots::LocalEvasion::prefix::base',
-    categoryId: 'armour.boots',
+  const bucklerLocalBlock: ModDefinition = {
+    ...shieldLocalBlock,
+    id: 'armour.buckler::LocalBlock::prefix::base',
+    categoryId: 'armour.buckler',
   };
-  const desecratedLocalEvasion: ModDefinition = {
-    ...glovesLocalEvasion,
-    id: 'armour.boots::LocalEvasion::prefix::desecrated',
-    categoryId: 'armour.boots',
+  const desecratedLocalBlock: ModDefinition = {
+    ...shieldLocalBlock,
+    id: 'armour.shield::LocalBlock::prefix::desecrated',
     pool: 'desecrated',
   };
-  const resEvasionUnverified = resolveModTradeStat(glovesLocalEvasion, index, {});
-  assert.equal(resEvasionUnverified.statId, 'explicit.stat_124859000'); // Candidate #1, NOT blindly #2
-  assert.equal(resEvasionUnverified.resolutionTier, 'unverified_ambiguous');
-  assert.equal(resEvasionUnverified.isAmbiguousUnverified, true);
-  assert.equal(resEvasionUnverified.samePoolCandidates.length, 2);
+  const resBlockUnverified = resolveModTradeStat(shieldLocalBlock, index, {});
+  assert.equal(resBlockUnverified.statId, 'explicit.stat_4253454700'); // Candidate #1, NOT blindly #2
+  assert.equal(resBlockUnverified.resolutionTier, 'unverified_ambiguous');
+  assert.equal(resBlockUnverified.isAmbiguousUnverified, true);
+  assert.equal(resBlockUnverified.samePoolCandidates.length, 2);
 
-  // Audit deduplicates across categories (Gloves + Boots + Desecrated) into ONE unique `local_evasion_rating_+%` entry,
-  // and excludes Tier 2 verified Armour and Tier 3 EE2 Attack Speed!
+  // Audit deduplicates across categories (Shield + Buckler + Desecrated) into ONE unique `local_block_chance_+%` entry,
+  // and excludes all Tier 2 verified stats and Tier 3 EE2 stats!
   const auditBeforeOverride = buildUnverifiedAmbiguousAudit(
     {
-      'armour.gloves': [glovesArmour, glovesGlobalAs, glovesLocalEvasion],
-      'armour.chest': [chestArmourLifeHybrid, desecratedArmour, combinedArmourEs],
-      'armour.boots': [bootsLocalEvasion, desecratedLocalEvasion],
-      'weapon.bow': [weaponLocalAs],
-      'accessory.amulet': [amuletGlobalArmour],
+      'armour.gloves': [glovesArmour, glovesGlobalAs],
+      'armour.chest': [chestArmourLifeHybrid, desecratedArmour, combinedArmourEs, chestSpirit],
+      'armour.shield': [shieldLocalBlock, desecratedLocalBlock],
+      'armour.buckler': [bucklerLocalBlock],
+      'weapon.bow': [weaponLocalCrit],
+      'accessory.amulet': [amuletGlobalArmour, amuletGlobalEvasion, amuletGlobalCrit],
     },
     index,
     {}
   );
   assert.equal(auditBeforeOverride.length, 1);
-  assert.equal(auditBeforeOverride[0].repoeStatId, 'local_evasion_rating_+%');
+  assert.equal(auditBeforeOverride[0].repoeStatId, 'local_block_chance_+%');
   assert.equal(auditBeforeOverride[0].isLocal, true);
-  assert.equal(auditBeforeOverride[0].activeStatId, 'explicit.stat_124859000');
-  assert.deepEqual(auditBeforeOverride[0].categories, ['armour.boots', 'armour.gloves']);
+  assert.equal(auditBeforeOverride[0].activeStatId, 'explicit.stat_4253454700');
+  assert.deepEqual(auditBeforeOverride[0].categories, ['armour.buckler', 'armour.shield']);
   assert.equal(auditBeforeOverride[0].candidates.length, 2);
-  assert.equal(auditBeforeOverride[0].candidates[0].ref, '#% increased Evasion Rating');
+  assert.equal(auditBeforeOverride[0].candidates[0].ref, '#% increased Block chance');
 
   const auditText = formatAmbiguousAuditText(auditBeforeOverride);
-  assert.ok(auditText.includes('local_evasion_rating_+% [LOCAL]'));
-  assert.ok(auditText.includes('explicit.stat_124859000 | ref: #% increased Evasion Rating'));
-  assert.ok(auditText.includes('explicit.stat_2106365538 | ref: #% increased Evasion Rating'));
+  assert.ok(auditText.includes('local_block_chance_+% [LOCAL]'));
+  assert.ok(auditText.includes('explicit.stat_4253454700 | ref: #% increased Block chance'));
+  assert.ok(auditText.includes('explicit.stat_3512921365 | ref: #% increased Block chance'));
 
-  // Tier 1 RePoE-keyed override: overriding `local_evasion_rating_+%` once fixes Gloves, Boots, AND Desecrated Boots,
+  // Tier 1 RePoE-keyed override: overriding `local_block_chance_+%` once fixes Shield, Buckler, AND Desecrated Shield,
   // hides the `2 IDs` badge, and clears the Audit list to 0!
   const repoeOverride = {
-    [getRepoeManualMappingKey('local_evasion_rating_+%')]: {
-      statId: 'explicit.stat_2106365538',
-      statText: '#% increased Evasion Rating',
+    [getRepoeManualMappingKey('local_block_chance_+%')]: {
+      statId: 'explicit.stat_3512921365',
+      statText: '#% increased Block chance',
     },
   };
-  const resGlovesOverridden = resolveModTradeStat(glovesLocalEvasion, index, repoeOverride);
-  assert.equal(resGlovesOverridden.statId, 'explicit.stat_2106365538');
-  assert.equal(resGlovesOverridden.isManual, true);
-  assert.equal(resGlovesOverridden.resolutionTier, 'user_override');
-  assert.equal(resGlovesOverridden.isAmbiguousUnverified, false);
+  const resShieldOverridden = resolveModTradeStat(shieldLocalBlock, index, repoeOverride);
+  assert.equal(resShieldOverridden.statId, 'explicit.stat_3512921365');
+  assert.equal(resShieldOverridden.isManual, true);
+  assert.equal(resShieldOverridden.resolutionTier, 'user_override');
+  assert.equal(resShieldOverridden.isAmbiguousUnverified, false);
 
-  const resBootsOverridden = resolveModTradeStat(bootsLocalEvasion, index, repoeOverride);
-  assert.equal(resBootsOverridden.statId, 'explicit.stat_2106365538');
-  assert.equal(resBootsOverridden.isManual, true);
+  const resBucklerOverridden = resolveModTradeStat(bucklerLocalBlock, index, repoeOverride);
+  assert.equal(resBucklerOverridden.statId, 'explicit.stat_3512921365');
+  assert.equal(resBucklerOverridden.isManual, true);
 
-  // Dynamically swaps pool prefix to `desecrated.stat_2106365538` on Desecrated pool!
-  const resDesecratedOverridden = resolveModTradeStat(desecratedLocalEvasion, index, repoeOverride);
-  assert.equal(resDesecratedOverridden.statId, 'desecrated.stat_2106365538');
+  // Dynamically swaps pool prefix to `desecrated.stat_3512921365` on Desecrated pool!
+  const resDesecratedOverridden = resolveModTradeStat(desecratedLocalBlock, index, repoeOverride);
+  assert.equal(resDesecratedOverridden.statId, 'desecrated.stat_3512921365');
   assert.equal(resDesecratedOverridden.isManual, true);
   assert.equal(resDesecratedOverridden.isAmbiguousUnverified, false);
 
   const auditAfterOverride = buildUnverifiedAmbiguousAudit(
     {
-      'armour.gloves': [glovesArmour, glovesLocalEvasion],
-      'armour.boots': [bootsLocalEvasion, desecratedLocalEvasion],
+      'armour.gloves': [glovesArmour, glovesGlobalAs],
+      'armour.shield': [shieldLocalBlock, desecratedLocalBlock],
+      'armour.buckler': [bucklerLocalBlock],
     },
     index,
     repoeOverride

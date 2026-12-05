@@ -429,8 +429,8 @@ export const REPOE_OVERRIDE_PREFIX = 'repoe::';
 
 /**
  * Built-in verified RePoE internal `stat_id` -> canonical PoE 2 Trade stat hash (`stat_XXXXXXXXXX`).
- * Pool prefixes (`explicit.`, `desecrated.`, `implicit.`) are applied dynamically so one verified entry
- * resolves Base, Desecrated, Essence, Vaal Implicit, and Hybrid mods across all 28 equipment categories.
+ * Pool prefixes (`explicit.`, `desecrated.`, `implicit.`, `fractured.`) are applied dynamically so one
+ * verified entry resolves Base, Desecrated, Essence, Vaal Implicit, Fractured, and Hybrid mods across all 28 categories.
  */
 export const VERIFIED_REPOE_TRADE_MAP: Record<string, string> = {
   // Confirmed Local vs. Global #% increased Armour
@@ -439,6 +439,28 @@ export const VERIFIED_REPOE_TRADE_MAP: Record<string, string> = {
   // Confirmed Local Sceptre vs. Global #% increased Spirit
   'local_spirit_+%': 'stat_3984865854',
   'spirit_+%': 'stat_1416406066',
+  // Confirmed Local vs. Global Accuracy Rating
+  local_accuracy_rating: 'stat_691932474',
+  accuracy_rating: 'stat_803737631',
+  // Confirmed Local vs. Global #% increased Attack Speed
+  'local_attack_speed_+%': 'stat_210067635',
+  'attack_speed_+%': 'stat_681332047',
+  // Confirmed Local vs. Global Flat Armour
+  local_base_physical_damage_reduction_rating: 'stat_3484657501',
+  base_physical_damage_reduction_rating: 'stat_809229260',
+  // Confirmed Local vs. Global Flat Evasion Rating
+  local_base_evasion_rating: 'stat_53045048',
+  base_evasion_rating: 'stat_2144192055',
+  // Confirmed Local vs. Global #% increased Evasion Rating
+  'local_evasion_rating_+%': 'stat_124859000',
+  'evasion_rating_+%': 'stat_2106365538',
+  // Confirmed Local vs. Global Flat Energy Shield
+  local_energy_shield: 'stat_4052037485',
+  base_maximum_energy_shield: 'stat_3489782002',
+  // Confirmed Attributes, Rarity, and Equipment Spirit
+  additional_all_attributes: 'stat_1379411836',
+  'base_item_found_rarity_+%': 'stat_3917489142',
+  base_spirit_from_equipment: 'stat_3981240776',
 };
 
 export type TradeStatResolutionTier =
@@ -493,9 +515,12 @@ export function extractTradeStatHash(statId: string): string | null {
 }
 
 export function getPreferredPoolTypesForMod(mod: ModDefinition): string[] {
-  if (mod.pool === 'corrupted') return ['implicit', 'explicit', 'enchant'];
-  if (mod.pool === 'desecrated') return ['desecrated', 'explicit', 'pseudo'];
-  return ['explicit', 'desecrated', 'pseudo'];
+  if (mod.pool === 'corrupted') return ['implicit', 'explicit', 'enchant', 'fractured'];
+  if (mod.pool === 'desecrated') return ['desecrated', 'explicit', 'fractured', 'pseudo'];
+  if (mod.poolLabel && /\bfractured\b/i.test(mod.poolLabel)) {
+    return ['fractured', 'explicit', 'desecrated', 'pseudo'];
+  }
+  return ['explicit', 'desecrated', 'fractured', 'pseudo'];
 }
 
 /**
