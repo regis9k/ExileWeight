@@ -120,6 +120,7 @@ import {
   WeightedFilterEntry,
   buildTradePayload,
   buildTradeUrl,
+  deriveMaxIlvlFromCharLevel,
 } from './utils/tradeUrlBuilder';
 import {
   calculateFinalWeight,
@@ -1885,6 +1886,7 @@ export default function App() {
             <div className="xl:sticky xl:top-[73px] xl:max-h-[calc(100vh-89px)] xl:overflow-y-auto xl:pr-1">
               <TradeFiltersPanel
                 category={activeCategory}
+                maxIlvl={maxIlvl}
                 mappedSelectedCount={activeMappedCount}
                 weightedModCount={mappedSelectedEntries.length}
                 requiredModCount={requiredConstraintData.requiredModCount}
@@ -1902,9 +1904,20 @@ export default function App() {
                 onThresholdChange={(patch) =>
                   setThresholdSettings((prev) => ({ ...prev, ...patch }))
                 }
-                onFiltersChange={(patch) =>
-                  setQuickFilters((prev) => ({ ...prev, ...patch }))
-                }
+                onFiltersChange={(patch) => {
+                  setQuickFilters((prev) => ({ ...prev, ...patch }));
+                  if ('maxReqLvl' in patch) {
+                    const nextRawLvl = patch.maxReqLvl ?? '';
+                    if (nextRawLvl.trim() === '') {
+                      setMaxIlvl(DEFAULT_MAX_ILVL);
+                    } else {
+                      const derived = deriveMaxIlvlFromCharLevel(nextRawLvl);
+                      if (derived !== null) {
+                        setMaxIlvl(derived);
+                      }
+                    }
+                  }
+                }}
                 onRefreshLeagues={handleRefreshLeagues}
                 onAddCustomLeague={handleAddCustomLeague}
                 onOpenSavePreset={() => setSavePresetModalOpen(true)}

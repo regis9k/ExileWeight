@@ -116,6 +116,10 @@ function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilt
   if (filters.minEvasion.trim()) out.minEvasion = filters.minEvasion.trim();
   if (filters.minEnergyShield.trim()) out.minEnergyShield = filters.minEnergyShield.trim();
   if (filters.minSpirit.trim()) out.minSpirit = filters.minSpirit.trim();
+  if (filters.maxReqLvl.trim()) out.maxReqLvl = filters.maxReqLvl.trim();
+  if (filters.maxReqStr.trim()) out.maxReqStr = filters.maxReqStr.trim();
+  if (filters.maxReqDex.trim()) out.maxReqDex = filters.maxReqDex.trim();
+  if (filters.maxReqInt.trim()) out.maxReqInt = filters.maxReqInt.trim();
   return out;
 }
 

@@ -26,10 +26,12 @@ import {
   QuickTradeFilters,
   ThresholdSettings,
 } from '../types/poe2';
+import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
 
 interface TradeFiltersPanelProps {
   category: ItemCategoryMeta;
+  maxIlvl: number;
   mappedSelectedCount: number;
   weightedModCount: number;
   requiredModCount: number;
@@ -85,6 +87,7 @@ const QUICK_PERFECTION_PCTS = [75, 80, 85, 90, 95];
 
 export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   category,
+  maxIlvl,
   mappedSelectedCount,
   weightedModCount,
   requiredModCount,
@@ -166,6 +169,10 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   };
 
   const isRequiredOnlyQuery = weightedModCount === 0 && requiredModCount > 0;
+  const parsedReqLvl = parsePositiveIntFilter(filters.maxReqLvl, 100);
+  const derivedIlvlFromReqLvl = deriveMaxIlvlFromCharLevel(filters.maxReqLvl ?? '');
+  const showAutoSyncedIlvlHint =
+    parsedReqLvl !== null && derivedIlvlFromReqLvl !== null && maxIlvl === derivedIlvlFromReqLvl;
 
   const minInputDisplayValue =
     isRequiredOnlyQuery || thresholdSettings.isMinCleared
@@ -605,6 +612,85 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               <span>Open Suffix</span>
             </label>
           </div>
+        </div>
+
+        {/* Requirements (Max) Filters */}
+        <div className="pt-2.5 border-t border-[#22222c] space-y-2">
+          <span className="block text-xs font-medium text-[#e5d8b8]">
+            Requirements (Max)
+          </span>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="max-req-lvl-input" className="block text-[11px] text-[#9c9990] mb-1">
+                Max Lvl
+              </label>
+              <input
+                id="max-req-lvl-input"
+                type="number"
+                min="1"
+                max="100"
+                step="1"
+                placeholder="Any"
+                value={filters.maxReqLvl ?? ''}
+                onChange={(e) => onFiltersChange({ maxReqLvl: e.target.value })}
+                className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="max-req-str-input" className="block text-[11px] text-[#9c9990] mb-1">
+                Max Str
+              </label>
+              <input
+                id="max-req-str-input"
+                type="number"
+                min="1"
+                step="1"
+                placeholder="Any"
+                value={filters.maxReqStr ?? ''}
+                onChange={(e) => onFiltersChange({ maxReqStr: e.target.value })}
+                className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="max-req-dex-input" className="block text-[11px] text-[#9c9990] mb-1">
+                Max Dex
+              </label>
+              <input
+                id="max-req-dex-input"
+                type="number"
+                min="1"
+                step="1"
+                placeholder="Any"
+                value={filters.maxReqDex ?? ''}
+                onChange={(e) => onFiltersChange({ maxReqDex: e.target.value })}
+                className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="max-req-int-input" className="block text-[11px] text-[#9c9990] mb-1">
+                Max Int
+              </label>
+              <input
+                id="max-req-int-input"
+                type="number"
+                min="1"
+                step="1"
+                placeholder="Any"
+                value={filters.maxReqInt ?? ''}
+                onChange={(e) => onFiltersChange({ maxReqInt: e.target.value })}
+                className="w-full px-2 py-1 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none"
+              />
+            </div>
+          </div>
+          {showAutoSyncedIlvlHint && (
+            <p
+              className="text-[11px] text-[#8f8c83] leading-snug"
+              title={`PoE 2 affix level requirement is floor(0.8 × affix_ilvl), so ilvl ${derivedIlvlFromReqLvl} is the highest affix tier equippable at level ${parsedReqLvl}.`}
+            >
+              Auto-synced Max ilvl to{' '}
+              <span className="font-mono text-[#c89b3c]">{derivedIlvlFromReqLvl}</span> (80% affix rule)
+            </p>
+          )}
         </div>
 
         {/* Weapon DPS Filters (automatically rendered ONLY for Attack Weapons; hidden for Wands, Staves, Sceptres) */}

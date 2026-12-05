@@ -6,7 +6,13 @@ import {
   computeModRollSummary,
   isModEligibleForDefense,
 } from './weightCalculator';
-import { buildTradePayload, buildTradeUrl, replaceTradeUrlLeague } from './tradeUrlBuilder';
+import {
+  buildTradePayload,
+  buildTradeUrl,
+  deriveMaxIlvlFromCharLevel,
+  parsePositiveIntFilter,
+  replaceTradeUrlLeague,
+} from './tradeUrlBuilder';
 import {
   VERIFIED_REPOE_TRADE_MAP,
   buildStatLookupIndex,
@@ -3999,11 +4005,11 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.005 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.005');
+  // 3. APP_VERSION bumped to 1.006 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.006');
   assert.equal(
-    formatVersionTooltip('1.005', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
-    'ExileWeight v1.005 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
+    formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
+    'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
   );
 });
 
@@ -4576,6 +4582,151 @@ test('Reset All Stat ID Overrides clears both repoe:: and legacy mod.id override
     }
   }
 });
+
+test('Requirements (Max) filters: 80% affix rule Max ilvl derivation, req_filters payload emission without type_filters.ilvl, legacy defaults, and backup/share round-trips', () => {
+  // 1. Character level -> Max ilvl 80% affix rule math: floor((5 * L + 4) / 4), clamped to [1, 85]
+  assert.equal(deriveMaxIlvlFromCharLevel('1'), 2);
+  assert.equal(deriveMaxIlvlFromCharLevel('30'), 38); // floor(0.8 * 38) = 30, floor(0.8 * 39) = 31
+  assert.equal(deriveMaxIlvlFromCharLevel('50'), 63); // floor(0.8 * 63) = 50
+  assert.equal(deriveMaxIlvlFromCharLevel('68'), 85); // floor(344 / 4) = 86 -> clamped to 85
+  assert.equal(deriveMaxIlvlFromCharLevel('80'), 85);
+  assert.equal(deriveMaxIlvlFromCharLevel('100'), 85);
+  assert.equal(deriveMaxIlvlFromCharLevel(''), null);
+  assert.equal(deriveMaxIlvlFromCharLevel('0'), null);
+  assert.equal(deriveMaxIlvlFromCharLevel('-5'), null);
+  assert.equal(deriveMaxIlvlFromCharLevel('30.5'), null);
+  assert.equal(deriveMaxIlvlFromCharLevel('101'), null);
+  assert.equal(deriveMaxIlvlFromCharLevel('abc'), null);
+  assert.equal(parsePositiveIntFilter('120'), 120);
+  assert.equal(parsePositiveIntFilter('0'), null);
+
+  const bootsCat = POE2_CATEGORIES.find((c) => c.id === 'armour.boots')!;
+
+  // 2. When all 4 requirement inputs are empty, req_filters is completely omitted
+  const emptyReqPayload = buildTradePayload({
+    category: bootsCat,
+    weightedFilters: [{ statId: 'explicit.stat_2250533757', weight: 2.857 }],
+    minWeightSum: 80,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  assert.equal(emptyReqPayload.query.filters.req_filters, undefined);
+  assert.equal('req_filters' in emptyReqPayload.query.filters, false);
+  assert.equal('ilvl' in emptyReqPayload.query.filters.type_filters.filters, false);
+
+  // 3. Single Max Lvl emits req_filters.filters.lvl.max and NEVER adds ilvl to type_filters
+  const lvlOnlyPayload = buildTradePayload({
+    category: bootsCat,
+    weightedFilters: [{ statId: 'explicit.stat_2250533757', weight: 2.857 }],
+    minWeightSum: 80,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      maxReqLvl: '30',
+    },
+  });
+  assert.deepEqual(lvlOnlyPayload.query.filters.req_filters, {
+    filters: {
+      lvl: { max: 30 },
+    },
+  });
+  assert.equal('ilvl' in lvlOnlyPayload.query.filters.type_filters.filters, false);
+
+  // 4. All 4 requirement filters emit exact max objects; invalid/zero values are ignored
+  const allReqPayload = buildTradePayload({
+    category: bootsCat,
+    weightedFilters: [{ statId: 'explicit.stat_2250533757', weight: 2.857 }],
+    minWeightSum: 80,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      maxReqLvl: '45',
+      maxReqStr: '55',
+      maxReqDex: '40',
+      maxReqInt: '65',
+    },
+  });
+  assert.deepEqual(allReqPayload.query.filters.req_filters, {
+    filters: {
+      lvl: { max: 45 },
+      str: { max: 55 },
+      dex: { max: 40 },
+      int: { max: 65 },
+    },
+  });
+
+  const invalidReqPayload = buildTradePayload({
+    category: bootsCat,
+    weightedFilters: [{ statId: 'explicit.stat_2250533757', weight: 2.857 }],
+    minWeightSum: 80,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      maxReqLvl: '0',
+      maxReqStr: '-10',
+      maxReqDex: '12.5',
+      maxReqInt: '',
+    },
+  });
+  assert.equal(invalidReqPayload.query.filters.req_filters, undefined);
+
+  // 5. Legacy preset migration defaults missing maxReq* fields to ''
+  const legacyNormalized = normalizeQuickTradeFilters({
+    league: 'Standard',
+    status: 'online',
+    rarity: 'rare',
+  });
+  assert.equal(legacyNormalized.maxReqLvl, '');
+  assert.equal(legacyNormalized.maxReqStr, '');
+  assert.equal(legacyNormalized.maxReqDex, '');
+  assert.equal(legacyNormalized.maxReqInt, '');
+
+  // 6. Backup JSON export/import preserves maxReq* filters on SavedPresets
+  const examplePreset = createExampleBootsPreset(undefined, 'Standard');
+  const levelingPreset = {
+    ...examplePreset,
+    maxIlvl: 38,
+    filters: {
+      ...examplePreset.filters,
+      maxReqLvl: '30',
+      maxReqStr: '42',
+      maxReqDex: '35',
+      maxReqInt: '28',
+    },
+  };
+  const backup = createBackupPayload([], [levelingPreset], {});
+  const reparsed = parseBackupJson(JSON.stringify(backup));
+  assert.equal(reparsed.presets[0].maxIlvl, 38);
+  assert.equal(reparsed.presets[0].filters.maxReqLvl, '30');
+  assert.equal(reparsed.presets[0].filters.maxReqStr, '42');
+  assert.equal(reparsed.presets[0].filters.maxReqDex, '35');
+  assert.equal(reparsed.presets[0].filters.maxReqInt, '28');
+
+  // 7. Share Setup Link (#s=...) round-trip preserves maxReq* filters and omits them when empty
+  const starterDb = createStarterDatabase();
+  const bootsMods = starterDb.modsByCategory['armour.boots'] ?? [];
+  const modById = new Map(bootsMods.map((m) => [m.id, m]));
+  const hashWithReqs = encodeSharedSetupToHash({
+    categoryId: 'armour.boots',
+    defenseSubtype: 'str',
+    maxIlvl: 38,
+    selectedMods: bootsMods[0] ? [{ modId: bootsMods[0].id, multiplier: 1.0 }] : [],
+    categoryModById: modById,
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      maxReqLvl: '30',
+      maxReqStr: '55',
+      maxReqDex: '',
+      maxReqInt: '40',
+    },
+  });
+  const decodedWithReqs = decodeSharedSetupFromHash(hashWithReqs);
+  assert.ok(decodedWithReqs);
+  assert.equal(decodedWithReqs!.maxIlvl, 38);
+  assert.equal(decodedWithReqs!.filters.maxReqLvl, '30');
+  assert.equal(decodedWithReqs!.filters.maxReqStr, '55');
+  assert.equal(decodedWithReqs!.filters.maxReqDex, '');
+  assert.equal(decodedWithReqs!.filters.maxReqInt, '40');
+});
+
 
 
 

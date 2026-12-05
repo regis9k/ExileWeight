@@ -72,6 +72,10 @@ export const DEFAULT_QUICK_FILTERS: QuickTradeFilters = {
   minEvasion: '',
   minEnergyShield: '',
   minSpirit: '',
+  maxReqLvl: '',
+  maxReqStr: '',
+  maxReqDex: '',
+  maxReqInt: '',
   sort: 'weight_desc',
 };
 
@@ -92,6 +96,10 @@ export function normalizeQuickTradeFilters(
     minEvasion: typeof raw?.minEvasion === 'string' ? raw.minEvasion : '',
     minEnergyShield: typeof raw?.minEnergyShield === 'string' ? raw.minEnergyShield : '',
     minSpirit: typeof raw?.minSpirit === 'string' ? raw.minSpirit : '',
+    maxReqLvl: typeof raw?.maxReqLvl === 'string' ? raw.maxReqLvl : '',
+    maxReqStr: typeof raw?.maxReqStr === 'string' ? raw.maxReqStr : '',
+    maxReqDex: typeof raw?.maxReqDex === 'string' ? raw.maxReqDex : '',
+    maxReqInt: typeof raw?.maxReqInt === 'string' ? raw.maxReqInt : '',
   };
 }
 

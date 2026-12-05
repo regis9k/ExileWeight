@@ -171,6 +171,10 @@ export interface QuickTradeFilters {
   minEvasion: string;
   minEnergyShield: string;
   minSpirit: string;
+  maxReqLvl: string;
+  maxReqStr: string;
+  maxReqDex: string;
+  maxReqInt: string;
   sort: SortOption;
 }
 
@@ -331,6 +335,14 @@ export interface Poe2TradePayload {
           ev?: { min: number };
           es?: { min: number };
           spirit?: { min: number };
+        };
+      };
+      req_filters?: {
+        filters: {
+          lvl?: { max: number };
+          str?: { max: number };
+          dex?: { max: number };
+          int?: { max: number };
         };
       };
     };

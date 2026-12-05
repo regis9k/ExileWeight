@@ -32,6 +32,32 @@ export interface BuildTradePayloadInput {
 }
 
 /**
+ * Parses a positive integer filter string (optionally bounded by maxAllowed).
+ */
+export function parsePositiveIntFilter(
+  raw: string | undefined,
+  maxAllowed?: number
+): number | null {
+  const trimmed = (raw ?? '').trim();
+  if (trimmed === '' || !/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return null;
+  if (maxAllowed !== undefined && parsed > maxAllowed) return null;
+  return parsed;
+}
+
+/**
+ * Derives the highest PoE 2 affix item level equippable at character level L (1-100).
+ * PoE 2 affix level requirement is floor(0.8 * affix_ilvl), so the exact inverse is:
+ * derivedIlvl = clamp(floor((5 * L + 4) / 4), 1, 85).
+ */
+export function deriveMaxIlvlFromCharLevel(rawLevel: string): number | null {
+  const lvl = parsePositiveIntFilter(rawLevel, 100);
+  if (lvl === null) return null;
+  return Math.min(85, Math.max(1, Math.floor((5 * lvl + 4) / 4)));
+}
+
+/**
  * Constructs the official PoE 2 Trade API search payload.
  */
 export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePayload {
@@ -213,6 +239,32 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   if (Object.keys(equipFilters).length > 0) {
     queryFilters.equipment_filters = {
       filters: equipFilters,
+    };
+  }
+
+  // Requirements (Max) filters — strictly emitted via req_filters (never ilvl in type_filters)
+  const reqFilters: NonNullable<Poe2TradePayload['query']['filters']['req_filters']>['filters'] = {};
+  const reqLvl = parsePositiveIntFilter(filters.maxReqLvl, 100);
+  const reqStr = parsePositiveIntFilter(filters.maxReqStr);
+  const reqDex = parsePositiveIntFilter(filters.maxReqDex);
+  const reqInt = parsePositiveIntFilter(filters.maxReqInt);
+
+  if (reqLvl !== null) {
+    reqFilters.lvl = { max: reqLvl };
+  }
+  if (reqStr !== null) {
+    reqFilters.str = { max: reqStr };
+  }
+  if (reqDex !== null) {
+    reqFilters.dex = { max: reqDex };
+  }
+  if (reqInt !== null) {
+    reqFilters.int = { max: reqInt };
+  }
+
+  if (Object.keys(reqFilters).length > 0) {
+    queryFilters.req_filters = {
+      filters: reqFilters,
     };
   }
 
