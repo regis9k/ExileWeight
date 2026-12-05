@@ -8,6 +8,7 @@ import {
   Copy,
   ExternalLink,
   RefreshCw,
+  Share2,
   X,
 } from 'lucide-react';
 import {
@@ -48,6 +49,7 @@ interface TradeFiltersPanelProps {
   onRefreshLeagues: () => void;
   onAddCustomLeague: (leagueName: string) => void;
   onOpenSavePreset: () => void;
+  onShareSetup: () => void;
 }
 
 const CURRENCY_OPTIONS: Array<{ value: CurrencyOption; label: string }> = [
@@ -102,8 +104,10 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   onRefreshLeagues,
   onAddCustomLeague,
   onOpenSavePreset,
+  onShareSetup,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [sharedSetup, setSharedSetup] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
   const [showJsonPreview, setShowJsonPreview] = useState(false);
   const [isAddingCustomLeague, setIsAddingCustomLeague] = useState(false);
@@ -143,6 +147,12 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
     }
+  };
+
+  const handleShareClick = () => {
+    onShareSetup();
+    setSharedSetup(true);
+    setTimeout(() => setSharedSetup(false), 1800);
   };
 
   const handleCopyJson = async () => {
@@ -787,22 +797,38 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             <span>Open in PoE 2 Trade</span>
           </a>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
               onClick={handleCopyLink}
-              className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#ecebe6] hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
+              title="Copy PoE 2 Trade search URL"
+              className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#ecebe6] hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
             >
-              {copiedLink ? <Check className="w-3.5 h-3.5 text-[#34d399]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLink ? <Check className="w-3 h-3 text-[#34d399] shrink-0" /> : <Copy className="w-3 h-3 shrink-0" />}
               <span>{copiedLink ? 'Copied' : 'Copy Link'}</span>
             </button>
 
             <button
               type="button"
-              onClick={onOpenSavePreset}
-              className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#e5d8b8] hover:border-[#c89b3c]/60 hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
+              onClick={handleShareClick}
+              title="Copy shareable ExileWeight setup link (#s=...)"
+              className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#dbeafe] hover:border-[#60a5fa]/60 hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
             >
-              <BookmarkPlus className="w-3.5 h-3.5" />
+              {sharedSetup ? (
+                <Check className="w-3 h-3 text-[#34d399] shrink-0" />
+              ) : (
+                <Share2 className="w-3 h-3 text-[#60a5fa] shrink-0" />
+              )}
+              <span>{sharedSetup ? 'Copied!' : 'Share Setup'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSavePreset}
+              title="Save current setup to a folder"
+              className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#e5d8b8] hover:border-[#c89b3c]/60 hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <BookmarkPlus className="w-3 h-3 shrink-0" />
               <span>Save Preset</span>
             </button>
           </div>

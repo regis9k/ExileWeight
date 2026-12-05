@@ -49,8 +49,10 @@ import {
   DEFAULT_QUICK_FILTERS,
   DEFAULT_THRESHOLD_SETTINGS,
   createBackupPayload,
+  createExampleBootsPreset,
   customModToModDefinition,
   mergeCategoryModsWithCustom,
+  mergeImportedBackup,
   normalizeQuickTradeFilters,
   normalizeSavedSelectedMods,
   parseBackupJson,
@@ -76,6 +78,7 @@ import {
   canDropFolder,
   deleteFolderWithStrategy,
   duplicatePresetInList,
+  extractFolderSubtreeForExport,
   flattenFoldersForSelect,
   getChildFolders,
   getFolderDepth,
@@ -86,6 +89,13 @@ import {
   normalizeFolders,
   suggestDuplicatePresetName,
 } from './folderTree';
+import { isDatabaseStale } from './databaseAutoUpdater';
+import {
+  SHARE_HASH_PREFIX,
+  decodeSharedSetupFromHash,
+  encodeSharedSetupToHash,
+  resolveSelectedModsForCategory,
+} from './shareSetup';
 import type { PresetFolder, SavedPreset } from '../types/poe2';
 import { CustomEssenceMod, ModDefinition } from '../types/poe2';
 
@@ -3285,6 +3295,299 @@ test('38. Dynamic PoE 2 trade league parsing, SSF filtering, sorting, custom lea
     'https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites?q=%7B%22query%22%3A%7B%22status%22%3A%7B%22option%22%3A%22online%22%7D%7D%7D'
   );
 });
+
+test('Release 1.0: 7-day stale database detector, Example Endgame Boots preset, and cross-DB semantic resolution', () => {
+  const nowMs = Date.parse('2026-12-15T12:00:00.000Z');
+  // 6 days old -> fresh
+  assert.equal(isDatabaseStale('2026-12-09T12:00:01.000Z', nowMs), false);
+  // Exactly 7 days old -> fresh
+  assert.equal(isDatabaseStale('2026-12-08T12:00:00.000Z', nowMs), false);
+  // 7 days + 1 minute old -> stale
+  assert.equal(isDatabaseStale('2026-12-08T11:59:00.000Z', nowMs), true);
+  // Null / invalid -> false
+  assert.equal(isDatabaseStale(null, nowMs), false);
+  assert.equal(isDatabaseStale('not-a-date', nowMs), false);
+
+  // Example: Endgame Boots preset structure & starter/RePoE portability
+  const preset = createExampleBootsPreset('folder-endgame-upgrades', 'Standard');
+  assert.equal(preset.name, 'Example: Endgame Boots');
+  assert.equal(preset.categoryId, 'armour.boots');
+  assert.equal(preset.maxIlvl, 85);
+  assert.equal(preset.filters.rarity, 'nonunique');
+  assert.equal(preset.filters.status, 'online');
+  assert.equal(preset.threshold.targetMatchedMods, 6);
+  assert.equal(preset.threshold.targetPerfectionPct, 80);
+  assert.equal(preset.selectedMods.length, 3);
+  assert.equal(preset.selectedMods[0].required, true);
+  assert.equal(preset.selectedMods[0].reqMin, '25');
+  assert.ok(preset.tradeUrl.includes('https://www.pathofexile.com/trade2/search/poe2/Standard?q='));
+
+  // Resolve against Starter Demo Boots mods (including injected pseudo resistance rows)
+  const starter = createStarterDatabase();
+  const starterBoots = starter.modsByCategory['armour.boots'];
+  assert.ok(Array.isArray(starterBoots) && starterBoots.length > 0);
+  const pseudoBoots = buildPseudoResistanceMods({
+    categoryId: 'armour.boots',
+    categoryMods: starterBoots,
+    maxIlvl: 85,
+    tradeStats: starter.tradeStats,
+  });
+  const combinedStarterBoots = [...pseudoBoots, ...starterBoots];
+
+  const resolvedOnStarter = resolveSelectedModsForCategory(
+    preset.selectedMods,
+    combinedStarterBoots,
+    {}
+  );
+  assert.equal(resolvedOnStarter.length, 3);
+  assert.equal(resolvedOnStarter[0].modId, 'starter::armour.boots::movement_speed');
+  assert.equal(resolvedOnStarter[0].required, true);
+  assert.equal(resolvedOnStarter[0].reqMin, '25');
+  assert.equal(resolvedOnStarter[1].modId, 'starter::armour.boots::max_life');
+  assert.equal(resolvedOnStarter[2].modId, 'armour.boots::pseudo::total_all_res');
+
+  // Resolve against simulated Full RePoE Boots mods (different mod IDs, same Trade stat IDs)
+  const repoeLikeBoots: ModDefinition[] = [
+    ...pseudoBoots,
+    {
+      ...starterBoots[0],
+      id: 'armour.boots::MovementVelocity::prefix::base',
+      tradeStatId: 'explicit.stat_2250533757',
+    },
+    {
+      ...starterBoots[1],
+      id: 'armour.boots::IncreasedLife::prefix::base',
+      tradeStatId: 'explicit.stat_3299347043',
+    },
+  ];
+  const resolvedOnRepoe = resolveSelectedModsForCategory(
+    preset.selectedMods,
+    repoeLikeBoots,
+    {}
+  );
+  assert.equal(resolvedOnRepoe[0].modId, 'armour.boots::MovementVelocity::prefix::base');
+  assert.equal(resolvedOnRepoe[1].modId, 'armour.boots::IncreasedLife::prefix::base');
+  assert.equal(resolvedOnRepoe[2].modId, 'armour.boots::pseudo::total_all_res');
+});
+
+test('Release 1.0: Share Setup URL hash (#s=...) encode/decode round-trip and malformed hash safety', () => {
+  const starter = createStarterDatabase();
+  const bootsMods = starter.modsByCategory['armour.boots'];
+  const pseudoBoots = buildPseudoResistanceMods({
+    categoryId: 'armour.boots',
+    categoryMods: bootsMods,
+    maxIlvl: 85,
+    tradeStats: starter.tradeStats,
+  });
+  const allBoots = [...pseudoBoots, ...bootsMods];
+  const byId = new Map(allBoots.map((m) => [m.id, m]));
+
+  const hash = encodeSharedSetupToHash({
+    categoryId: 'armour.boots',
+    defenseSubtype: 'dex_int',
+    maxIlvl: 82,
+    selectedMods: [
+      {
+        modId: 'starter::armour.boots::movement_speed',
+        multiplier: 1.5,
+        required: true,
+        reqMin: '30',
+      },
+      {
+        modId: 'armour.boots::pseudo::total_all_res',
+        multiplier: 1.0,
+        required: false,
+        reqMin: '',
+      },
+    ],
+    categoryModById: byId,
+    manualMappings: {},
+    threshold: {
+      targetMatchedMods: 5,
+      targetPerfectionPct: 85,
+      manualMinOverride: '410',
+      isMinCleared: false,
+    },
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      league: 'Standard',
+      status: 'online',
+      rarity: 'rare',
+      maxPrice: '15',
+      currency: 'divine',
+      minEnergyShield: '120',
+      openSuffix: true,
+    },
+  });
+
+  assert.ok(hash.startsWith(SHARE_HASH_PREFIX));
+  assert.ok(!hash.includes('+') && !hash.includes('/') && !hash.slice(3).includes('='));
+
+  const decoded = decodeSharedSetupFromHash(hash);
+  assert.ok(decoded);
+  assert.equal(decoded!.categoryId, 'armour.boots');
+  assert.equal(decoded!.defenseSubtype, 'dex_int');
+  assert.equal(decoded!.maxIlvl, 82);
+  assert.equal(decoded!.selectedMods.length, 2);
+  assert.equal(decoded!.selectedMods[0].required, true);
+  assert.equal(decoded!.selectedMods[0].reqMin, '30');
+  assert.equal(decoded!.selectedMods[0].multiplier, 1.5);
+  assert.equal(decoded!.selectedMods[0].tradeStatId, 'explicit.stat_2250533757');
+  assert.equal(decoded!.threshold.targetMatchedMods, 5);
+  assert.equal(decoded!.threshold.targetPerfectionPct, 85);
+  assert.equal(decoded!.threshold.manualMinOverride, '410');
+  assert.equal(decoded!.filters.rarity, 'rare');
+  assert.equal(decoded!.filters.maxPrice, '15');
+  assert.equal(decoded!.filters.currency, 'divine');
+  assert.equal(decoded!.filters.minEnergyShield, '120');
+  assert.equal(decoded!.filters.openSuffix, true);
+
+  // Malformed / irrelevant hashes return null cleanly without throwing
+  assert.equal(decodeSharedSetupFromHash(''), null);
+  assert.equal(decodeSharedSetupFromHash('#other=123'), null);
+  assert.equal(decodeSharedSetupFromHash('#s=not-valid-base64!!!'), null);
+});
+
+test('Release 1.0: Single-folder subtree export and collision-safe Merge backup import', () => {
+  const existingFolders: PresetFolder[] = normalizeFolders([
+    {
+      id: 'f-root',
+      name: 'Endgame Upgrades',
+      parentId: null,
+      order: 0,
+      icon: 'crown',
+      color: 'gold',
+      isExpanded: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'f-sub',
+      name: 'Armour',
+      parentId: 'f-root',
+      order: 0,
+      icon: 'shield',
+      color: 'sapphire',
+      isExpanded: true,
+      createdAt: '2026-01-01T00:01:00Z',
+    },
+    {
+      id: 'f-other',
+      name: 'Weapons',
+      parentId: null,
+      order: 1,
+      icon: 'sword',
+      color: 'crimson',
+      isExpanded: true,
+      createdAt: '2026-01-01T00:02:00Z',
+    },
+  ]);
+
+  const makePreset = (id: string, name: string, folderId: string | null): SavedPreset => ({
+    id,
+    name,
+    folderId,
+    order: 0,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    categoryId: 'armour.boots',
+    defenseSubtype: 'all',
+    maxIlvl: 85,
+    selectedMods: [],
+    threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%7D',
+  });
+
+  const existingPresets: SavedPreset[] = [
+    makePreset('p-1', 'Boots Root', 'f-root'),
+    makePreset('p-2', 'ES Gloves', 'f-sub'),
+    makePreset('p-3', 'Phys Bow', 'f-other'),
+  ];
+
+  // 1. Export single folder subtree ('f-root' -> includes 'f-root', 'f-sub', 'p-1', 'p-2'; excludes 'f-other', 'p-3')
+  const subtree = extractFolderSubtreeForExport('f-root', existingFolders, existingPresets);
+  assert.ok(subtree);
+  assert.equal(subtree!.rootFolder.id, 'f-root');
+  assert.equal(subtree!.rootFolder.parentId, null);
+  assert.deepEqual(
+    subtree!.folders.map((f) => f.id).sort(),
+    ['f-root', 'f-sub']
+  );
+  assert.deepEqual(
+    subtree!.presets.map((p) => p.id).sort(),
+    ['p-1', 'p-2']
+  );
+
+  // Also exporting a nested subfolder ('f-sub') promotes it to root (parentId: null) in the export file
+  const nestedExport = extractFolderSubtreeForExport('f-sub', existingFolders, existingPresets);
+  assert.ok(nestedExport);
+  assert.equal(nestedExport!.folders.length, 1);
+  assert.equal(nestedExport!.folders[0].parentId, null);
+  assert.equal(nestedExport!.presets.length, 1);
+  assert.equal(nestedExport!.presets[0].id, 'p-2');
+
+  // 2. Merge an imported backup that has COLLIDING IDs ('f-root', 'f-sub', 'p-1', 'p-2')
+  // into existing workspace: must preserve all existing items AND create collision-safe fresh IDs
+  // while keeping imported child folder parentId and preset folderIds wired accurately!
+  const importedBackup = createBackupPayload(
+    subtree!.folders,
+    subtree!.presets,
+    { modA: { statId: 'explicit.stat_new', statText: 'New Stat' } },
+    [
+      {
+        id: 'cm-1',
+        categoryId: 'armour.boots',
+        tradeStatId: 'explicit.stat_custom',
+        tradeStatText: 'Custom Stat',
+        affixType: 'prefix',
+        isRangeMod: false,
+        maxRoll: 50,
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    { modX: 99 }
+  );
+
+  const merged = mergeImportedBackup(
+    {
+      folders: existingFolders,
+      presets: existingPresets,
+      manualMappings: { modA: { statId: 'explicit.stat_existing', statText: 'Existing Wins' } },
+      customMods: [],
+      vmaxOverrides: { modX: 77 },
+    },
+    importedBackup,
+    'test'
+  );
+
+  assert.equal(merged.addedFolderCount, 2);
+  assert.equal(merged.addedPresetCount, 2);
+  assert.equal(merged.folders.length, 5);
+  assert.equal(merged.presets.length, 5);
+
+  // All IDs must be strictly unique
+  assert.equal(new Set(merged.folders.map((f) => f.id)).size, 5);
+  assert.equal(new Set(merged.presets.map((p) => p.id)).size, 5);
+
+  // Imported root & child maintain parent-child linkage under new IDs
+  const importedRoot = merged.folders.find((f) => f.id !== 'f-root' && f.name === 'Endgame Upgrades')!;
+  const importedSub = merged.folders.find((f) => f.id !== 'f-sub' && f.name === 'Armour')!;
+  assert.ok(importedRoot && importedSub);
+  assert.equal(importedRoot.parentId, null);
+  assert.equal(importedSub.parentId, importedRoot.id);
+
+  // Imported presets point to the newly remapped imported folder IDs
+  const importedP1 = merged.presets.find((p) => p.id !== 'p-1' && p.name === 'Boots Root')!;
+  const importedP2 = merged.presets.find((p) => p.id !== 'p-2' && p.name === 'ES Gloves')!;
+  assert.equal(importedP1.folderId, importedRoot.id);
+  assert.equal(importedP2.folderId, importedSub.id);
+
+  // Existing mappings & Vmax overrides are preserved over colliding imported keys; new custom mods added
+  assert.equal(merged.manualMappings.modA.statId, 'explicit.stat_existing');
+  assert.equal(merged.vmaxOverrides.modX, 77);
+  assert.equal(merged.customMods.length, 1);
+});
+
 
 
 

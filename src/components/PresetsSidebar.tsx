@@ -84,6 +84,7 @@ interface PresetsSidebarProps {
   onDeletePreset: (presetId: string) => void;
   onOpenSavePreset: () => void;
   onExportBackup: () => void;
+  onExportFolder: (folderId: string) => void;
   onImportBackup: (rawJson: string) => void;
 }
 
@@ -108,6 +109,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   onDeletePreset,
   onOpenSavePreset,
   onExportBackup,
+  onExportFolder,
   onImportBackup,
 }) => {
   const [isCreatingRootFolder, setIsCreatingRootFolder] = useState(false);
@@ -753,6 +755,15 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
                   <FolderPlus className="w-3 h-3" />
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => onExportFolder(folder.id)}
+                aria-label={`Export folder ${folder.name}`}
+                title="Export folder (.json)"
+                className="p-1 rounded text-[#8f8c83] hover:text-[#60a5fa] hover:bg-[#22222f] cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+              </button>
               <button
                 type="button"
                 onClick={() => setCustomizingFolderId(folder.id)}

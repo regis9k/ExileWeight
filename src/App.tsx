@@ -1,8 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  BookmarkPlus,
+  CheckCircle2,
   Database,
+  HelpCircle,
   PanelLeft,
+  RefreshCw,
   Search,
+  Share2,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -13,6 +19,7 @@ import {
 } from './data/categories';
 import { createStarterDatabase } from './data/starterDataset';
 import {
+  BackupPayload,
   CustomEssenceMod,
   DefenseSubtype,
   FolderColorId,
@@ -31,10 +38,16 @@ import {
   VmaxOverrides,
 } from './types/poe2';
 import {
+  AUTO_FETCH_STEP_LABELS,
+  isDatabaseStale,
+  runFullDatabaseAutoFetch,
+} from './utils/databaseAutoUpdater';
+import {
   canCreateSubfolder,
   deleteFolderWithStrategy,
   duplicatePresetInList,
   expandFolderAndAncestors,
+  extractFolderSubtreeForExport,
   FolderDropTarget,
   getChildFolders,
   getPresetsInFolder,
@@ -62,12 +75,14 @@ import {
   DEFAULT_QUICK_FILTERS,
   DEFAULT_THRESHOLD_SETTINGS,
   createBackupPayload,
+  isWelcomeGuideDismissed,
   loadCustomMods,
-  loadFolders,
+  loadInitialFoldersAndPresets,
   loadManualMappings,
-  loadPresets,
+  loadSourceUrls,
   loadVmaxOverrides,
   mergeCategoryModsWithCustom,
+  mergeImportedBackup,
   normalizeQuickTradeFilters,
   normalizeSavedSelectedMods,
   parseBackupJson,
@@ -77,6 +92,7 @@ import {
   saveManualMappings,
   savePresets,
   saveVmaxOverrides,
+  setWelcomeGuideDismissed,
 } from './utils/presetsStorage';
 import {
   buildPseudoResistanceMods,
@@ -84,6 +100,12 @@ import {
   detectResistanceDoubleCounting,
   expandPseudoResistanceFilters,
 } from './utils/pseudoResistances';
+import {
+  SharedSetupState,
+  decodeSharedSetupFromHash,
+  encodeSharedSetupToHash,
+  resolveSelectedModsForCategory,
+} from './utils/shareSetup';
 import { buildStatLookupIndex, findMatchingTradeCandidates } from './utils/statMatcher';
 import {
   RequiredFilterEntry,
@@ -98,7 +120,9 @@ import {
   isModEligibleForDefense,
 } from './utils/weightCalculator';
 import { AddCustomModModal } from './components/AddCustomModModal';
+import { AppFooter } from './components/AppFooter';
 import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
+import { ImportBackupModal } from './components/ImportBackupModal';
 import { ModListSections } from './components/ModListSections';
 import { PresetsSidebar } from './components/PresetsSidebar';
 import { SavePresetModal } from './components/SavePresetModal';
@@ -106,6 +130,7 @@ import { ResolvedSelectedMod, SelectedModsStrip } from './components/SelectedMod
 import { StatIdMapperModal } from './components/StatIdMapperModal';
 import { TradeFiltersPanel } from './components/TradeFiltersPanel';
 import { UpdateDatabaseModal } from './components/UpdateDatabaseModal';
+import { WelcomeGuideModal } from './components/WelcomeGuideModal';
 
 function formatUpdatedTimestamp(iso: string | null): string {
   if (!iso) return 'Built-in sample';
@@ -122,9 +147,61 @@ function formatUpdatedTimestamp(iso: string | null): string {
   }
 }
 
+function buildCategoryModsSnapshot(
+  db: ModDatabase,
+  targetCategoryId: string,
+  targetDefenseSubtype: DefenseSubtype,
+  targetMaxIlvl: number,
+  allCustomMods: CustomEssenceMod[],
+  selectedIdSet?: Set<string>
+): ModDefinition[] {
+  const catMeta =
+    db.categories.find((c) => c.id === targetCategoryId) ??
+    POE2_CATEGORIES.find((c) => c.id === targetCategoryId);
+  const raw = db.modsByCategory[targetCategoryId] ?? [];
+  const filteredDbMods = catMeta?.hasDefenseSubtypes
+    ? raw.filter((m) => isModEligibleForDefense(m, targetDefenseSubtype))
+    : raw;
+  const pseudoMods = buildPseudoResistanceMods({
+    categoryId: targetCategoryId,
+    categoryMods: filteredDbMods,
+    maxIlvl: targetMaxIlvl,
+    tradeStats: db.tradeStats,
+  });
+  const baseWithPseudo = pseudoMods.length > 0 ? [...pseudoMods, ...filteredDbMods] : filteredDbMods;
+  const categoryCustomList = allCustomMods.filter((cm) => cm.categoryId === targetCategoryId);
+  if (categoryCustomList.length === 0) return baseWithPseudo;
+  return mergeCategoryModsWithCustom(baseWithPseudo, categoryCustomList, selectedIdSet);
+}
+
 export default function App() {
+  // Atomic initial bootstrap so first-visit starter preset seeding runs cleanly once
+  const [initialBootstrap] = useState(() => {
+    const loadedLeagues = loadLeagueState();
+    const initialLeague = loadInitialSelectedLeague(loadedLeagues);
+    const initialStorage = loadInitialFoldersAndPresets(initialLeague);
+    return {
+      loadedLeagues,
+      initialLeague,
+      ...initialStorage,
+    };
+  });
+
   // Core Database State (IndexedDB backed, defaults immediately to Starter Demo)
   const [database, setDatabase] = useState<ModDatabase>(() => createStarterDatabase());
+  const [dbHydrated, setDbHydrated] = useState(false);
+  const [autoFetchState, setAutoFetchState] = useState<{
+    status: 'idle' | 'loading' | 'error';
+    stepLabel: string;
+    stepProgress: string;
+    errorMessage: string | null;
+  }>({
+    status: 'idle',
+    stepLabel: '',
+    stepProgress: '',
+    errorMessage: null,
+  });
+
   const [manualMappings, setManualMappings] = useState<ManualStatMappings>(() =>
     loadManualMappings()
   );
@@ -132,7 +209,9 @@ export default function App() {
   const [vmaxOverrides, setVmaxOverrides] = useState<VmaxOverrides>(() => loadVmaxOverrides());
 
   // Active PoE 2 Trade Leagues State (cached + custom leagues persisted in localStorage)
-  const [leagueState, setLeagueState] = useState<StoredLeagueState>(() => loadLeagueState());
+  const [leagueState, setLeagueState] = useState<StoredLeagueState>(
+    () => initialBootstrap.loadedLeagues
+  );
   const [isRefreshingLeagues, setIsRefreshingLeagues] = useState(false);
   const [leagueFeedback, setLeagueFeedback] = useState<{
     type: 'success' | 'warning';
@@ -150,12 +229,12 @@ export default function App() {
   );
   const [quickFilters, setQuickFilters] = useState<QuickTradeFilters>(() => ({
     ...DEFAULT_QUICK_FILTERS,
-    league: loadInitialSelectedLeague(loadLeagueState()),
+    league: initialBootstrap.initialLeague,
   }));
 
   // Presets & Folders State
-  const [folders, setFolders] = useState<PresetFolder[]>(() => loadFolders());
-  const [presets, setPresets] = useState<SavedPreset[]>(() => loadPresets());
+  const [folders, setFolders] = useState<PresetFolder[]>(() => initialBootstrap.folders);
+  const [presets, setPresets] = useState<SavedPreset[]>(() => initialBootstrap.presets);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -164,28 +243,229 @@ export default function App() {
     message: string;
   } | null>(null);
 
+  // Shared Setup Banner & Toast State
+  const [pendingSharedSetup, setPendingSharedSetup] = useState<SharedSetupState | null>(() =>
+    typeof window !== 'undefined' ? decodeSharedSetupFromHash(window.location.hash) : null
+  );
+  const [sharedSetupBannerVisible, setSharedSetupBannerVisible] = useState(false);
+  const [shareToastMessage, setShareToastMessage] = useState<string | null>(null);
+
   // Modals State
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [savePresetModalOpen, setSavePresetModalOpen] = useState(false);
   const [addCustomModModalOpen, setAddCustomModModalOpen] = useState(false);
   const [bulkPasteModalOpen, setBulkPasteModalOpen] = useState(false);
   const [mappingMod, setMappingMod] = useState<ModDefinition | null>(null);
+  const [pendingImportBackup, setPendingImportBackup] = useState<BackupPayload | null>(null);
+  const [welcomeModalOpen, setWelcomeModalOpen] = useState<boolean>(
+    () => !isWelcomeGuideDismissed()
+  );
+  const [welcomeOpenedManually, setWelcomeOpenedManually] = useState(false);
 
-  // Hydrate database from IndexedDB on mount
-  useEffect(() => {
-    let active = true;
-    loadDatabaseFromIndexedDB().then((storedDb) => {
-      if (active && storedDb) {
-        setDatabase(storedDb);
-        if (!storedDb.modsByCategory[categoryId] && storedDb.categories[0]) {
-          setCategoryId(storedDb.categories[0].id);
+  // Refs for fresh values inside async auto-fetch / hydration callbacks
+  const databaseRef = useRef(database);
+  databaseRef.current = database;
+  const manualMappingsRef = useRef(manualMappings);
+  manualMappingsRef.current = manualMappings;
+  const customModsRef = useRef(customMods);
+  customModsRef.current = customMods;
+  const leagueStateRef = useRef(leagueState);
+  leagueStateRef.current = leagueState;
+  const quickFiltersRef = useRef(quickFilters);
+  quickFiltersRef.current = quickFilters;
+  const categoryIdRef = useRef(categoryId);
+  categoryIdRef.current = categoryId;
+  const defenseSubtypeRef = useRef(defenseSubtype);
+  defenseSubtypeRef.current = defenseSubtype;
+  const maxIlvlRef = useRef(maxIlvl);
+  maxIlvlRef.current = maxIlvl;
+  const selectedModsRef = useRef(selectedMods);
+  selectedModsRef.current = selectedMods;
+  const autoFetchInFlightRef = useRef(false);
+
+  const runAutomaticDatabaseFetch = useCallback(async (baseDb?: ModDatabase) => {
+    if (autoFetchInFlightRef.current) return;
+    autoFetchInFlightRef.current = true;
+    const urls = loadSourceUrls();
+
+    setAutoFetchState({
+      status: 'loading',
+      stepLabel: AUTO_FETCH_STEP_LABELS[0],
+      stepProgress: `Step 1/${AUTO_FETCH_STEP_LABELS.length}`,
+      errorMessage: null,
+    });
+
+    try {
+      const result = await runFullDatabaseAutoFetch({
+        repoeUrl: urls.repoeUrl,
+        tradeStatsUrl: urls.tradeStatsUrl,
+        pob2EssenceUrl: urls.pob2EssenceUrl,
+        existingDb: baseDb ?? databaseRef.current,
+        manualMappings: manualMappingsRef.current,
+        onStep: (ev) => {
+          const label = AUTO_FETCH_STEP_LABELS[ev.index] ?? 'Indexing PoE 2 mods';
+          const progress = `Step ${ev.index + 1}/${AUTO_FETCH_STEP_LABELS.length}${
+            ev.detail ? ` · ${ev.detail}` : ''
+          }`;
+          setAutoFetchState((prev) =>
+            prev.status === 'loading'
+              ? { ...prev, stepLabel: label, stepProgress: progress }
+              : prev
+          );
+        },
+      });
+
+      const prevDb = databaseRef.current;
+      const currentSelected = selectedModsRef.current;
+      if (currentSelected.length > 0) {
+        const oldSnapshot = buildCategoryModsSnapshot(
+          prevDb,
+          categoryIdRef.current,
+          defenseSubtypeRef.current,
+          maxIlvlRef.current,
+          customModsRef.current
+        );
+        const oldById = new Map(oldSnapshot.map((m) => [m.id, m]));
+        const newSnapshot = buildCategoryModsSnapshot(
+          result.database,
+          categoryIdRef.current,
+          defenseSubtypeRef.current,
+          maxIlvlRef.current,
+          customModsRef.current
+        );
+        const descriptors = currentSelected.map((sel) => {
+          const oldMod = oldById.get(sel.modId);
+          return {
+            modId: sel.modId,
+            multiplier: sel.multiplier,
+            required: sel.required,
+            reqMin: sel.reqMin,
+            tradeStatId: oldMod
+              ? manualMappingsRef.current[oldMod.id]?.statId ?? oldMod.tradeStatId
+              : undefined,
+            pool: oldMod?.pool,
+            affixType: oldMod?.affixType,
+            text: oldMod?.text,
+          };
+        });
+        setSelectedMods(
+          resolveSelectedModsForCategory(descriptors, newSnapshot, manualMappingsRef.current)
+        );
+      }
+
+      setDatabase(result.database);
+      if (result.leaguesResult.leagues && result.leaguesResult.leagues.length > 0) {
+        const leagueRes = applyFetchedLeagues(
+          leagueStateRef.current,
+          quickFiltersRef.current.league,
+          result.leaguesResult.leagues
+        );
+        setLeagueState(leagueRes.nextState);
+        if (leagueRes.nextSelectedLeague !== quickFiltersRef.current.league) {
+          setQuickFilters((prev) => ({ ...prev, league: leagueRes.nextSelectedLeague }));
         }
       }
-    });
+
+      setAutoFetchState({
+        status: 'idle',
+        stepLabel: '',
+        stepProgress: '',
+        errorMessage: null,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not download latest PoE 2 mod database (network or CORS error).';
+      setAutoFetchState({
+        status: 'error',
+        stepLabel: '',
+        stepProgress: '',
+        errorMessage: msg,
+      });
+    } finally {
+      autoFetchInFlightRef.current = false;
+      setDbHydrated(true);
+    }
+  }, []);
+
+  // Hydrate database from IndexedDB on mount; if empty (first visit), auto-fetch latest PoE 2 data
+  useEffect(() => {
+    let active = true;
+    loadDatabaseFromIndexedDB()
+      .then((storedDb) => {
+        if (!active) return;
+        if (storedDb) {
+          setDatabase(storedDb);
+          if (!storedDb.modsByCategory[categoryId] && storedDb.categories[0]) {
+            setCategoryId(storedDb.categories[0].id);
+          }
+          setDbHydrated(true);
+        } else {
+          void runAutomaticDatabaseFetch(databaseRef.current);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        void runAutomaticDatabaseFetch(databaseRef.current);
+      });
     return () => {
       active = false;
     };
+  }, [runAutomaticDatabaseFetch]);
+
+  // Listen for `#s=...` hash changes so shared setup links hydrate dynamically
+  useEffect(() => {
+    const onHashChange = () => {
+      const decoded = decodeSharedSetupFromHash(window.location.hash);
+      if (decoded) {
+        setPendingSharedSetup(decoded);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
+
+  // Apply pending shared setup once database hydration / first-visit auto-fetch finishes
+  useEffect(() => {
+    if (!dbHydrated || !pendingSharedSetup) return;
+
+    const targetCategory =
+      database.categories.find((c) => c.id === pendingSharedSetup.categoryId)?.id ??
+      (database.modsByCategory[pendingSharedSetup.categoryId]
+        ? pendingSharedSetup.categoryId
+        : database.categories[0]?.id ?? 'armour.gloves');
+
+    const snapshotMods = buildCategoryModsSnapshot(
+      database,
+      targetCategory,
+      pendingSharedSetup.defenseSubtype,
+      pendingSharedSetup.maxIlvl,
+      customModsRef.current
+    );
+
+    const resolvedSelections = resolveSelectedModsForCategory(
+      pendingSharedSetup.selectedMods,
+      snapshotMods,
+      manualMappingsRef.current
+    );
+
+    setCategoryId(targetCategory);
+    setDefenseSubtype(pendingSharedSetup.defenseSubtype);
+    setMaxIlvl(pendingSharedSetup.maxIlvl);
+    setSelectedMods(resolvedSelections);
+    setThresholdSettings({ ...pendingSharedSetup.threshold });
+    setQuickFilters((prev) =>
+      normalizeQuickTradeFilters({
+        ...prev,
+        ...pendingSharedSetup.filters,
+        league: pendingSharedSetup.filters.league || prev.league,
+      })
+    );
+    setSearchQuery('');
+    setSharedSetupBannerVisible(true);
+    setPendingSharedSetup(null);
+  }, [dbHydrated, pendingSharedSetup, database]);
 
   // Persist folders, presets, mappings, and league in localStorage
   useEffect(() => {
@@ -855,20 +1135,29 @@ export default function App() {
   };
 
   const handleLoadPreset = (preset: SavedPreset) => {
+    const normalizedMods = normalizeSavedSelectedMods(preset.selectedMods);
+    const snapshotMods = buildCategoryModsSnapshot(
+      database,
+      preset.categoryId,
+      preset.defenseSubtype,
+      preset.maxIlvl,
+      customMods,
+      new Set(normalizedMods.map((m) => m.modId))
+    );
+    const resolvedSelections = resolveSelectedModsForCategory(
+      normalizedMods,
+      snapshotMods,
+      manualMappings
+    );
+
     setCategoryId(preset.categoryId);
     setDefenseSubtype(preset.defenseSubtype);
     setMaxIlvl(preset.maxIlvl);
-    setSelectedMods(
-      normalizeSavedSelectedMods(preset.selectedMods).map((m) => ({
-        modId: m.modId,
-        multiplier: m.multiplier,
-        required: Boolean(m.required),
-        reqMin: m.reqMin ?? '',
-      }))
-    );
+    setSelectedMods(resolvedSelections);
     setThresholdSettings({ ...preset.threshold });
     setQuickFilters(normalizeQuickTradeFilters(preset.filters));
     setSearchQuery('');
+    setSharedSetupBannerVisible(false);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       setSidebarOpen(false);
     }
@@ -932,6 +1221,49 @@ export default function App() {
     setPresets((prev) => prev.filter((p) => p.id !== presetId));
   };
 
+  const handleShareSetup = async () => {
+    const hash = encodeSharedSetupToHash({
+      categoryId: activeCategory.id,
+      defenseSubtype,
+      maxIlvl,
+      selectedMods,
+      categoryModById,
+      manualMappings,
+      threshold: thresholdSettings,
+      filters: quickFilters,
+    });
+    const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      const el = document.createElement('textarea');
+      el.value = shareUrl;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+    const toastMsg = 'Share setup link copied to clipboard!';
+    setShareToastMessage(toastMsg);
+    window.setTimeout(() => {
+      setShareToastMessage((curr) => (curr === toastMsg ? null : curr));
+    }, 3200);
+  };
+
+  const triggerJsonDownload = (payload: BackupPayload, filename: string) => {
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const handleExportBackup = () => {
     const payload = createBackupPayload(
       folders,
@@ -940,52 +1272,116 @@ export default function App() {
       customMods,
       vmaxOverrides
     );
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `exileweight-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    setBackupStatus({ type: 'success', message: 'Backup exported (.json).' });
-    setTimeout(() => setBackupStatus(null), 3000);
+    triggerJsonDownload(
+      payload,
+      `exileweight-backup-${new Date().toISOString().slice(0, 10)}.json`
+    );
+    showSidebarToast('success', 'Backup exported (.json).');
+  };
+
+  const handleExportFolder = (folderId: string) => {
+    const subtree = extractFolderSubtreeForExport(folderId, folders, presets);
+    if (!subtree) return;
+    const payload = createBackupPayload(subtree.folders, subtree.presets, {}, [], {});
+    const slug =
+      subtree.rootFolder.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'folder';
+    triggerJsonDownload(
+      payload,
+      `exileweight-folder-${slug}-${new Date().toISOString().slice(0, 10)}.json`
+    );
+    showSidebarToast(
+      'success',
+      `Exported "${subtree.rootFolder.name}" (${subtree.folders.length} ${
+        subtree.folders.length === 1 ? 'folder' : 'folders'
+      }, ${subtree.presets.length} ${subtree.presets.length === 1 ? 'preset' : 'presets'}).`,
+      3500
+    );
+  };
+
+  const applyReplaceBackup = (imported: BackupPayload) => {
+    setFolders(imported.folders);
+    setPresets(imported.presets);
+    setManualMappings(imported.manualMappings);
+    if (imported.customMods) {
+      setCustomMods(imported.customMods);
+    }
+    if (imported.vmaxOverrides) {
+      setVmaxOverrides(imported.vmaxOverrides);
+    }
+    const customCount = imported.customMods?.length ?? 0;
+    const overrideCount = Object.keys(imported.vmaxOverrides ?? {}).length;
+    const extras = [
+      customCount > 0 ? `${customCount} custom mods` : '',
+      overrideCount > 0 ? `${overrideCount} Vmax overrides` : '',
+    ].filter(Boolean);
+    showSidebarToast(
+      'success',
+      `Replaced with ${imported.presets.length} presets & ${imported.folders.length} folders${
+        extras.length > 0 ? ` (${extras.join(', ')})` : ''
+      }.`,
+      4000
+    );
   };
 
   const handleImportBackup = (rawJson: string) => {
     try {
       const imported = parseBackupJson(rawJson);
-      setFolders(imported.folders);
-      setPresets(imported.presets);
-      setManualMappings(imported.manualMappings);
-      if (imported.customMods) {
-        setCustomMods(imported.customMods);
+      if (folders.length > 0 || presets.length > 0) {
+        setPendingImportBackup(imported);
+      } else {
+        applyReplaceBackup(imported);
       }
-      if (imported.vmaxOverrides) {
-        setVmaxOverrides(imported.vmaxOverrides);
-      }
-      const customCount = imported.customMods?.length ?? 0;
-      const overrideCount = Object.keys(imported.vmaxOverrides ?? {}).length;
-      const extras = [
-        customCount > 0 ? `${customCount} custom mods` : '',
-        overrideCount > 0 ? `${overrideCount} Vmax overrides` : '',
-      ].filter(Boolean);
-      setBackupStatus({
-        type: 'success',
-        message: `Imported ${imported.presets.length} presets & ${imported.folders.length} folders${
-          extras.length > 0 ? ` (${extras.join(', ')})` : ''
-        }.`,
-      });
-      setTimeout(() => setBackupStatus(null), 4000);
     } catch (err) {
       setBackupStatus({
         type: 'error',
         message: err instanceof Error ? err.message : 'Failed to import backup file.',
       });
     }
+  };
+
+  const handleConfirmImportMerge = () => {
+    if (!pendingImportBackup) return;
+    const merged = mergeImportedBackup(
+      {
+        folders,
+        presets,
+        manualMappings,
+        customMods,
+        vmaxOverrides,
+      },
+      pendingImportBackup
+    );
+    setFolders(merged.folders);
+    setPresets(merged.presets);
+    setManualMappings(merged.manualMappings);
+    setCustomMods(merged.customMods);
+    setVmaxOverrides(merged.vmaxOverrides);
+    setPendingImportBackup(null);
+    showSidebarToast(
+      'success',
+      `Merged +${merged.addedPresetCount} ${
+        merged.addedPresetCount === 1 ? 'preset' : 'presets'
+      } & +${merged.addedFolderCount} ${
+        merged.addedFolderCount === 1 ? 'folder' : 'folders'
+      } into your workspace.`,
+      4000
+    );
+  };
+
+  const handleConfirmImportReplace = () => {
+    if (!pendingImportBackup) return;
+    const target = pendingImportBackup;
+    setPendingImportBackup(null);
+    applyReplaceBackup(target);
+  };
+
+  const handleCloseWelcomeModal = (dontShowAgain: boolean) => {
+    setWelcomeGuideDismissed(dontShowAgain);
+    setWelcomeModalOpen(false);
+    setWelcomeOpenedManually(false);
   };
 
   // Group categories for clean <optgroup> selector
@@ -1006,6 +1402,11 @@ export default function App() {
   const totalDbMods = useMemo(
     () => Object.values(database.modsByCategory).reduce((sum, arr) => sum + arr.length, 0),
     [database.modsByCategory]
+  );
+
+  const dbIsStale = useMemo(
+    () => database.source === 'repoe' && isDatabaseStale(database.updatedAt),
+    [database.source, database.updatedAt]
   );
 
   return (
@@ -1039,21 +1440,112 @@ export default function App() {
           <span>Updated: {formatUpdatedTimestamp(database.updatedAt)}</span>
         </div>
 
-        {/* Zone 3: Primary Database Action */}
+        {/* Zone 3: Quick Help (?) + Primary Database Action */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => {
+              setWelcomeOpenedManually(true);
+              setWelcomeModalOpen(true);
+            }}
+            aria-label="Open Quick Start Guide"
+            title="Quick Start Guide"
+            className="p-2 rounded-md text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] border border-transparent hover:border-[#2d2d39] transition-colors cursor-pointer"
+          >
+            <HelpCircle className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setUpdateModalOpen(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/50 text-[#f0e6cc] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title={
+              dbIsStale
+                ? 'Database is over 7 days old — click to fetch the latest PoE 2 patch data'
+                : 'Update PoE 2 mod database (RePoE + PoB2 + Trade)'
+            }
+            className="relative inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/50 text-[#f0e6cc] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Database className="w-3.5 h-3.5" />
             <span>Update Database</span>
+            {dbIsStale && (
+              <span
+                data-testid="stale-db-indicator"
+                aria-label="Database is older than 7 days"
+                className="w-2 h-2 rounded-full bg-[#f59e0b] ring-2 ring-[#f59e0b]/35 shrink-0"
+              />
+            )}
           </button>
         </div>
       </header>
 
-      {/* Starter Mode Banner */}
-      {database.source === 'starter' && (
+      {/* First-Visit Auto-Fetch Progress / Error Banner */}
+      {autoFetchState.status === 'loading' && (
+        <div
+          role="status"
+          data-testid="auto-fetch-banner"
+          className="px-4 sm:px-6 py-2.5 bg-[#151822] border-b border-[#2b3752] flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-2 text-[#dbeafe] min-w-0">
+            <RefreshCw className="w-3.5 h-3.5 text-[#60a5fa] animate-spin shrink-0" />
+            <span className="font-medium">
+              Loading latest PoE 2 mod database (RePoE + PoB2 + Trade)...
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-[#93c5fd] truncate">
+            {autoFetchState.stepProgress}
+            {autoFetchState.stepLabel ? ` — ${autoFetchState.stepLabel}` : ''}
+          </span>
+        </div>
+      )}
+
+      {autoFetchState.status === 'error' && (
+        <div
+          role="alert"
+          data-testid="auto-fetch-error-banner"
+          className="px-4 sm:px-6 py-2.5 bg-[#241416] border-b border-[#5e272d] flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-2 text-[#fecaca] min-w-0">
+            <AlertCircle className="w-3.5 h-3.5 text-[#f87171] shrink-0" />
+            <span className="truncate">
+              Auto-fetch failed: {autoFetchState.errorMessage}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void runAutomaticDatabaseFetch(database)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              className="px-2.5 py-1 rounded text-[11px] font-medium bg-[#1f1f29] border border-[#3a3a4a] text-[#ecebe6] hover:border-[#c89b3c]/60 cursor-pointer whitespace-nowrap"
+            >
+              Update Database
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setAutoFetchState({
+                  status: 'idle',
+                  stepLabel: '',
+                  stepProgress: '',
+                  errorMessage: null,
+                })
+              }
+              className="px-2 py-1 rounded text-[11px] text-[#b7b4aa] hover:text-[#ecebe6] cursor-pointer whitespace-nowrap"
+            >
+              Use Starter Demo
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Starter Mode Banner (only shown when settled on Starter Demo) */}
+      {database.source === 'starter' && dbHydrated && autoFetchState.status === 'idle' && (
         <div className="px-4 sm:px-6 py-2.5 bg-[#1b170f] border-b border-[#4a3918] flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-[#e8d6ad]">
             Starter mode (sample data) — click &lsquo;Update Database&rsquo; to fetch all item types and latest PoE 2 mods.
@@ -1065,6 +1557,50 @@ export default function App() {
           >
             Open Update Module
           </button>
+        </div>
+      )}
+
+      {/* Shared Setup Hydrated Banner (#s=...) */}
+      {sharedSetupBannerVisible && (
+        <div
+          role="status"
+          data-testid="shared-setup-banner"
+          className="px-4 sm:px-6 py-2.5 bg-[#122026] border-b border-[#254e60] flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-2 text-[#bae6fd]">
+            <Share2 className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+            <span>Loaded shared setup — click Save Current Setup to keep it.</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSavePresetModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer whitespace-nowrap"
+            >
+              <BookmarkPlus className="w-3 h-3" />
+              <span>Save Current Setup</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSharedSetupBannerVisible(false)}
+              aria-label="Dismiss shared setup banner"
+              className="p-1 rounded text-[#93c5fd] hover:text-[#ecebe6] hover:bg-[#1a2f3a] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Share Link Copied Toast */}
+      {shareToastMessage && (
+        <div
+          role="status"
+          data-testid="share-toast"
+          className="fixed bottom-14 right-5 z-50 flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#11261e] border border-[#2c6b50] text-xs font-medium text-[#bbf7d0] shadow-2xl"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+          <span>{shareToastMessage}</span>
         </div>
       )}
 
@@ -1091,6 +1627,7 @@ export default function App() {
           onDeletePreset={handleDeletePreset}
           onOpenSavePreset={() => setSavePresetModalOpen(true)}
           onExportBackup={handleExportBackup}
+          onExportFolder={handleExportFolder}
           onImportBackup={handleImportBackup}
         />
 
@@ -1289,13 +1826,32 @@ export default function App() {
                 onRefreshLeagues={handleRefreshLeagues}
                 onAddCustomLeague={handleAddCustomLeague}
                 onOpenSavePreset={() => setSavePresetModalOpen(true)}
+                onShareSetup={() => void handleShareSetup()}
               />
             </div>
           </div>
         </main>
       </div>
 
+      {/* Subtle App Footer with Credits & Maintainer Tools */}
+      <AppFooter />
+
       {/* Modals */}
+      <WelcomeGuideModal
+        isOpen={welcomeModalOpen}
+        defaultDontShowAgain={welcomeOpenedManually ? isWelcomeGuideDismissed() : true}
+        onClose={handleCloseWelcomeModal}
+      />
+
+      <ImportBackupModal
+        pendingBackup={pendingImportBackup}
+        existingFolderCount={folders.length}
+        existingPresetCount={presets.length}
+        onClose={() => setPendingImportBackup(null)}
+        onMerge={handleConfirmImportMerge}
+        onReplace={handleConfirmImportReplace}
+      />
+
       <UpdateDatabaseModal
         isOpen={updateModalOpen}
         database={database}

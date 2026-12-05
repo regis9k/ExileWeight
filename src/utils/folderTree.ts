@@ -774,3 +774,63 @@ export function duplicatePresetInList(
 
   return { presets: nextPresets, duplicated };
 }
+
+export interface ExportedFolderSubtree {
+  rootFolder: PresetFolder;
+  folders: PresetFolder[];
+  presets: SavedPreset[];
+}
+
+/**
+ * Extracts a single folder along with all of its descendant subfolders and presets
+ * as a clean standalone subtree suitable for exporting to a `.json` file.
+ * The exported root folder has `parentId: null` and `order: 0`, while all nested
+ * subfolder hierarchies and preset orderings inside it are preserved.
+ */
+export function extractFolderSubtreeForExport(
+  folderId: string,
+  folders: PresetFolder[],
+  presets: SavedPreset[]
+): ExportedFolderSubtree | null {
+  const rootFolder = folders.find((f) => f.id === folderId);
+  if (!rootFolder) return null;
+
+  const descendants = getDescendantFolderIds(folderId, folders);
+  const includedIds = new Set<string>([folderId, ...descendants]);
+
+  const exportedFolders = reindexSiblingOrders(
+    folders
+      .filter((f) => includedIds.has(f.id))
+      .map((f) =>
+        f.id === folderId
+          ? {
+              ...f,
+              parentId: null,
+              order: 0,
+            }
+          : { ...f }
+      )
+  );
+
+  const exportedPresets = presets
+    .filter((p) => Boolean(p.folderId && includedIds.has(p.folderId)))
+    .map((p) => ({
+      ...p,
+      selectedMods: p.selectedMods.map((m) => ({ ...m })),
+      threshold: { ...p.threshold },
+      filters: { ...p.filters },
+    }));
+
+  const normalizedRoot = exportedFolders.find((f) => f.id === folderId) ?? {
+    ...rootFolder,
+    parentId: null,
+    order: 0,
+  };
+
+  return {
+    rootFolder: normalizedRoot,
+    folders: exportedFolders,
+    presets: exportedPresets,
+  };
+}
+

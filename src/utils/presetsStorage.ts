@@ -9,8 +9,14 @@ import {
   ThresholdSettings,
   VmaxOverrides,
 } from '../types/poe2';
-import { normalizeFolders } from './folderTree';
+import {
+  getChildFolders,
+  normalizeFolders,
+  reindexSiblingOrders,
+} from './folderTree';
 import { DEFAULT_FALLBACK_LEAGUES, pickDefaultLeague } from './leagues';
+import { POE2_CATEGORIES } from '../data/categories';
+import { buildTradePayload, buildTradeUrl } from './tradeUrlBuilder';
 
 const FOLDERS_KEY = 'exileweight_folders_v1';
 const PRESETS_KEY = 'exileweight_presets_v1';
@@ -19,6 +25,7 @@ const CUSTOM_MODS_KEY = 'exileweight_custom_mods_v1';
 const VMAX_OVERRIDES_KEY = 'exileweight_vmax_overrides_v1';
 const LEAGUE_KEY = 'exileweight_league_v1';
 const SOURCE_URLS_KEY = 'exileweight_source_urls_v1';
+export const WELCOME_DISMISSED_KEY = 'exileweight_welcome_dismissed_v1';
 
 export const DEFAULT_REPOE_URL = 'https://repoe-fork.github.io/poe2/';
 export const DEFAULT_TRADE_STATS_MIRROR_URL =
@@ -128,6 +135,165 @@ function safeWriteJson(key: string, value: unknown): void {
   }
 }
 
+export function isWelcomeGuideDismissed(): boolean {
+  try {
+    return localStorage.getItem(WELCOME_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setWelcomeGuideDismissed(dismissed: boolean): void {
+  try {
+    if (dismissed) {
+      localStorage.setItem(WELCOME_DISMISSED_KEY, '1');
+    } else {
+      localStorage.removeItem(WELCOME_DISMISSED_KEY);
+    }
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function createExampleBootsPreset(
+  folderId: string = 'folder-endgame-upgrades',
+  league: string = pickDefaultLeague(DEFAULT_FALLBACK_LEAGUES)
+): SavedPreset {
+  const now = new Date().toISOString();
+  const bootsCategory =
+    POE2_CATEGORIES.find((c) => c.id === 'armour.boots') ?? {
+      id: 'armour.boots',
+      label: 'Boots',
+      group: 'armour' as const,
+      hasDefenseSubtypes: true,
+      isWeapon: false,
+      defaultTags: ['boots', 'armour'],
+    };
+
+  const filters: QuickTradeFilters = {
+    ...DEFAULT_QUICK_FILTERS,
+    league,
+    status: 'online',
+    rarity: 'nonunique',
+  };
+
+  const payload = buildTradePayload({
+    category: bootsCategory,
+    weightedFilters: [
+      { statId: 'explicit.stat_2250533757', weight: 2.857 }, // #% increased Movement Speed (V_max 35 -> 100/35)
+      { statId: 'explicit.stat_3299347043', weight: 0.719 }, // +# to maximum Life (V_max 139 -> 100/139)
+      { statId: 'explicit.stat_3372524247', weight: 2.174 }, // Fire Res (V_max 46 -> 100/46)
+      { statId: 'explicit.stat_4220027924', weight: 2.174 }, // Cold Res
+      { statId: 'explicit.stat_1671376347', weight: 2.174 }, // Lightning Res
+      { statId: 'explicit.stat_2901986750', weight: 6.522 }, // All Ele Res (3x)
+      { statId: 'explicit.stat_2923486259', weight: 3.704 }, // Chaos Res (V_max 27 -> 100/27)
+    ],
+    requiredFilters: [{ statId: 'explicit.stat_2250533757', min: 25 }],
+    minWeightSum: 480,
+    filters,
+  });
+
+  return {
+    id: 'preset-example-endgame-boots',
+    name: 'Example: Endgame Boots',
+    folderId,
+    order: 0,
+    createdAt: now,
+    updatedAt: now,
+    categoryId: 'armour.boots',
+    defenseSubtype: 'all',
+    maxIlvl: DEFAULT_MAX_ILVL,
+    selectedMods: [
+      {
+        modId: 'semantic::armour.boots::base::explicit.stat_2250533757',
+        multiplier: 1.0,
+        required: true,
+        reqMin: '25',
+      },
+      {
+        modId: 'semantic::armour.boots::base::explicit.stat_3299347043',
+        multiplier: 1.0,
+      },
+      {
+        modId: 'armour.boots::pseudo::total_all_res',
+        multiplier: 1.0,
+      },
+    ],
+    threshold: {
+      ...DEFAULT_THRESHOLD_SETTINGS,
+      targetMatchedMods: 6,
+      targetPerfectionPct: 80,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    filters,
+    tradeUrl: buildTradeUrl(league, payload),
+  };
+}
+
+/**
+ * Loads folders & presets atomically on app startup.
+ * ONLY seeds the starter `Endgame Upgrades` folder + `Example: Endgame Boots` preset
+ * when NEITHER folders NOR presets have ever been stored in localStorage (brand-new visitor).
+ * Existing users' data (even if they deleted all presets/folders) is NEVER overwritten.
+ */
+export function loadInitialFoldersAndPresets(
+  league: string = pickDefaultLeague(DEFAULT_FALLBACK_LEAGUES)
+): {
+  folders: PresetFolder[];
+  presets: SavedPreset[];
+  seededFirstVisit: boolean;
+} {
+  let rawFolders: string | null = null;
+  let rawPresets: string | null = null;
+  try {
+    rawFolders = localStorage.getItem(FOLDERS_KEY);
+    rawPresets = localStorage.getItem(PRESETS_KEY);
+  } catch {
+    // Ignore storage read errors
+  }
+
+  if (rawFolders === null && rawPresets === null) {
+    const now = new Date().toISOString();
+    const starterFolderId = 'folder-endgame-upgrades';
+    const starterFolders = normalizeFolders([
+      {
+        id: starterFolderId,
+        name: 'Endgame Upgrades',
+        parentId: null,
+        order: 0,
+        icon: 'crown',
+        color: 'gold',
+        isExpanded: true,
+        createdAt: now,
+      },
+    ]);
+    const starterPresets = [createExampleBootsPreset(starterFolderId, league)];
+    return {
+      folders: starterFolders,
+      presets: starterPresets,
+      seededFirstVisit: true,
+    };
+  }
+
+  const parsedFolders = rawFolders !== null ? safeReadJson<unknown>(FOLDERS_KEY, []) : [];
+  const parsedPresets = rawPresets !== null ? safeReadJson<SavedPreset[]>(PRESETS_KEY, []) : [];
+
+  return {
+    folders: Array.isArray(parsedFolders) ? normalizeFolders(parsedFolders) : [],
+    presets: Array.isArray(parsedPresets)
+      ? parsedPresets.map((preset, idx) => ({
+          ...preset,
+          order:
+            typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
+          selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
+          filters: normalizeQuickTradeFilters(preset.filters),
+        }))
+      : [],
+    seededFirstVisit: false,
+  };
+}
+
 export function loadFolders(): PresetFolder[] {
   const stored = safeReadJson<unknown>(FOLDERS_KEY, null);
   if (Array.isArray(stored)) {
@@ -140,18 +306,8 @@ export function loadFolders(): PresetFolder[] {
       name: 'Endgame Upgrades',
       parentId: null,
       order: 0,
-      icon: 'folder',
-      color: 'slate',
-      isExpanded: true,
-      createdAt: now,
-    },
-    {
-      id: 'folder-crafting-bases',
-      name: 'Crafting Bases',
-      parentId: null,
-      order: 1,
-      icon: 'folder',
-      color: 'slate',
+      icon: 'crown',
+      color: 'gold',
       isExpanded: true,
       createdAt: now,
     },
@@ -417,3 +573,158 @@ export function parseBackupJson(rawText: string): BackupPayload {
     vmaxOverrides: validVmaxOverrides,
   };
 }
+
+export interface MergeBackupState {
+  folders: PresetFolder[];
+  presets: SavedPreset[];
+  manualMappings: ManualStatMappings;
+  customMods: CustomEssenceMod[];
+  vmaxOverrides: VmaxOverrides;
+}
+
+export interface MergeBackupResult extends MergeBackupState {
+  addedFolderCount: number;
+  addedPresetCount: number;
+  addedCustomModCount: number;
+  addedVmaxOverrideCount: number;
+}
+
+/**
+ * Merges an imported `.json` backup into the user's existing folders, presets,
+ * manual stat mappings, custom essence mods, and Vmax overrides without deleting
+ * any existing items. Generates collision-safe fresh IDs for imported folders/presets
+ * while preserving the imported nested subfolder hierarchy and preset assignments.
+ */
+export function mergeImportedBackup(
+  existing: MergeBackupState,
+  imported: BackupPayload,
+  idSuffix: string = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+): MergeBackupResult {
+  const existingFolderIds = new Set(existing.folders.map((f) => f.id));
+  const folderIdMap = new Map<string, string>();
+
+  const normalizedImportedFolders = normalizeFolders(imported.folders);
+  normalizedImportedFolders.forEach((folder, idx) => {
+    let nextId = folder.id;
+    if (existingFolderIds.has(nextId)) {
+      let attempt = 0;
+      do {
+        nextId = `${folder.id}-imp-${idSuffix}-${idx}${attempt > 0 ? `-${attempt}` : ''}`;
+        attempt += 1;
+      } while (existingFolderIds.has(nextId));
+    }
+    existingFolderIds.add(nextId);
+    folderIdMap.set(folder.id, nextId);
+  });
+
+  const existingRootCount = getChildFolders(null, existing.folders).length;
+  let importedRootOffset = 0;
+
+  const remappedImportedFolders: PresetFolder[] = normalizedImportedFolders.map((folder) => {
+    const newId = folderIdMap.get(folder.id) ?? folder.id;
+    const newParentId = folder.parentId ? folderIdMap.get(folder.parentId) ?? null : null;
+    const order =
+      newParentId === null ? existingRootCount + importedRootOffset++ : folder.order;
+    return {
+      ...folder,
+      id: newId,
+      parentId: newParentId,
+      order,
+    };
+  });
+
+  const mergedFolders = reindexSiblingOrders([...existing.folders, ...remappedImportedFolders]);
+
+  const existingPresetIds = new Set(existing.presets.map((p) => p.id));
+  const validMergedFolderIds = new Set(mergedFolders.map((f) => f.id));
+
+  // Track next order per destination folder so imported presets append cleanly
+  const nextOrderByFolder = new Map<string, number>();
+  for (const p of existing.presets) {
+    const key = p.folderId && validMergedFolderIds.has(p.folderId) ? p.folderId : '__UNFILED__';
+    const curr = nextOrderByFolder.get(key) ?? 0;
+    nextOrderByFolder.set(key, curr + 1);
+  }
+
+  const remappedImportedPresets: SavedPreset[] = imported.presets.map((preset, idx) => {
+    let nextId = preset.id;
+    if (existingPresetIds.has(nextId)) {
+      let attempt = 0;
+      do {
+        nextId = `${preset.id}-imp-${idSuffix}-${idx}${attempt > 0 ? `-${attempt}` : ''}`;
+        attempt += 1;
+      } while (existingPresetIds.has(nextId));
+    }
+    existingPresetIds.add(nextId);
+
+    const remappedFolderId =
+      preset.folderId && folderIdMap.has(preset.folderId)
+        ? folderIdMap.get(preset.folderId)!
+        : preset.folderId && validMergedFolderIds.has(preset.folderId)
+          ? preset.folderId
+          : null;
+
+    const bucketKey = remappedFolderId ?? '__UNFILED__';
+    const nextOrder = nextOrderByFolder.get(bucketKey) ?? 0;
+    nextOrderByFolder.set(bucketKey, nextOrder + 1);
+
+    return {
+      ...preset,
+      id: nextId,
+      folderId: remappedFolderId,
+      order: nextOrder,
+      selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
+      filters: normalizeQuickTradeFilters(preset.filters),
+    };
+  });
+
+  const mergedPresets = [...existing.presets, ...remappedImportedPresets];
+
+  // Merge manual mappings (existing entries win on conflict)
+  const mergedManualMappings: ManualStatMappings = {
+    ...(imported.manualMappings ?? {}),
+    ...existing.manualMappings,
+  };
+
+  // Merge custom mods (deduplicated by categoryId + affixType + tradeStatId)
+  const existingCustomKeys = new Set(
+    existing.customMods.map((m) => `${m.categoryId}::${m.affixType}::${m.tradeStatId}`)
+  );
+  const existingCustomIds = new Set(existing.customMods.map((m) => m.id));
+  const addedCustomMods: CustomEssenceMod[] = [];
+  for (const cm of imported.customMods ?? []) {
+    const key = `${cm.categoryId}::${cm.affixType}::${cm.tradeStatId}`;
+    if (existingCustomKeys.has(key)) continue;
+    existingCustomKeys.add(key);
+    let cmId = cm.id;
+    if (existingCustomIds.has(cmId)) {
+      cmId = `${cm.id}-imp-${idSuffix}`;
+    }
+    existingCustomIds.add(cmId);
+    addedCustomMods.push({ ...cm, id: cmId });
+  }
+  const mergedCustomMods = [...existing.customMods, ...addedCustomMods];
+
+  // Merge Vmax overrides (existing entries win on conflict)
+  let addedVmaxOverrideCount = 0;
+  const mergedVmaxOverrides: VmaxOverrides = { ...existing.vmaxOverrides };
+  for (const [k, v] of Object.entries(imported.vmaxOverrides ?? {})) {
+    if (!(k in mergedVmaxOverrides)) {
+      mergedVmaxOverrides[k] = v;
+      addedVmaxOverrideCount += 1;
+    }
+  }
+
+  return {
+    folders: mergedFolders,
+    presets: mergedPresets,
+    manualMappings: mergedManualMappings,
+    customMods: mergedCustomMods,
+    vmaxOverrides: mergedVmaxOverrides,
+    addedFolderCount: remappedImportedFolders.length,
+    addedPresetCount: remappedImportedPresets.length,
+    addedCustomModCount: addedCustomMods.length,
+    addedVmaxOverrideCount,
+  };
+}
+

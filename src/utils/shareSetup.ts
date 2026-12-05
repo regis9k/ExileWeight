@@ -1,0 +1,336 @@
+import {
+  DefenseSubtype,
+  ManualStatMappings,
+  ModDefinition,
+  QuickTradeFilters,
+  SelectedModConfig,
+  ThresholdSettings,
+} from '../types/poe2';
+import {
+  DEFAULT_MAX_ILVL,
+  DEFAULT_QUICK_FILTERS,
+  DEFAULT_THRESHOLD_SETTINGS,
+  normalizeQuickTradeFilters,
+} from './presetsStorage';
+import { normalizeStatTemplate } from './statMatcher';
+
+export const SHARE_HASH_PREFIX = '#s=';
+
+const VALID_DEFENSE_SUBTYPES = new Set<DefenseSubtype>([
+  'str',
+  'dex',
+  'int',
+  'str_dex',
+  'str_int',
+  'dex_int',
+  'all',
+]);
+
+export interface SharedModDescriptor {
+  modId: string;
+  multiplier: number;
+  required?: boolean;
+  reqMin?: string;
+  tradeStatId?: string;
+  pool?: string;
+  affixType?: string;
+  text?: string;
+}
+
+export interface SharedSetupState {
+  categoryId: string;
+  defenseSubtype: DefenseSubtype;
+  maxIlvl: number;
+  selectedMods: SharedModDescriptor[];
+  threshold: ThresholdSettings;
+  filters: Partial<QuickTradeFilters>;
+}
+
+interface CompactSharedPayloadV1 {
+  v: 1;
+  c: string;
+  d: DefenseSubtype;
+  i: number;
+  // [modId, multiplier, required(0|1), reqMin, tradeStatId?, pool?, affixType?, text?]
+  m: Array<[string, number, 0 | 1, string, string?, string?, string?, string?]>;
+  // [targetMatchedMods, targetPerfectionPct, manualMinOverride, isMinCleared(0|1)]
+  t: [number, number, string, 0 | 1];
+  f: Partial<QuickTradeFilters>;
+}
+
+function toBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 =
+    typeof btoa === 'function'
+      ? btoa(binary)
+      : Buffer.from(bytes).toString('base64');
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(encoded: string): string {
+  const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(padLen);
+
+  if (typeof atob === 'function') {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  }
+  return Buffer.from(padded, 'base64').toString('utf8');
+}
+
+/**
+ * Strips default/empty quick filter fields so shared URLs stay compact while
+ * explicitly preserving every user-configured filter (including status/rarity).
+ */
+function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilters> {
+  const out: Partial<QuickTradeFilters> = {
+    status: filters.status,
+    rarity: filters.rarity,
+    corrupted: filters.corrupted,
+    sort: filters.sort,
+  };
+  if (filters.league.trim()) out.league = filters.league.trim();
+  if (filters.maxPrice.trim()) {
+    out.maxPrice = filters.maxPrice.trim();
+    out.currency = filters.currency;
+  }
+  if (filters.openPrefix) out.openPrefix = true;
+  if (filters.openSuffix) out.openSuffix = true;
+  if (filters.minDps.trim()) out.minDps = filters.minDps.trim();
+  if (filters.minPdps.trim()) out.minPdps = filters.minPdps.trim();
+  if (filters.minEdps.trim()) out.minEdps = filters.minEdps.trim();
+  if (filters.minArmour.trim()) out.minArmour = filters.minArmour.trim();
+  if (filters.minEvasion.trim()) out.minEvasion = filters.minEvasion.trim();
+  if (filters.minEnergyShield.trim()) out.minEnergyShield = filters.minEnergyShield.trim();
+  if (filters.minSpirit.trim()) out.minSpirit = filters.minSpirit.trim();
+  return out;
+}
+
+/**
+ * Serializes the current editor configuration into a compact URL-safe `#s=...` hash.
+ */
+export function encodeSharedSetupToHash(input: {
+  categoryId: string;
+  defenseSubtype: DefenseSubtype;
+  maxIlvl: number;
+  selectedMods: SelectedModConfig[];
+  categoryModById: Map<string, ModDefinition>;
+  manualMappings: ManualStatMappings;
+  threshold: ThresholdSettings;
+  filters: QuickTradeFilters;
+}): string {
+  const payload: CompactSharedPayloadV1 = {
+    v: 1,
+    c: input.categoryId,
+    d: input.defenseSubtype,
+    i: Math.max(1, Math.min(85, Math.round(input.maxIlvl))),
+    m: input.selectedMods.map((sel) => {
+      const mod = input.categoryModById.get(sel.modId);
+      const statId = mod
+        ? input.manualMappings[mod.id]?.statId ?? mod.tradeStatId ?? ''
+        : '';
+      const entry: [string, number, 0 | 1, string, string?, string?, string?, string?] = [
+        sel.modId,
+        Number.isFinite(sel.multiplier) ? sel.multiplier : 1,
+        sel.required ? 1 : 0,
+        sel.required && sel.reqMin ? sel.reqMin.trim() : '',
+      ];
+      if (mod) {
+        entry.push(statId || undefined, mod.pool, mod.affixType, mod.text);
+      }
+      return entry;
+    }),
+    t: [
+      input.threshold.targetMatchedMods,
+      input.threshold.targetPerfectionPct,
+      input.threshold.manualMinOverride,
+      input.threshold.isMinCleared ? 1 : 0,
+    ],
+    f: compactQuickFilters(input.filters),
+  };
+
+  return `${SHARE_HASH_PREFIX}${toBase64Url(JSON.stringify(payload))}`;
+}
+
+/**
+ * Decodes and validates a `#s=...` URL hash into a `SharedSetupState`.
+ * Returns `null` if the hash is absent or malformed.
+ */
+export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null {
+  if (!hash || !hash.startsWith(SHARE_HASH_PREFIX)) return null;
+  const encoded = hash.slice(SHARE_HASH_PREFIX.length).trim();
+  if (!encoded) return null;
+
+  try {
+    const rawJson = fromBase64Url(encoded);
+    const parsed = JSON.parse(rawJson) as Partial<CompactSharedPayloadV1>;
+    if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) return null;
+    if (typeof parsed.c !== 'string' || !parsed.c.trim()) return null;
+
+    const defenseSubtype: DefenseSubtype = VALID_DEFENSE_SUBTYPES.has(
+      parsed.d as DefenseSubtype
+    )
+      ? (parsed.d as DefenseSubtype)
+      : 'all';
+
+    const maxIlvl =
+      typeof parsed.i === 'number' && Number.isFinite(parsed.i)
+        ? Math.max(1, Math.min(85, Math.round(parsed.i)))
+        : DEFAULT_MAX_ILVL;
+
+    const rawMods = Array.isArray(parsed.m) ? parsed.m : [];
+    const selectedMods: SharedModDescriptor[] = [];
+    for (const row of rawMods) {
+      if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[0].trim()) continue;
+      const mult =
+        typeof row[1] === 'number' && Number.isFinite(row[1]) && row[1] >= 0 ? row[1] : 1;
+      const required = row[2] === 1;
+      const reqMin = typeof row[3] === 'string' ? row[3].trim() : '';
+      selectedMods.push({
+        modId: row[0],
+        multiplier: mult,
+        ...(required ? { required: true } : {}),
+        ...(required && reqMin ? { reqMin } : {}),
+        ...(typeof row[4] === 'string' && row[4] ? { tradeStatId: row[4] } : {}),
+        ...(typeof row[5] === 'string' && row[5] ? { pool: row[5] } : {}),
+        ...(typeof row[6] === 'string' && row[6] ? { affixType: row[6] } : {}),
+        ...(typeof row[7] === 'string' && row[7] ? { text: row[7] } : {}),
+      });
+    }
+
+    const rawThreshold = Array.isArray(parsed.t) ? parsed.t : null;
+    const threshold: ThresholdSettings = rawThreshold
+      ? {
+          targetMatchedMods:
+            typeof rawThreshold[0] === 'number' && rawThreshold[0] >= 1 && rawThreshold[0] <= 6
+              ? Math.round(rawThreshold[0])
+              : DEFAULT_THRESHOLD_SETTINGS.targetMatchedMods,
+          targetPerfectionPct:
+            typeof rawThreshold[1] === 'number' && rawThreshold[1] >= 0 && rawThreshold[1] <= 100
+              ? Math.round(rawThreshold[1])
+              : DEFAULT_THRESHOLD_SETTINGS.targetPerfectionPct,
+          manualMinOverride: typeof rawThreshold[2] === 'string' ? rawThreshold[2] : '',
+          isMinCleared: rawThreshold[3] === 1,
+        }
+      : { ...DEFAULT_THRESHOLD_SETTINGS };
+
+    const filters: Partial<QuickTradeFilters> =
+      parsed.f && typeof parsed.f === 'object'
+        ? normalizeQuickTradeFilters({
+            ...DEFAULT_QUICK_FILTERS,
+            ...parsed.f,
+          })
+        : { ...DEFAULT_QUICK_FILTERS };
+
+    return {
+      categoryId: parsed.c.trim(),
+      defenseSubtype,
+      maxIlvl,
+      selectedMods,
+      threshold,
+      filters,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves saved or shared `selectedMods` against the active database's `categoryMods`.
+ * Supports:
+ * 1. Exact `modId` matches
+ * 2. Semantic starter/portable IDs (`semantic::<categoryId>::<pool>::<tradeStatId>`)
+ * 3. Fallback matching by `tradeStatId` (preferring matching `pool` & `affixType`) or normalized mod text
+ * so example presets and shared `#s=...` links work seamlessly across Starter Demo and Full RePoE databases.
+ */
+export function resolveSelectedModsForCategory(
+  descriptors: Array<
+    Pick<
+      SharedModDescriptor,
+      'modId' | 'multiplier' | 'required' | 'reqMin' | 'tradeStatId' | 'pool' | 'affixType' | 'text'
+    >
+  >,
+  categoryMods: ModDefinition[],
+  manualMappings: ManualStatMappings = {}
+): SelectedModConfig[] {
+  const byId = new Map<string, ModDefinition>();
+  for (const mod of categoryMods) {
+    byId.set(mod.id, mod);
+  }
+
+  const resolved: SelectedModConfig[] = [];
+  const seenResolvedIds = new Set<string>();
+
+  for (const item of descriptors) {
+    let matchedMod: ModDefinition | undefined = byId.get(item.modId);
+
+    // Parse portable semantic ID format: semantic::<categoryId>::<pool>::<tradeStatId>
+    let targetPool = item.pool;
+    let targetStatId = item.tradeStatId;
+    if (!matchedMod && item.modId.startsWith('semantic::')) {
+      const parts = item.modId.split('::');
+      if (parts.length >= 4) {
+        targetPool = targetPool ?? parts[2];
+        targetStatId = targetStatId ?? parts.slice(3).join('::');
+      }
+    }
+
+    // Fallback 1: Match by Trade Stat ID (preferring same pool & affixType)
+    if (!matchedMod && targetStatId) {
+      const statMatches = categoryMods.filter((m) => {
+        const effectiveId = manualMappings[m.id]?.statId ?? m.tradeStatId;
+        return effectiveId === targetStatId;
+      });
+      if (statMatches.length > 0) {
+        matchedMod =
+          statMatches.find(
+            (m) =>
+              (!targetPool || m.pool === targetPool) &&
+              (!item.affixType || m.affixType === item.affixType)
+          ) ??
+          statMatches.find((m) => !targetPool || m.pool === targetPool) ??
+          statMatches[0];
+      }
+    }
+
+    // Fallback 2: Match by normalized display text
+    if (!matchedMod && item.text) {
+      const targetNorm = normalizeStatTemplate(item.text);
+      const textMatches = categoryMods.filter(
+        (m) => normalizeStatTemplate(m.text) === targetNorm
+      );
+      if (textMatches.length > 0) {
+        matchedMod =
+          textMatches.find(
+            (m) =>
+              (!targetPool || m.pool === targetPool) &&
+              (!item.affixType || m.affixType === item.affixType)
+          ) ??
+          textMatches.find((m) => !targetPool || m.pool === targetPool) ??
+          textMatches[0];
+      }
+    }
+
+    const finalId = matchedMod ? matchedMod.id : item.modId;
+    if (seenResolvedIds.has(finalId)) continue;
+    seenResolvedIds.add(finalId);
+
+    resolved.push({
+      modId: finalId,
+      multiplier: item.multiplier,
+      required: Boolean(item.required),
+      reqMin: item.reqMin ?? '',
+    });
+  }
+
+  return resolved;
+}
