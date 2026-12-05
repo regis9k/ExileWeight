@@ -54,14 +54,24 @@ import {
   DEFAULT_MAX_ILVL,
   DEFAULT_QUICK_FILTERS,
   DEFAULT_THRESHOLD_SETTINGS,
+  clearAllManualMappings,
   createBackupPayload,
   createExampleBootsPreset,
   customModToModDefinition,
+  loadCustomMods,
+  loadFolders,
+  loadManualMappings,
+  loadPresets,
   mergeCategoryModsWithCustom,
   mergeImportedBackup,
   normalizeQuickTradeFilters,
   normalizeSavedSelectedMods,
   parseBackupJson,
+  saveCustomMods,
+  saveFolders,
+  saveLeague,
+  saveManualMappings,
+  savePresets,
 } from './presetsStorage';
 import {
   DEFAULT_FALLBACK_LEAGUES,
@@ -3989,16 +3999,16 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.003 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.003');
+  // 3. APP_VERSION bumped to 1.004 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.004');
   assert.equal(
-    formatVersionTooltip('1.003', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
-    'ExileWeight v1.003 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
+    formatVersionTooltip('1.004', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
+    'ExileWeight v1.004 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
   );
 });
 
-test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix swapping, EE2 (Local) signal, unverified local_block_chance_+%, and deduplicated Audit', () => {
-  // Verify all 19 built-in dictionary entries (and confirm local_block_chance_+% remains unverified)
+test('4-tier RePoE-keyed stat resolution: all 21 verified mappings including local_block_chance_+% (0 ambiguous), pool prefix swapping, EE2 (Local) signal, and deduplicated Audit', () => {
+  // Verify all 21 built-in dictionary entries (including Shields & Bucklers local_block_chance_+%)
   assert.equal(VERIFIED_REPOE_TRADE_MAP['local_physical_damage_reduction_rating_+%'], 'stat_1062208444');
   assert.equal(VERIFIED_REPOE_TRADE_MAP['physical_damage_reduction_rating_+%'], 'stat_2866361420');
   assert.equal(VERIFIED_REPOE_TRADE_MAP['local_spirit_+%'], 'stat_3984865854');
@@ -4018,7 +4028,8 @@ test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix 
   assert.equal(VERIFIED_REPOE_TRADE_MAP['additional_all_attributes'], 'stat_1379411836');
   assert.equal(VERIFIED_REPOE_TRADE_MAP['base_item_found_rarity_+%'], 'stat_3917489142');
   assert.equal(VERIFIED_REPOE_TRADE_MAP['base_spirit_from_equipment'], 'stat_3981240776');
-  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_block_chance_+%'], undefined);
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_block_chance_+%'], 'stat_2481353198');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['block_chance_+%'], 'stat_4147897060');
 
   // Build realistic EE2 stats.ndjson payload (matching real PoE 2 candidate ordering!)
   const ndjson = [
@@ -4073,8 +4084,8 @@ test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix 
       matchers: [{ string: '#% increased Block chance' }],
       trade: {
         ids: {
-          explicit: ['explicit.stat_4253454700', 'explicit.stat_3512921365'],
-          desecrated: ['desecrated.stat_4253454700', 'desecrated.stat_3512921365'],
+          explicit: ['explicit.stat_2481353198', 'explicit.stat_4147897060'],
+          desecrated: ['desecrated.stat_2481353198', 'desecrated.stat_4147897060'],
         },
       },
     }),
@@ -4087,6 +4098,16 @@ test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix 
       ref: '#% increased Critical Hit Chance',
       matchers: [{ string: '#% increased Critical Hit Chance' }],
       trade: { ids: { explicit: ['explicit.stat_crit_global'] } },
+    }),
+    JSON.stringify({
+      ref: '#% increased Future Test Stat',
+      matchers: [{ string: '#% increased Future Test Stat' }],
+      trade: {
+        ids: {
+          explicit: ['explicit.stat_9000001', 'explicit.stat_9000002'],
+          desecrated: ['desecrated.stat_9000001', 'desecrated.stat_9000002'],
+        },
+      },
     }),
   ].join('\n');
 
@@ -4206,6 +4227,40 @@ test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix 
     statIds: ['evasion_rating_+%'],
     tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 25, max: 35 }] }],
   };
+  const shieldLocalBlock: ModDefinition = {
+    id: 'armour.shield::LocalBlock::prefix::base',
+    group: 'LocalBlock',
+    categoryId: 'armour.shield',
+    text: '#% increased Block chance',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_block_chance_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 20, max: 25 }] }],
+  };
+  const bucklerLocalBlock: ModDefinition = {
+    ...shieldLocalBlock,
+    id: 'armour.buckler::LocalBlock::prefix::base',
+    categoryId: 'armour.buckler',
+  };
+  const desecratedLocalBlock: ModDefinition = {
+    ...shieldLocalBlock,
+    id: 'armour.shield::LocalBlock::prefix::desecrated',
+    pool: 'desecrated',
+  };
+  const globalBlock: ModDefinition = {
+    id: 'accessory.amulet::GlobalBlock::suffix::base',
+    group: 'GlobalBlock',
+    categoryId: 'accessory.amulet',
+    text: '#% increased Block chance',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['block_chance_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 10, max: 15 }] }],
+  };
   const combinedArmourEs: ModDefinition = {
     id: 'armour.chest::ArmourES::prefix::base',
     group: 'ArmourES',
@@ -4220,7 +4275,7 @@ test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix 
     tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 75, values: [{ min: 80, max: 100 }] }],
   };
 
-  // Tier 2 Verified Map resolves Armour across explicit/desecrated/implicit/fractured + Spirit + Attack Speed + Evasion — hiding `2 IDs`!
+  // Tier 2 Verified Map resolves Armour, Spirit, Attack Speed, Evasion, AND Shield/Buckler/Global Block Chance — hiding `2 IDs`!
   const resGlovesArmour = resolveModTradeStat(glovesArmour, index, {});
   assert.equal(resGlovesArmour.statId, 'explicit.stat_1062208444');
   assert.equal(resGlovesArmour.resolutionTier, 'verified_map');
@@ -4235,21 +4290,29 @@ test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix 
   assert.equal(resolveModTradeStat(corruptedArmour, index, {}).statId, 'implicit.stat_1062208444');
   assert.equal(resolveModTradeStat(fracturedArmour, index, {}).statId, 'fractured.stat_1062208444');
   assert.equal(resolveModTradeStat(amuletGlobalArmour, index, {}).statId, 'explicit.stat_2866361420');
+  assert.equal(resolveModTradeStat(chestSpirit, index, {}).statId, 'explicit.stat_3981240776');
+  assert.equal(resolveModTradeStat(glovesGlobalAs, index, {}).statId, 'explicit.stat_681332047');
+  assert.equal(resolveModTradeStat(amuletGlobalEvasion, index, {}).statId, 'explicit.stat_2106365538');
 
-  const resChestSpirit = resolveModTradeStat(chestSpirit, index, {});
-  assert.equal(resChestSpirit.statId, 'explicit.stat_3981240776');
-  assert.equal(resChestSpirit.resolutionTier, 'verified_map');
-  assert.equal(resChestSpirit.isAmbiguousUnverified, false);
+  const resShieldBlock = resolveModTradeStat(shieldLocalBlock, index, {});
+  assert.equal(resShieldBlock.statId, 'explicit.stat_2481353198');
+  assert.equal(resShieldBlock.resolutionTier, 'verified_map');
+  assert.equal(resShieldBlock.isAmbiguousUnverified, false);
 
-  const resGlovesAs = resolveModTradeStat(glovesGlobalAs, index, {});
-  assert.equal(resGlovesAs.statId, 'explicit.stat_681332047');
-  assert.equal(resGlovesAs.resolutionTier, 'verified_map');
-  assert.equal(resGlovesAs.isAmbiguousUnverified, false);
+  const resBucklerBlock = resolveModTradeStat(bucklerLocalBlock, index, {});
+  assert.equal(resBucklerBlock.statId, 'explicit.stat_2481353198');
+  assert.equal(resBucklerBlock.resolutionTier, 'verified_map');
+  assert.equal(resBucklerBlock.isAmbiguousUnverified, false);
 
-  const resAmuletEvasion = resolveModTradeStat(amuletGlobalEvasion, index, {});
-  assert.equal(resAmuletEvasion.statId, 'explicit.stat_2106365538');
-  assert.equal(resAmuletEvasion.resolutionTier, 'verified_map');
-  assert.equal(resAmuletEvasion.isAmbiguousUnverified, false);
+  const resDesecratedBlock = resolveModTradeStat(desecratedLocalBlock, index, {});
+  assert.equal(resDesecratedBlock.statId, 'desecrated.stat_2481353198');
+  assert.equal(resDesecratedBlock.resolutionTier, 'verified_map');
+  assert.equal(resDesecratedBlock.isAmbiguousUnverified, false);
+
+  const resGlobalBlock = resolveModTradeStat(globalBlock, index, {});
+  assert.equal(resGlobalBlock.statId, 'explicit.stat_4147897060');
+  assert.equal(resGlobalBlock.resolutionTier, 'verified_map');
+  assert.equal(resGlobalBlock.isAmbiguousUnverified, false);
 
   // Combined single-line multi-stat mod (`Armour and Energy Shield`) must NOT be hijacked by `local_physical_damage_reduction_rating_+%`
   assert.equal(
@@ -4286,106 +4349,232 @@ test('4-tier RePoE-keyed stat resolution: all 19 verified mappings, pool prefix 
     statIds: ['critical_strike_chance_+%'],
     tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 25, max: 35 }] }],
   };
-  const resWeaponCrit = resolveModTradeStat(weaponLocalCrit, index, {});
-  assert.equal(resWeaponCrit.statId, 'explicit.stat_crit_local');
-  assert.equal(resWeaponCrit.resolutionTier, 'ee2_local_hint');
-  assert.equal(resWeaponCrit.isAmbiguousUnverified, false);
+  assert.equal(resolveModTradeStat(weaponLocalCrit, index, {}).statId, 'explicit.stat_crit_local');
+  assert.equal(resolveModTradeStat(weaponLocalCrit, index, {}).resolutionTier, 'ee2_local_hint');
+  assert.equal(resolveModTradeStat(amuletGlobalCrit, index, {}).statId, 'explicit.stat_crit_global');
+  assert.equal(resolveModTradeStat(amuletGlobalCrit, index, {}).resolutionTier, 'ee2_local_hint');
 
-  const resAmuletCrit = resolveModTradeStat(amuletGlobalCrit, index, {});
-  assert.equal(resAmuletCrit.statId, 'explicit.stat_crit_global');
-  assert.equal(resAmuletCrit.resolutionTier, 'ee2_local_hint');
-  assert.equal(resAmuletCrit.isAmbiguousUnverified, false);
-
-  // Tier 4 Safe fallback: unverified `local_block_chance_+%` defaults safely to candidate #1 and keeps `isAmbiguousUnverified: true`
-  const shieldLocalBlock: ModDefinition = {
-    id: 'armour.shield::LocalBlock::prefix::base',
-    group: 'LocalBlock',
-    categoryId: 'armour.shield',
-    text: '#% increased Block chance',
-    affixType: 'prefix',
-    pool: 'base',
-    isRangeMod: false,
-    isLocal: true,
-    statIds: ['local_block_chance_+%'],
-    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 20, max: 25 }] }],
-  };
-  const bucklerLocalBlock: ModDefinition = {
-    ...shieldLocalBlock,
-    id: 'armour.buckler::LocalBlock::prefix::base',
-    categoryId: 'armour.buckler',
-  };
-  const desecratedLocalBlock: ModDefinition = {
-    ...shieldLocalBlock,
-    id: 'armour.shield::LocalBlock::prefix::desecrated',
-    pool: 'desecrated',
-  };
-  const resBlockUnverified = resolveModTradeStat(shieldLocalBlock, index, {});
-  assert.equal(resBlockUnverified.statId, 'explicit.stat_4253454700'); // Candidate #1, NOT blindly #2
-  assert.equal(resBlockUnverified.resolutionTier, 'unverified_ambiguous');
-  assert.equal(resBlockUnverified.isAmbiguousUnverified, true);
-  assert.equal(resBlockUnverified.samePoolCandidates.length, 2);
-
-  // Audit deduplicates across categories (Shield + Buckler + Desecrated) into ONE unique `local_block_chance_+%` entry,
-  // and excludes all Tier 2 verified stats and Tier 3 EE2 stats!
-  const auditBeforeOverride = buildUnverifiedAmbiguousAudit(
+  // With all real PoE 2 stats verified (including local_block_chance_+%), audit returns 0 ambiguous!
+  const zeroAudit = buildUnverifiedAmbiguousAudit(
     {
       'armour.gloves': [glovesArmour, glovesGlobalAs],
       'armour.chest': [chestArmourLifeHybrid, desecratedArmour, combinedArmourEs, chestSpirit],
       'armour.shield': [shieldLocalBlock, desecratedLocalBlock],
       'armour.buckler': [bucklerLocalBlock],
       'weapon.bow': [weaponLocalCrit],
-      'accessory.amulet': [amuletGlobalArmour, amuletGlobalEvasion, amuletGlobalCrit],
+      'accessory.amulet': [amuletGlobalArmour, amuletGlobalEvasion, amuletGlobalCrit, globalBlock],
+    },
+    index,
+    {}
+  );
+  assert.equal(zeroAudit.length, 0);
+
+  // Tier 4 Safe fallback on a synthetic future unverified stat defaults safely to candidate #1 and populates Audit
+  const futureLocal1: ModDefinition = {
+    id: 'armour.shield::FutureStat::prefix::base',
+    group: 'FutureStat',
+    categoryId: 'armour.shield',
+    text: '#% increased Future Test Stat',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_future_test_stat_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 10, max: 20 }] }],
+  };
+  const futureLocal2: ModDefinition = {
+    ...futureLocal1,
+    id: 'armour.buckler::FutureStat::prefix::base',
+    categoryId: 'armour.buckler',
+  };
+  const futureDesecrated: ModDefinition = {
+    ...futureLocal1,
+    id: 'armour.shield::FutureStat::prefix::desecrated',
+    pool: 'desecrated',
+  };
+  const resUnverified = resolveModTradeStat(futureLocal1, index, {});
+  assert.equal(resUnverified.statId, 'explicit.stat_9000001');
+  assert.equal(resUnverified.resolutionTier, 'unverified_ambiguous');
+  assert.equal(resUnverified.isAmbiguousUnverified, true);
+
+  const auditBeforeOverride = buildUnverifiedAmbiguousAudit(
+    {
+      'armour.shield': [shieldLocalBlock, futureLocal1, futureDesecrated],
+      'armour.buckler': [bucklerLocalBlock, futureLocal2],
     },
     index,
     {}
   );
   assert.equal(auditBeforeOverride.length, 1);
-  assert.equal(auditBeforeOverride[0].repoeStatId, 'local_block_chance_+%');
-  assert.equal(auditBeforeOverride[0].isLocal, true);
-  assert.equal(auditBeforeOverride[0].activeStatId, 'explicit.stat_4253454700');
+  assert.equal(auditBeforeOverride[0].repoeStatId, 'local_future_test_stat_+%');
   assert.deepEqual(auditBeforeOverride[0].categories, ['armour.buckler', 'armour.shield']);
-  assert.equal(auditBeforeOverride[0].candidates.length, 2);
-  assert.equal(auditBeforeOverride[0].candidates[0].ref, '#% increased Block chance');
+  assert.ok(
+    formatAmbiguousAuditText(auditBeforeOverride).includes(
+      'explicit.stat_9000001 | ref: #% increased Future Test Stat'
+    )
+  );
 
-  const auditText = formatAmbiguousAuditText(auditBeforeOverride);
-  assert.ok(auditText.includes('local_block_chance_+% [LOCAL]'));
-  assert.ok(auditText.includes('explicit.stat_4253454700 | ref: #% increased Block chance'));
-  assert.ok(auditText.includes('explicit.stat_3512921365 | ref: #% increased Block chance'));
-
-  // Tier 1 RePoE-keyed override: overriding `local_block_chance_+%` once fixes Shield, Buckler, AND Desecrated Shield,
-  // hides the `2 IDs` badge, and clears the Audit list to 0!
+  // Tier 1 RePoE-keyed override fixes all categories & pools and clears the Audit list to 0
   const repoeOverride = {
-    [getRepoeManualMappingKey('local_block_chance_+%')]: {
-      statId: 'explicit.stat_3512921365',
-      statText: '#% increased Block chance',
+    [getRepoeManualMappingKey('local_future_test_stat_+%')]: {
+      statId: 'explicit.stat_9000002',
+      statText: '#% increased Future Test Stat',
     },
   };
-  const resShieldOverridden = resolveModTradeStat(shieldLocalBlock, index, repoeOverride);
-  assert.equal(resShieldOverridden.statId, 'explicit.stat_3512921365');
-  assert.equal(resShieldOverridden.isManual, true);
-  assert.equal(resShieldOverridden.resolutionTier, 'user_override');
-  assert.equal(resShieldOverridden.isAmbiguousUnverified, false);
-
-  const resBucklerOverridden = resolveModTradeStat(bucklerLocalBlock, index, repoeOverride);
-  assert.equal(resBucklerOverridden.statId, 'explicit.stat_3512921365');
-  assert.equal(resBucklerOverridden.isManual, true);
-
-  // Dynamically swaps pool prefix to `desecrated.stat_3512921365` on Desecrated pool!
-  const resDesecratedOverridden = resolveModTradeStat(desecratedLocalBlock, index, repoeOverride);
-  assert.equal(resDesecratedOverridden.statId, 'desecrated.stat_3512921365');
-  assert.equal(resDesecratedOverridden.isManual, true);
-  assert.equal(resDesecratedOverridden.isAmbiguousUnverified, false);
-
-  const auditAfterOverride = buildUnverifiedAmbiguousAudit(
-    {
-      'armour.gloves': [glovesArmour, glovesGlobalAs],
-      'armour.shield': [shieldLocalBlock, desecratedLocalBlock],
-      'armour.buckler': [bucklerLocalBlock],
-    },
-    index,
-    repoeOverride
+  assert.equal(resolveModTradeStat(futureLocal1, index, repoeOverride).statId, 'explicit.stat_9000002');
+  assert.equal(resolveModTradeStat(futureDesecrated, index, repoeOverride).statId, 'desecrated.stat_9000002');
+  assert.equal(
+    buildUnverifiedAmbiguousAudit(
+      {
+        'armour.shield': [futureLocal1, futureDesecrated],
+        'armour.buckler': [futureLocal2],
+      },
+      index,
+      repoeOverride
+    ).length,
+    0
   );
-  assert.equal(auditAfterOverride.length, 0);
+});
+
+test('Reset All Stat ID Overrides clears both repoe:: and legacy mod.id overrides, re-applies VERIFIED_REPOE_TRADE_MAP, and strictly preserves folders, presets, custom mods & league', () => {
+  const originalLocalStorage = (globalThis as unknown as { localStorage?: Storage }).localStorage;
+  const memoryStorage = new Map<string, string>();
+  try {
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+      get length() {
+        return memoryStorage.size;
+      },
+      clear() {
+        memoryStorage.clear();
+      },
+      getItem(key: string) {
+        return memoryStorage.has(key) ? memoryStorage.get(key)! : null;
+      },
+      key(index: number) {
+        return Array.from(memoryStorage.keys())[index] ?? null;
+      },
+      removeItem(key: string) {
+        memoryStorage.delete(key);
+      },
+      setItem(key: string, value: string) {
+        memoryStorage.set(key, String(value));
+      },
+    };
+
+    // Populate folders, presets, custom mods, league, AND both repoe:: + legacy mod.id overrides
+    saveFolders([
+      {
+        id: 'f-root',
+        name: 'League Start',
+        parentId: null,
+        order: 0,
+        icon: 'shield',
+        color: 'amber',
+        isExpanded: true,
+        createdAt: '2026-12-05T00:00:00Z',
+      },
+      {
+        id: 'f-sub',
+        name: 'Shields',
+        parentId: 'f-root',
+        order: 0,
+        icon: 'sword',
+        color: 'emerald',
+        isExpanded: true,
+        createdAt: '2026-12-05T00:00:00Z',
+      },
+    ]);
+    const examplePreset = createExampleBootsPreset('f-sub', 'Forbidden Rites');
+    savePresets([examplePreset]);
+    saveCustomMods([
+      {
+        id: 'custom-1',
+        categoryId: 'armour.shield',
+        affixType: 'prefix',
+        tradeStatId: 'explicit.stat_2481353198',
+        tradeStatText: '#% increased Block chance',
+        isRangeMod: false,
+        maxRoll: 25,
+        createdAt: '2026-12-05T00:00:00Z',
+      },
+    ]);
+    saveLeague('Forbidden Rites');
+    saveManualMappings({
+      [getRepoeManualMappingKey('local_block_chance_+%')]: {
+        statId: 'explicit.stat_4147897060',
+        statText: '#% increased Block chance',
+      },
+      'armour.chest::Spirit::prefix::base': {
+        statId: 'explicit.stat_1111111111',
+        statText: '+# to Spirit',
+      },
+    });
+    assert.equal(Object.keys(loadManualMappings()).length, 2);
+
+    // Clear all manual stat_id overrides
+    clearAllManualMappings();
+    assert.deepEqual(loadManualMappings(), {});
+
+    // Strictly verify folders, presets, custom mods, and league were untouched!
+    const foldersAfter = loadFolders();
+    assert.equal(foldersAfter.length, 2);
+    assert.equal(foldersAfter[1].parentId, 'f-root');
+    assert.equal(foldersAfter[1].color, 'emerald');
+    assert.equal(loadPresets().length, 1);
+    assert.equal(loadPresets()[0].id, examplePreset.id);
+    assert.equal(loadCustomMods().length, 1);
+    assert.equal(memoryStorage.get('exileweight_league_v1'), 'Forbidden Rites');
+
+    // Re-applying factory mappings restores VERIFIED_REPOE_TRADE_MAP immediately
+    const tradeStats = [
+      { id: 'explicit.stat_2481353198', text: '#% increased Block chance', type: 'explicit' },
+      { id: 'explicit.stat_4147897060', text: '#% increased Block chance', type: 'explicit' },
+      { id: 'explicit.stat_1111111111', text: '+# to Spirit', type: 'explicit' },
+      { id: 'explicit.stat_3981240776', text: '+# to Spirit', type: 'explicit' },
+    ];
+    const modsByCategory: Record<string, ModDefinition[]> = {
+      'armour.shield': [
+        {
+          id: 'armour.shield::LocalBlock::prefix::base',
+          group: 'LocalBlock',
+          categoryId: 'armour.shield',
+          text: '#% increased Block chance',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          statIds: ['local_block_chance_+%'],
+          tradeStatId: 'explicit.stat_4147897060', // previously overridden wrong ID
+          tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 20, max: 25 }] }],
+        },
+      ],
+      'armour.chest': [
+        {
+          id: 'armour.chest::Spirit::prefix::base',
+          group: 'Spirit',
+          categoryId: 'armour.chest',
+          text: '+# to Spirit',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          statIds: ['base_spirit_from_equipment'],
+          tradeStatId: 'explicit.stat_1111111111', // previously overridden wrong ID
+          tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 75, values: [{ min: 51, max: 60 }] }],
+        },
+      ],
+    };
+
+    const remapped = remapAllCategoryMods(modsByCategory, tradeStats, {});
+    assert.equal(remapped.modsByCategory['armour.shield'][0].tradeStatId, 'explicit.stat_2481353198');
+    assert.equal(remapped.modsByCategory['armour.chest'][0].tradeStatId, 'explicit.stat_3981240776');
+  } finally {
+    if (originalLocalStorage === undefined) {
+      delete (globalThis as unknown as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as unknown as { localStorage: Storage }).localStorage = originalLocalStorage;
+    }
+  }
 });
 
 

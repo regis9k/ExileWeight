@@ -50,6 +50,7 @@ interface UpdateDatabaseModalProps {
   onDatabaseUpdated: (newDb: ModDatabase) => Promise<void>;
   onLeaguesUpdated?: (leagues: string[], sourceLabel: string) => void;
   onResetToStarter: () => Promise<void>;
+  onResetAllManualMappings: () => Promise<number>;
 }
 
 interface FetchStepStatus {
@@ -67,6 +68,7 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
   onDatabaseUpdated,
   onLeaguesUpdated,
   onResetToStarter,
+  onResetAllManualMappings,
 }) => {
   const initialUrls = loadSourceUrls();
   const [repoeUrl, setRepoeUrl] = useState(initialUrls.repoeUrl);
@@ -82,6 +84,8 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
   );
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [auditCopied, setAuditCopied] = useState(false);
+  const [confirmingResetOverrides, setConfirmingResetOverrides] = useState(false);
+  const [isResettingOverrides, setIsResettingOverrides] = useState(false);
 
   // Plan B Manual Fallback Trade Stats Import state
   const [manualStatsText, setManualStatsText] = useState('');
@@ -96,6 +100,8 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  const manualOverrideCount = Object.keys(manualMappings).length;
 
   const ambiguousAuditEntries = useMemo(() => {
     if (!isOpen) return [];
@@ -414,18 +420,88 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                   disabled={isUpdating}
                   onClick={async () => {
                     await onResetToStarter();
+                    setConfirmingResetOverrides(false);
                     setSuccessMessage('Restored built-in Starter Demo dataset.');
                     setWarningMessages([]);
                     setErrorMessage(null);
                     setDiagnostics(null);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs text-[#b7b4aa] bg-[#1a1a22] border border-[#2c2c38] hover:text-[#ecebe6] cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs text-[#b7b4aa] bg-[#1a1a22] border border-[#2c2c38] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset to Starter Demo</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                disabled={isUpdating || isResettingOverrides || manualOverrideCount === 0}
+                onClick={() => setConfirmingResetOverrides((prev) => !prev)}
+                title={
+                  manualOverrideCount === 0
+                    ? 'All mod Trade IDs are already using built-in defaults'
+                    : `Clear ${manualOverrideCount} custom Trade Stat ID ${
+                        manualOverrideCount === 1 ? 'override' : 'overrides'
+                      } and restore built-in defaults (keeps folders, presets & database)`
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs text-[#b7b4aa] bg-[#1a1a22] border border-[#2c2c38] hover:text-[#ecebe6] hover:border-[#c89b3c]/50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Stat ID Overrides ({manualOverrideCount})</span>
+              </button>
             </div>
+
+            {/* Inline confirmation for resetting all manual Trade Stat ID overrides */}
+            {confirmingResetOverrides && manualOverrideCount > 0 && (
+              <div
+                role="alertdialog"
+                aria-label="Confirm reset of custom Trade Stat ID overrides"
+                className="rounded-md bg-[#1d1812] border border-[#78591a] p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="space-y-0.5 text-[#fde68a] min-w-0 flex-1">
+                  <p className="font-medium">
+                    Clear all {manualOverrideCount} custom Trade Stat ID{' '}
+                    {manualOverrideCount === 1 ? 'override' : 'overrides'} and restore built-in mappings?
+                  </p>
+                  <p className="text-[11px] text-[#c7b992]">
+                    Saved presets, folder hierarchy, custom Essences, active league, and your downloaded database will not be touched.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isResettingOverrides}
+                    onClick={() => setConfirmingResetOverrides(false)}
+                    className="px-2.5 py-1.5 rounded text-xs text-[#b7b4aa] bg-[#16161d] border border-[#2c2c38] hover:text-[#ecebe6] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isResettingOverrides}
+                    onClick={async () => {
+                      setIsResettingOverrides(true);
+                      try {
+                        const cleared = await onResetAllManualMappings();
+                        setConfirmingResetOverrides(false);
+                        setWarningMessages([]);
+                        setErrorMessage(null);
+                        setSuccessMessage(
+                          `Restored factory Trade Stat ID mappings (cleared ${cleared} ${
+                            cleared === 1 ? 'override' : 'overrides'
+                          }).`
+                        );
+                      } finally {
+                        setIsResettingOverrides(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded text-xs font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {isResettingOverrides ? 'Restoring...' : 'Confirm Reset'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Progress steps */}
             {steps.length > 0 && (
@@ -484,7 +560,7 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
             )}
 
             {/* Collapsible RePoE & PoB2 Files Diagnostics */}
-            {((diagnostics ?? database.repoeDiagnostics) || ambiguousAuditEntries.length > 0) && (() => {
+            {((diagnostics ?? database.repoeDiagnostics) || database.tradeStats.length > 0) && (() => {
               const diag = diagnostics ?? database.repoeDiagnostics;
               const pob2 = diag?.pob2Essence;
               const hasPob2Resolved = Boolean(pob2 && pob2.totalEssencesParsed > 0);
@@ -506,9 +582,13 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                       <span>RePoE &amp; PoB2 Files Diagnostics</span>
                     </span>
                     <span className="inline-flex items-center gap-2 min-w-0">
-                      {ambiguousAuditEntries.length > 0 && (
+                      {ambiguousAuditEntries.length > 0 ? (
                         <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-[#221d14] border border-[#6e5628]/80 text-[#e0b455] shrink-0">
                           {ambiguousAuditEntries.length} ambiguous
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-[#10221b] border border-[#1f4d3b] text-[#34d399] shrink-0">
+                          0 ambiguous
                         </span>
                       )}
                       {diag && (

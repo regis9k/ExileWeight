@@ -347,6 +347,22 @@ export function saveManualMappings(mappings: ManualStatMappings): void {
   safeWriteJson(MANUAL_MAPPINGS_KEY, mappings);
 }
 
+/**
+ * Clears all custom Trade stat_id overrides (`repoe::*` and legacy `mod.id` keys) from localStorage
+ * without touching folders, presets, custom Essences, Vmax overrides, or league state.
+ */
+export function clearAllManualMappings(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(MANUAL_MAPPINGS_KEY);
+    } else if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      globalThis.localStorage.removeItem(MANUAL_MAPPINGS_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
 export function loadCustomMods(): CustomEssenceMod[] {
   const stored = safeReadJson<CustomEssenceMod[]>(CUSTOM_MODS_KEY, []);
   return Array.isArray(stored) ? stored : [];

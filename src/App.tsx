@@ -74,6 +74,7 @@ import {
   DEFAULT_MAX_ILVL,
   DEFAULT_QUICK_FILTERS,
   DEFAULT_THRESHOLD_SETTINGS,
+  clearAllManualMappings,
   createBackupPayload,
   isWelcomeGuideDismissed,
   loadCustomMods,
@@ -111,6 +112,7 @@ import {
   getPreferredPoolTypesForMod,
   getPrimaryRepoeStatKey,
   getRepoeManualMappingKey,
+  remapAllCategoryMods,
   resolveModTradeStat,
 } from './utils/statMatcher';
 import {
@@ -501,7 +503,11 @@ export default function App() {
   }, [presets]);
 
   useEffect(() => {
-    saveManualMappings(manualMappings);
+    if (Object.keys(manualMappings).length === 0) {
+      clearAllManualMappings();
+    } else {
+      saveManualMappings(manualMappings);
+    }
   }, [manualMappings]);
 
   useEffect(() => {
@@ -1012,6 +1018,34 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const handleResetAllManualMappings = async (): Promise<number> => {
+    const clearedCount = Object.keys(manualMappingsRef.current).length;
+    clearAllManualMappings();
+    setManualMappings({});
+
+    // Immediately re-apply built-in VERIFIED_REPOE_TRADE_MAP + automatic matching to loaded mod pools
+    // without touching saved presets, folders, custom Essences, active league, or re-downloading RePoE.
+    const remapped = remapAllCategoryMods(database.modsByCategory, database.tradeStats, {});
+    const updatedDb: ModDatabase = {
+      ...database,
+      modsByCategory: remapped.modsByCategory,
+    };
+    setDatabase(updatedDb);
+    if (updatedDb.source === 'repoe') {
+      await saveDatabaseToIndexedDB(updatedDb);
+    }
+
+    const toastMsg = `Restored factory Trade Stat ID mappings (cleared ${clearedCount} ${
+      clearedCount === 1 ? 'override' : 'overrides'
+    }).`;
+    setShareToastMessage(toastMsg);
+    window.setTimeout(() => {
+      setShareToastMessage((curr) => (curr === toastMsg ? null : curr));
+    }, 4500);
+
+    return clearedCount;
   };
 
   // Custom / Essence Mod & Inline Vmax Override Handlers
@@ -1640,12 +1674,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Share Link Copied Toast */}
+      {/* Global Status / Confirmation Toast */}
       {shareToastMessage && (
         <div
           role="status"
           data-testid="share-toast"
-          className="fixed bottom-14 right-5 z-50 flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#11261e] border border-[#2c6b50] text-xs font-medium text-[#bbf7d0] shadow-2xl"
+          className="fixed bottom-14 right-5 z-[60] flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#11261e] border border-[#2c6b50] text-xs font-medium text-[#bbf7d0] shadow-2xl"
         >
           <CheckCircle2 className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
           <span>{shareToastMessage}</span>
@@ -1909,6 +1943,7 @@ export default function App() {
         onDatabaseUpdated={handleDatabaseUpdated}
         onLeaguesUpdated={handleLeaguesUpdated}
         onResetToStarter={handleResetToStarter}
+        onResetAllManualMappings={handleResetAllManualMappings}
       />
 
       <StatIdMapperModal

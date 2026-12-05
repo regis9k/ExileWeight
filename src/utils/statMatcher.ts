@@ -461,6 +461,9 @@ export const VERIFIED_REPOE_TRADE_MAP: Record<string, string> = {
   additional_all_attributes: 'stat_1379411836',
   'base_item_found_rarity_+%': 'stat_3917489142',
   base_spirit_from_equipment: 'stat_3981240776',
+  // Confirmed Local vs. Global #% increased Block chance (Shields & Bucklers)
+  'local_block_chance_+%': 'stat_2481353198',
+  'block_chance_+%': 'stat_4147897060',
 };
 
 export type TradeStatResolutionTier =
