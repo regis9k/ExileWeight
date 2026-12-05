@@ -1,0 +1,587 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Link2,
+  Lock,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { ModDefinition } from '../types/poe2';
+import {
+  calculateFinalWeight,
+  computeModRollSummary,
+  formatNumberCompact,
+  formatTierRoll,
+  getTierMaxEvaluatedValue,
+} from '../utils/weightCalculator';
+
+interface ModRowProps {
+  mod: ModDefinition;
+  maxIlvl: number;
+  isSelected: boolean;
+  multiplier: number;
+  rawMultiplier?: string;
+  required: boolean;
+  reqMin: string;
+  resolvedStatId?: string;
+  resolvedStatText?: string;
+  isManualMapping: boolean;
+  duplicateCandidateCount: number;
+  vmaxOverride?: number;
+  onToggle: (modId: string) => void;
+  onMultiplierChange: (modId: string, rawValue: string) => void;
+  onToggleRequired: (modId: string) => void;
+  onReqMinChange: (modId: string, rawValue: string) => void;
+  onOpenMapper: (mod: ModDefinition) => void;
+  onSetVmaxOverride: (modId: string, vMax: number) => void;
+  onClearVmaxOverride: (modId: string) => void;
+  onDeleteCustomMod?: (modId: string) => void;
+}
+
+function renderFormattedModText(text: string): React.ReactNode {
+  const parts = text.split(/(#)/g);
+  return parts.map((part, idx) =>
+    part === '#' ? (
+      <span key={idx} className="text-[#e0b455] font-mono font-semibold">
+        #
+      </span>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
+}
+
+export const ModRow: React.FC<ModRowProps> = ({
+  mod,
+  maxIlvl,
+  isSelected,
+  multiplier,
+  rawMultiplier,
+  required,
+  reqMin,
+  resolvedStatId,
+  resolvedStatText,
+  isManualMapping,
+  duplicateCandidateCount,
+  vmaxOverride,
+  onToggle,
+  onMultiplierChange,
+  onToggleRequired,
+  onReqMinChange,
+  onOpenMapper,
+  onSetVmaxOverride,
+  onClearVmaxOverride,
+  onDeleteCustomMod,
+}) => {
+  const [showTiers, setShowTiers] = useState(false);
+  const [editingVmax, setEditingVmax] = useState(false);
+  const [draftVmax, setDraftVmax] = useState('');
+
+  const summary = computeModRollSummary(mod, maxIlvl, mod.isPseudo ? undefined : vmaxOverride);
+  const weight = calculateFinalWeight(summary.vMax, multiplier);
+  const pseudoEleWeight =
+    mod.isPseudo && mod.pseudoMeta?.vMaxEle
+      ? calculateFinalWeight(mod.pseudoMeta.vMaxEle, multiplier)
+      : weight;
+  const pseudoChaosWeight =
+    mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
+      ? calculateFinalWeight(mod.pseudoMeta.vMaxChaos, multiplier)
+      : 0;
+  const hasAvailableTiers = summary.availableTiers.length > 0;
+  const isUnmapped = !resolvedStatId;
+  const isMappedLocal = Boolean(resolvedStatId && resolvedStatText && /\(local\)/i.test(resolvedStatText));
+  const inputDisplayValue =
+    rawMultiplier !== undefined
+      ? rawMultiplier
+      : Number.isInteger(multiplier)
+        ? multiplier.toFixed(1)
+        : String(multiplier);
+
+  const checkboxId = `mod-check-${mod.id}`;
+  const multId = `mod-mult-${mod.id}`;
+  const reqMinId = `mod-reqmin-${mod.id}`;
+  const isRequiredOnly = isSelected && required && multiplier === 0;
+
+  const startEditingVmax = () => {
+    setDraftVmax(summary.vMax > 0 ? formatNumberCompact(summary.vMax) : '');
+    setEditingVmax(true);
+  };
+
+  const commitVmax = () => {
+    const parsed = Number(draftVmax);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      if (Math.abs(parsed - summary.baseVMax) < 1e-6) {
+        onClearVmaxOverride(mod.id);
+      } else {
+        onSetVmaxOverride(mod.id, Math.round(parsed * 100) / 100);
+      }
+    }
+    setEditingVmax(false);
+  };
+
+  return (
+    <div
+      className={`group border-b border-[#22222c] last:border-b-0 transition-colors duration-150 ${
+        isSelected ? 'bg-[#c89b3c]/[0.09]' : 'hover:bg-[#1b1b23]'
+      } ${!hasAvailableTiers ? 'opacity-45' : ''}`}
+    >
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2 min-h-[44px]">
+        {/* Checkbox + Mod Text + Roll Range + Inline Vmax Override + Map ID */}
+        <div className="flex items-start gap-2.5 min-w-[180px] flex-1">
+          <input
+            id={checkboxId}
+            type="checkbox"
+            checked={isSelected}
+            disabled={!hasAvailableTiers}
+            onChange={() => onToggle(mod.id)}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-[#3e3e4d] bg-[#111116] accent-[#c89b3c] cursor-pointer focus-visible:outline-2 focus-visible:outline-[#c89b3c]"
+          />
+
+          <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <label
+              htmlFor={checkboxId}
+              className={`text-[13px] leading-snug cursor-pointer select-none ${
+                isSelected ? 'text-[#f5f3ec] font-medium' : 'text-[#dad7ce]'
+              }`}
+            >
+              {renderFormattedModText(mod.text)}
+            </label>
+
+            {mod.isPseudo && (
+              <span
+                className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#172542] text-[#93c5fd] border border-[#2c4a82]"
+                title={
+                  mod.pseudoKind === 'total_all_res'
+                    ? 'Pseudo Total Resistance: sums Fire, Cold, Lightning, All-Ele & Chaos resistances (Implicits + Explicits) weighted per T1 equivalent'
+                    : 'Pseudo Total Elemental Resistance: sums Fire, Cold, Lightning & All-Ele resistances (Implicits + Explicits) weighted per T1 equivalent'
+                }
+              >
+                PSEUDO
+              </span>
+            )}
+
+            {mod.isCustom && (
+              <span
+                className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#0f2d36] text-[#67e8f9] border border-[#1f5c6e]"
+                title={mod.poolLabel || 'User-added Essence / Custom Mod'}
+              >
+                CUSTOM
+              </span>
+            )}
+
+            {!mod.isCustom && mod.pool === 'essence' && mod.essenceOrigin === 'pob2' && (
+              <span
+                className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#0e262e] text-[#5eead4] border border-[#1a4a57]"
+                title="Auto-mapped from Path of Building PoE 2 Essence.lua and resolved against RePoE mods.min.json"
+              >
+                POB2
+              </span>
+            )}
+
+            {!mod.isCustom && mod.pool === 'essence' && mod.isExclusiveEssence && (
+              <span
+                className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#291f0f] text-[#f5c451] border border-[#5e4618]"
+                title="Essence-exclusive modifier (not in this item category's standard Base Mod pool)"
+              >
+                EXCLUSIVE
+              </span>
+            )}
+
+            {mod.isHybrid && (
+              <span
+                className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#221f33] text-[#c4b5fd] border border-[#3d3460]"
+                title="Hybrid multi-stat modifier"
+              >
+                HYBRID
+              </span>
+            )}
+
+            {isManualMapping && !mod.isPseudo && (
+              <button
+                type="button"
+                onClick={() => onOpenMapper(mod)}
+                className="text-[10px] font-mono text-[#c89b3c] hover:underline cursor-pointer"
+                title={`Manually mapped to ${resolvedStatId} — click to change`}
+              >
+                [custom ID]
+              </button>
+            )}
+          </div>
+
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#9c9990]">
+            {/* Roll Range / Tier Breakdown Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowTiers((prev) => !prev)}
+              aria-expanded={showTiers}
+              aria-label={`Toggle tier breakdown for ${mod.text}`}
+              title={
+                mod.isPseudo
+                  ? `${mod.tradeStatText || 'Implicits + Explicits · 1 T1 resist = 100 pts'} — Click to inspect normalization`
+                  : mod.pool === 'essence' && !mod.isCustom && summary.availableTiers.length > 0
+                    ? `Granted by: ${summary.availableTiers.map((t) => t.name).join(', ')} — Click to expand tier breakdown`
+                    : 'Click to inspect tier rolls and item level requirements'
+              }
+              className="inline-flex items-center gap-1 font-mono tabular-nums text-[#a8a49a] hover:text-[#e0b455] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {showTiers ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+              {mod.isPseudo ? (
+                <span className="text-[#93c5fd]/90">
+                  {mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
+                    ? `Implicits+Explicits · T1 Ele ${formatNumberCompact(mod.pseudoMeta.vMaxEle)}% / Chaos ${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%`
+                    : `Implicits+Explicits · T1 Ele ${formatNumberCompact(mod.pseudoMeta?.vMaxEle ?? summary.vMax)}%`}
+                </span>
+              ) : (
+                <>
+                  <span className={summary.isVMaxOverridden ? 'line-through text-[#6f6d66]' : ''}>
+                    {summary.rangeDisplay}
+                  </span>
+                  {!mod.isCustom && (
+                    <span className="text-[#6f6d66]">({summary.availableTiers.length}T)</span>
+                  )}
+                </>
+              )}
+            </button>
+
+            {/* Inline Vmax Override Editor / Badge (hidden for virtual Pseudo rows) */}
+            {hasAvailableTiers && !mod.isPseudo && (
+              editingVmax ? (
+                <span className="inline-flex items-center gap-1">
+                  <span className="text-[10px] font-mono text-[#c89b3c]">Vmax=</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    autoFocus
+                    aria-label={`Override Vmax for ${mod.text}`}
+                    value={draftVmax}
+                    onChange={(e) => setDraftVmax(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitVmax();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setEditingVmax(false);
+                      }
+                    }}
+                    className="w-16 px-1.5 py-0.5 text-right text-[11px] font-mono tabular-nums rounded bg-[#0c0c10] border border-[#c89b3c] text-[#f5f3ec] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={commitVmax}
+                    aria-label={`Save Vmax override for ${mod.text}`}
+                    title="Save Vmax override"
+                    className="p-0.5 rounded text-[#34d399] hover:bg-[#143026] cursor-pointer"
+                  >
+                    <Check className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingVmax(false)}
+                    aria-label={`Cancel Vmax override for ${mod.text}`}
+                    title="Cancel"
+                    className="p-0.5 rounded text-[#9c9990] hover:text-[#ecebe6] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ) : summary.isVMaxOverridden ? (
+                <span className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={startEditingVmax}
+                    aria-label={`Edit overridden Vmax for ${mod.text}`}
+                    title={`Overridden Vmax = ${formatNumberCompact(summary.vMax)} (RePoE: ${formatNumberCompact(summary.baseVMax)}). Click to edit.`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] bg-[#2a2110] border border-[#8a6522] text-[#fbbf24] hover:bg-[#382c15] cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Vmax={formatNumberCompact(summary.vMax)}</span>
+                    <Pencil className="w-2.5 h-2.5 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onClearVmaxOverride(mod.id)}
+                    aria-label={`Reset Vmax override for ${mod.text}`}
+                    title={`Reset Vmax to RePoE value (${formatNumberCompact(summary.baseVMax)})`}
+                    className="p-0.5 rounded text-[#9c9990] hover:text-[#f87171] transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3 shrink-0" />
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={startEditingVmax}
+                  aria-label={`Override Vmax for ${mod.text}`}
+                  title={`Override Vmax (currently ${formatNumberCompact(summary.vMax)})`}
+                  className="inline-flex items-center p-0.5 rounded text-[#5c5a54] opacity-70 group-hover:opacity-100 hover:text-[#e0b455] transition-colors cursor-pointer"
+                >
+                  <Pencil className="w-2.5 h-2.5 shrink-0" />
+                </button>
+              )
+            )}
+
+            {/* Unmapped warning or quick Map ID button + duplicate IDs badge + LOCAL badge (virtual pseudo rows auto-expand) */}
+            {!mod.isPseudo && (
+              isUnmapped ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenMapper(mod)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#331818] border border-[#6e2b2b] text-[#fca5a5] hover:bg-[#472020] transition-colors cursor-pointer whitespace-nowrap"
+                  title="No Trade API stat ID matched automatically. Click to map manually."
+                >
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>Map ID</span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenMapper(mod)}
+                    aria-label={`Change Trade stat ID mapping for ${mod.text}`}
+                    title={`Trade stat: ${resolvedStatText || mod.text}\nID: ${resolvedStatId}\nClick to remap or switch Trade stat ID`}
+                    className="inline-flex items-center gap-1 text-[#78756d] hover:text-[#e0b455] transition-colors cursor-pointer"
+                  >
+                    <Link2 className="w-3 h-3 shrink-0" />
+                  </button>
+                  {duplicateCandidateCount > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenMapper(mod)}
+                      aria-label={`Switch among ${duplicateCandidateCount} matching Trade stat IDs for ${mod.text}`}
+                      title={`${duplicateCandidateCount} Trade stats share this text (${resolvedStatId} active). Click to switch IDs.`}
+                      className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold bg-[#221d14] border border-[#6e5628]/80 text-[#e0b455] hover:bg-[#312819] hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {duplicateCandidateCount} IDs
+                    </button>
+                  )}
+                  {isMappedLocal && (
+                    <span
+                      className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#251f12] text-[#e0b455] border border-[#524322]"
+                      title={`Mapped to local Trade stat: ${resolvedStatText} (${resolvedStatId})`}
+                    >
+                      LOCAL
+                    </span>
+                  )}
+                </span>
+              )
+            )}
+
+            {/* Delete button for saved Custom / Essence mods */}
+            {mod.isCustom && onDeleteCustomMod && (
+              <button
+                type="button"
+                onClick={() => onDeleteCustomMod(mod.id)}
+                aria-label={`Delete custom mod ${mod.text}`}
+                title="Remove saved custom/essence mod"
+                className="inline-flex items-center p-0.5 rounded text-[#7a7870] hover:text-[#f87171] transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3 shrink-0" />
+              </button>
+            )}
+          </div>
+          </div>
+        </div>
+
+        {/* Right Controls Cluster: Priority Multiplier + Progressive REQ/Min + Calculated Trade Weight */}
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+          {/* Priority Multiplier Input */}
+          <div className="flex items-center gap-1 shrink-0">
+            <label htmlFor={multId} className="sr-only">
+              Priority multiplier for {mod.text}
+            </label>
+            <span className="text-[11px] text-[#7a7870] font-mono select-none" aria-hidden="true">
+              ×
+            </span>
+            <input
+              id={multId}
+              type="number"
+              step="0.1"
+              min="0"
+              max="10"
+              value={inputDisplayValue}
+              disabled={!hasAvailableTiers}
+              onChange={(e) => onMultiplierChange(mod.id, e.target.value)}
+              title="Priority Multiplier (default 1.0). Set to 0 with REQ to require a mod without weighting it."
+              className="w-12 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none transition-colors"
+            />
+          </div>
+
+          {/* Progressive REQ Toggle + Optional Min Roll (only shown when checked) */}
+          {isSelected && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => onToggleRequired(mod.id)}
+                aria-pressed={required}
+                aria-label={
+                  required
+                    ? `Disable required filter for ${mod.text}`
+                    : `Require ${mod.text} on item`
+                }
+                title={
+                  required
+                    ? 'Required (must exist on item). Click to make weighted-only.'
+                    : 'Mark as Required (adds a hard must-have filter in PoE 2 Trade)'
+                }
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10.5px] font-mono border transition-colors cursor-pointer whitespace-nowrap ${
+                  required
+                    ? 'bg-[#c89b3c]/20 border-[#c89b3c] text-[#f5d07a] font-semibold'
+                    : 'bg-[#101015] border-[#2d2d39] text-[#8f8c83] hover:text-[#ecebe6] hover:border-[#4b4b5e]'
+                }`}
+              >
+                <Lock className="w-2.5 h-2.5 shrink-0" />
+                <span>REQ</span>
+              </button>
+
+              {required && (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <label htmlFor={reqMinId} className="sr-only">
+                    Minimum required roll for {mod.text}
+                  </label>
+                  <span
+                    className="text-[11px] font-mono text-[#c89b3c] select-none"
+                    aria-hidden="true"
+                  >
+                    ≥
+                  </span>
+                  <input
+                    id={reqMinId}
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="any"
+                    value={reqMin}
+                    onChange={(e) => onReqMinChange(mod.id, e.target.value)}
+                    title="Optional minimum roll value (leave blank to require this mod at any roll)"
+                    className="w-14 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border border-[#c89b3c]/60 text-[#f5d07a] placeholder:text-[#7a6b48] focus:border-[#e0b455] focus:outline-none transition-colors"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Calculated Trade Weight */}
+          {isRequiredOnly ? (
+            <div
+              className="w-[74px] text-right font-mono text-[10.5px] font-semibold text-[#e0b455] shrink-0 whitespace-nowrap"
+              title="Required only (Mult = 0): omitted from Weighted Sum and Top-N Theoretical Max"
+            >
+              REQ ONLY
+            </div>
+          ) : mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos ? (
+            <div
+              className="w-[86px] flex flex-col items-end font-mono tabular-nums text-[10.5px] leading-[1.3] shrink-0 whitespace-nowrap"
+              title={`1 T1 Ele (${formatNumberCompact(mod.pseudoMeta.vMaxEle)}%) = 100 pts -> w=${pseudoEleWeight.toFixed(3)} · 1 T1 Chaos (${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%) = 100 pts -> w=${pseudoChaosWeight.toFixed(3)}`}
+            >
+              <div>
+                <span className="text-[#7a7870]">Ele </span>
+                <span className={isSelected ? 'text-[#e0b455] font-semibold' : 'text-[#b7b4aa]'}>
+                  w={pseudoEleWeight.toFixed(3)}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#7a7870]">Chs </span>
+                <span className={isSelected ? 'text-[#c084fc] font-semibold' : 'text-[#b7b4aa]'}>
+                  w={pseudoChaosWeight.toFixed(3)}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div
+              className="w-[74px] text-right font-mono tabular-nums text-xs shrink-0"
+              title={
+                mod.isPseudo
+                  ? `1 T1 Elemental Res (${formatNumberCompact(mod.pseudoMeta?.vMaxEle ?? summary.vMax)}%) = 100 pts · w = 100 / ${formatNumberCompact(mod.pseudoMeta?.vMaxEle ?? summary.vMax)} × ${multiplier} = ${pseudoEleWeight.toFixed(3)}`
+                  : `Base: 100 / ${formatNumberCompact(summary.vMax)} = ${summary.baseWeight.toFixed(3)} × ${multiplier}${
+                      summary.isVMaxOverridden ? ` (overridden from ${formatNumberCompact(summary.baseVMax)})` : ''
+                    }`
+              }
+            >
+              <span className="text-[#7a7870] mr-0.5">w=</span>
+              <span
+                className={
+                  isSelected
+                    ? 'text-[#e0b455] font-semibold'
+                    : summary.isVMaxOverridden
+                      ? 'text-[#fbbf24]'
+                      : 'text-[#b7b4aa]'
+                }
+              >
+                {hasAvailableTiers ? (mod.isPseudo ? pseudoEleWeight : weight).toFixed(3) : '—'}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Expandable Tier Breakdown Table */}
+      {showTiers && (
+        <div className="px-9 pb-2.5 pt-1 bg-[#0f0f13] border-t border-[#1e1e26]">
+          <div className="flex items-center justify-between text-[11px] text-[#9c9990] mb-1.5">
+            <span>
+              Tier Breakdown (Max ilvl {maxIlvl} ·{' '}
+              <span className="font-mono text-[#e0b455]">
+                V<sub>max</sub> = {formatNumberCompact(summary.vMax)}
+              </span>
+              {summary.isVMaxOverridden
+                ? ` override, RePoE: ${formatNumberCompact(summary.baseVMax)}`
+                : mod.isRangeMod
+                  ? ' mean'
+                  : ''}
+              )
+            </span>
+            {resolvedStatId && (
+              <span className="font-mono text-[10px] text-[#7a7870] truncate max-w-[220px]">
+                {resolvedStatId}
+              </span>
+            )}
+          </div>
+          {summary.availableTiers.length === 0 ? (
+            <p className="text-xs text-[#8f8c83]">
+              No tiers of this mod can spawn at item level {maxIlvl}. Increase Max ilvl to unlock higher tiers.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-[11px] font-mono tabular-nums border-collapse">
+                <thead>
+                  <tr className="text-[#7a7870] border-b border-[#22222c] text-left">
+                    <th className="py-1 pr-2 font-medium">Tier</th>
+                    <th className="py-1 pr-2 font-medium">Name</th>
+                    <th className="py-1 pr-2 font-medium text-right">iLvl</th>
+                    <th className="py-1 pr-2 font-medium text-right">Roll Range</th>
+                    <th className="py-1 font-medium text-right">Max Eval</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {summary.availableTiers.map((tier, idx) => (
+                    <tr
+                      key={tier.id}
+                      className={`border-b border-[#191921] last:border-b-0 ${
+                        idx === 0 ? 'text-[#f0e6cc]' : 'text-[#9c9990]'
+                      }`}
+                    >
+                      <td className="py-1 pr-2">T{tier.tierNumber}</td>
+                      <td className="py-1 pr-2 font-sans text-[11px]">{tier.name}</td>
+                      <td className="py-1 pr-2 text-right">{tier.requiredLevel}</td>
+                      <td className="py-1 pr-2 text-right">{formatTierRoll(tier, mod.isRangeMod)}</td>
+                      <td className="py-1 text-right text-[#e0b455]">
+                        {formatNumberCompact(getTierMaxEvaluatedValue(tier, mod.isRangeMod))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,1623 @@
+import { POE2_CATEGORIES } from '../data/categories';
+import {
+  AffixType,
+  DefenseSubtype,
+  EssenceSourceMode,
+  ItemCategoryMeta,
+  ManualStatMappings,
+  ModDatabase,
+  ModDefinition,
+  ModPoolType,
+  ModTier,
+  Pob2SkippedModEntry,
+  Pob2UnresolvedModEntry,
+  RepoeFilesDiagnostics,
+  TradeStatEntry,
+} from '../types/poe2';
+import { RepoeEssenceEntry, RepoeTranslationEntry } from './repoeFetcher';
+import {
+  buildStatLookupIndex,
+  cleanPoe2Markup,
+  matchModToTradeStat,
+  normalizeStatTemplate,
+  stripLocalSuffix,
+} from './statMatcher';
+
+interface RepoeBaseItem {
+  item_class?: string;
+  tags?: string[];
+  domain?: string;
+  release_state?: string;
+}
+
+interface RepoeModStat {
+  id: string;
+  min: number;
+  max: number;
+}
+
+interface RepoeSpawnWeight {
+  tag: string;
+  weight: number;
+}
+
+interface RepoeMod {
+  name?: string;
+  domain?: string;
+  generation_type?: string;
+  groups?: string[];
+  group?: string;
+  required_level?: number;
+  stats?: RepoeModStat[];
+  spawn_weights?: RepoeSpawnWeight[];
+  generation_weights?: RepoeSpawnWeight[];
+  implicit_tags?: string[];
+  adds_tags?: string[];
+  is_essence_only?: boolean;
+  type?: string;
+}
+
+interface TranslationCondition {
+  min?: number;
+  max?: number;
+  negated?: boolean;
+}
+
+interface CompiledEnglishVariant {
+  template: string;
+  lines: string[];
+  conditions: TranslationCondition[];
+  indexHandlers: string[][];
+}
+
+const ITEM_CLASS_TO_CATEGORY: Record<string, string> = {
+  Glove: 'armour.gloves',
+  Gloves: 'armour.gloves',
+  Helmet: 'armour.helmet',
+  Helmets: 'armour.helmet',
+  'Body Armour': 'armour.chest',
+  'Body Armours': 'armour.chest',
+  Boot: 'armour.boots',
+  Boots: 'armour.boots',
+  Shield: 'armour.shield',
+  Shields: 'armour.shield',
+  Foci: 'armour.focus',
+  Focus: 'armour.focus',
+  Buckler: 'armour.buckler',
+  Bucklers: 'armour.buckler',
+  Quiver: 'armour.quiver',
+  Quivers: 'armour.quiver',
+  Amulet: 'accessory.amulet',
+  Amulets: 'accessory.amulet',
+  Ring: 'accessory.ring',
+  Rings: 'accessory.ring',
+  Belt: 'accessory.belt',
+  Belts: 'accessory.belt',
+  Bow: 'weapon.bow',
+  Bows: 'weapon.bow',
+  Crossbow: 'weapon.crossbow',
+  Crossbows: 'weapon.crossbow',
+  Quarterstaff: 'weapon.warstaff',
+  Quarterstaves: 'weapon.warstaff',
+  Warstaff: 'weapon.warstaff',
+  Warstaves: 'weapon.warstaff',
+  Spear: 'weapon.spear',
+  Spears: 'weapon.spear',
+  'One Hand Mace': 'weapon.onemace',
+  'One Hand Maces': 'weapon.onemace',
+  'Two Hand Mace': 'weapon.twomace',
+  'Two Hand Maces': 'weapon.twomace',
+  Wand: 'weapon.wand',
+  Wands: 'weapon.wand',
+  Staff: 'weapon.staff',
+  Staves: 'weapon.staff',
+  Sceptre: 'weapon.sceptre',
+  Sceptres: 'weapon.sceptre',
+  Flail: 'weapon.flail',
+  Flails: 'weapon.flail',
+  'One Hand Sword': 'weapon.onesword',
+  'One Hand Swords': 'weapon.onesword',
+  'Two Hand Sword': 'weapon.twosword',
+  'Two Hand Swords': 'weapon.twosword',
+  'One Hand Axe': 'weapon.oneaxe',
+  'One Hand Axes': 'weapon.oneaxe',
+  'Two Hand Axe': 'weapon.twoaxe',
+  'Two Hand Axes': 'weapon.twoaxe',
+  Dagger: 'weapon.dagger',
+  Daggers: 'weapon.dagger',
+  Claw: 'weapon.claw',
+  Claws: 'weapon.claw',
+  Talisman: 'weapon.talisman',
+  Talismans: 'weapon.talisman',
+};
+
+const NORMALIZED_CLASS_TO_CATEGORY: Record<string, string> = {
+  glove: 'armour.gloves',
+  gloves: 'armour.gloves',
+  helmet: 'armour.helmet',
+  helmets: 'armour.helmet',
+  'body armour': 'armour.chest',
+  'body armours': 'armour.chest',
+  chest: 'armour.chest',
+  boot: 'armour.boots',
+  boots: 'armour.boots',
+  shield: 'armour.shield',
+  shields: 'armour.shield',
+  focus: 'armour.focus',
+  foci: 'armour.focus',
+  buckler: 'armour.buckler',
+  bucklers: 'armour.buckler',
+  quiver: 'armour.quiver',
+  quivers: 'armour.quiver',
+  amulet: 'accessory.amulet',
+  amulets: 'accessory.amulet',
+  ring: 'accessory.ring',
+  rings: 'accessory.ring',
+  belt: 'accessory.belt',
+  belts: 'accessory.belt',
+  bow: 'weapon.bow',
+  bows: 'weapon.bow',
+  crossbow: 'weapon.crossbow',
+  crossbows: 'weapon.crossbow',
+  quarterstaff: 'weapon.warstaff',
+  quarterstaves: 'weapon.warstaff',
+  warstaff: 'weapon.warstaff',
+  warstaves: 'weapon.warstaff',
+  spear: 'weapon.spear',
+  spears: 'weapon.spear',
+  'one hand mace': 'weapon.onemace',
+  'one hand maces': 'weapon.onemace',
+  'one handed mace': 'weapon.onemace',
+  'one handed maces': 'weapon.onemace',
+  '1h mace': 'weapon.onemace',
+  'two hand mace': 'weapon.twomace',
+  'two hand maces': 'weapon.twomace',
+  'two handed mace': 'weapon.twomace',
+  'two handed maces': 'weapon.twomace',
+  '2h mace': 'weapon.twomace',
+  wand: 'weapon.wand',
+  wands: 'weapon.wand',
+  staff: 'weapon.staff',
+  staves: 'weapon.staff',
+  sceptre: 'weapon.sceptre',
+  sceptres: 'weapon.sceptre',
+  flail: 'weapon.flail',
+  flails: 'weapon.flail',
+  'one hand sword': 'weapon.onesword',
+  'one hand swords': 'weapon.onesword',
+  'one handed sword': 'weapon.onesword',
+  'one handed swords': 'weapon.onesword',
+  '1h sword': 'weapon.onesword',
+  'two hand sword': 'weapon.twosword',
+  'two hand swords': 'weapon.twosword',
+  'two handed sword': 'weapon.twosword',
+  'two handed swords': 'weapon.twosword',
+  '2h sword': 'weapon.twosword',
+  'one hand axe': 'weapon.oneaxe',
+  'one hand axes': 'weapon.oneaxe',
+  'one handed axe': 'weapon.oneaxe',
+  'one handed axes': 'weapon.oneaxe',
+  '1h axe': 'weapon.oneaxe',
+  'two hand axe': 'weapon.twoaxe',
+  'two hand axes': 'weapon.twoaxe',
+  'two handed axe': 'weapon.twoaxe',
+  'two handed axes': 'weapon.twoaxe',
+  '2h axe': 'weapon.twoaxe',
+  dagger: 'weapon.dagger',
+  daggers: 'weapon.dagger',
+  claw: 'weapon.claw',
+  claws: 'weapon.claw',
+  talisman: 'weapon.talisman',
+  talismans: 'weapon.talisman',
+};
+
+const CATEGORY_ID_SET = new Set(POE2_CATEGORIES.map((c) => c.id));
+
+const VALID_DOMAINS = new Set(['item', 'desecrated', 'crafted', 'unveiled', 'abyss', 'corrupted', 'essence']);
+
+/**
+ * Safety-net descriptions for core PoE 2 local weapon/armour stats in case a custom RePoE mirror
+ * omits `advanced_mod_stat_descriptions.min.json`.
+ */
+const BUILTIN_STAT_FALLBACKS: Record<
+  string,
+  { positive: string; negative?: string; negateOnNegative?: boolean }
+> = {
+  'local_physical_damage_+%': { positive: '#% increased Physical Damage' },
+  'local_attack_speed_+%': { positive: '#% increased Attack Speed' },
+  local_accuracy_rating: { positive: '+# to Accuracy Rating' },
+  'local_critical_strike_chance_+%': { positive: '#% increased Critical Hit Chance' },
+  'local_critical_strike_chance': { positive: '+#% to Critical Hit Chance' },
+  'local_attribute_requirements_+%': {
+    positive: '#% increased Attribute Requirements',
+    negative: '#% reduced Attribute Requirements',
+    negateOnNegative: true,
+  },
+  local_base_physical_damage_reduction_rating: { positive: '+# to Armour' },
+  'local_physical_damage_reduction_rating_+%': { positive: '#% increased Armour' },
+  local_base_evasion_rating: { positive: '+# to Evasion Rating' },
+  'local_evasion_rating_+%': { positive: '#% increased Evasion Rating' },
+  local_energy_shield: { positive: '+# to maximum Energy Shield' },
+  'local_energy_shield_+%': { positive: '#% increased Energy Shield' },
+};
+
+/**
+ * Resolves a RePoE item_class or essences.min.json mods key (e.g. "Ring", "Body Armour", "one_hand_mace")
+ * to an internal PoE 2 category ID.
+ */
+export function resolveCategoryFromEssenceClass(itemClass: string): string | null {
+  if (!itemClass) return null;
+  if (CATEGORY_ID_SET.has(itemClass)) return itemClass;
+  if (ITEM_CLASS_TO_CATEGORY[itemClass]) return ITEM_CLASS_TO_CATEGORY[itemClass];
+  const normalized = itemClass
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return NORMALIZED_CLASS_TO_CATEGORY[normalized] ?? null;
+}
+
+/**
+ * Rounds a scaled stat value cleanly to at most 2 decimal places (avoiding -0 and float artifacts).
+ */
+export function roundScaledValue(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round(value * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+/**
+ * Applies a single RePoE stat_descriptions index_handler to a numeric value.
+ */
+export function applyIndexHandler(value: number, rawHandler: string): number {
+  const h = rawHandler.trim().toLowerCase();
+  if (!h) return value;
+
+  if (h.startsWith('per_minute_to_per_second')) return value / 60;
+  if (h === 'divide_by_one_hundred_and_negate') return value / -100;
+  if (h.startsWith('divide_by_one_hundred')) return value / 100;
+  if (h.startsWith('divide_by_ten') || h === 'deciseconds_to_seconds') return value / 10;
+  if (
+    h.startsWith('milliseconds_to_seconds') ||
+    h.startsWith('divide_by_thousand') ||
+    h.startsWith('divide_by_one_thousand')
+  ) {
+    return value / 1000;
+  }
+  if (h.startsWith('divide_by_twenty_then_double')) return value / 10;
+  if (h.startsWith('divide_by_two')) return value / 2;
+  if (h.startsWith('divide_by_four')) return value / 4;
+  if (h.startsWith('divide_by_five')) return value / 5;
+  if (h.startsWith('divide_by_six')) return value / 6;
+  if (h.startsWith('divide_by_twelve')) return value / 12;
+  if (h.startsWith('divide_by_fifteen')) return value / 15;
+  if (h === 'negate') return value * -1;
+  if (h === 'times_twenty') return value * 20;
+  if (h === 'times_one_point_five') return value * 1.5;
+  if (h === '30%_of_value') return value * 0.3;
+  if (h === '60%_of_value') return value * 0.6;
+
+  return value;
+}
+
+/**
+ * Applies a stat's index_handlers array sequentially to [min, max],
+ * ensures min <= max after negation, and rounds cleanly up to 2 decimal places.
+ */
+export function scaleStatRange(
+  min: number,
+  max: number,
+  handlers?: string[]
+): { min: number; max: number } {
+  let scaledMin = min;
+  let scaledMax = max;
+
+  if (Array.isArray(handlers) && handlers.length > 0) {
+    for (const handler of handlers) {
+      scaledMin = applyIndexHandler(scaledMin, handler);
+      scaledMax = applyIndexHandler(scaledMax, handler);
+    }
+  }
+
+  const low = roundScaledValue(Math.min(scaledMin, scaledMax));
+  const high = roundScaledValue(Math.max(scaledMin, scaledMax));
+  return { min: low, max: high };
+}
+
+function normalizeIndexHandlers(raw?: Array<string[] | string>): string[][] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    if (Array.isArray(item)) return item.filter((x): x is string => typeof x === 'string');
+    if (typeof item === 'string') return [item];
+    return [];
+  });
+}
+
+function compileEnglishVariant(
+  rawEntry: NonNullable<RepoeTranslationEntry['English']>[number],
+  numIds: number
+): CompiledEnglishVariant | null {
+  if (!rawEntry?.string) return null;
+
+  let template = rawEntry.string;
+  const formats = rawEntry.format ?? [];
+  for (let i = 0; i < numIds; i++) {
+    const fmt = formats[i] ?? '#';
+    const hasPlus = fmt.includes('+');
+    const hasPct = fmt.includes('%');
+    const replacement = hasPct ? (hasPlus ? '+#%' : '#%') : hasPlus ? '+#' : '#';
+    template = template.replace(new RegExp(`\\{${i}\\}`, 'g'), replacement);
+  }
+
+  // Preserve explicit line breaks for hybrid multi-stat descriptions before cleaning markup
+  const rawLines = template
+    .replace(/\{\d+\}/g, '#')
+    .replace(/%%/g, '%')
+    .split(/\r?\n/)
+    .map((line) => cleanPoe2Markup(line))
+    .filter(Boolean);
+
+  if (rawLines.length === 0) return null;
+
+  return {
+    template: rawLines.join(' / '),
+    lines: rawLines,
+    conditions: Array.isArray(rawEntry.condition) ? rawEntry.condition : [],
+    indexHandlers: normalizeIndexHandlers(rawEntry.index_handlers),
+  };
+}
+
+/**
+ * Checks whether a compiled English variant's condition array matches the given mod stat ranges.
+ */
+function variantMatchesStats(variant: CompiledEnglishVariant, stats: RepoeModStat[]): boolean {
+  if (!variant.conditions || variant.conditions.length === 0) return true;
+  for (let i = 0; i < Math.min(variant.conditions.length, stats.length); i++) {
+    const cond = variant.conditions[i];
+    if (!cond || (cond.min === undefined && cond.max === undefined)) continue;
+    const s = stats[i];
+    const lo = Math.min(s.min, s.max);
+    const hi = Math.max(s.min, s.max);
+    // Representative value inside the roll range (use hi for positive ranges, lo for negative ranges)
+    const rep = hi < 0 ? hi : lo > 0 ? hi : hi !== 0 ? hi : lo;
+    const withinMin = cond.min === undefined || rep >= cond.min;
+    const withinMax = cond.max === undefined || rep <= cond.max;
+    const matches = withinMin && withinMax;
+    if (cond.negated ? matches : !matches) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function selectBestVariant(
+  variants: CompiledEnglishVariant[],
+  stats: RepoeModStat[]
+): CompiledEnglishVariant | null {
+  if (!variants || variants.length === 0) return null;
+
+  // 1. Exact condition match (preferring forms with `#` placeholder over fixed singular forms)
+  const matching = variants.filter((v) => variantMatchesStats(v, stats));
+  if (matching.length > 0) {
+    const isSingularOnly = (v: CompiledEnglishVariant) =>
+      v.conditions.some((c) => c.min === 1 && c.max === 1) && !v.template.includes('#');
+    return (
+      matching.find((v) => !isSingularOnly(v) && v.template.includes('#')) ??
+      matching.find((v) => !isSingularOnly(v)) ??
+      matching[0]
+    );
+  }
+
+  // 2. Fallback based on sign of first stat
+  const firstNeg = stats[0] && Math.max(stats[0].min, stats[0].max) < 0;
+  if (firstNeg) {
+    const negVariant = variants.find((v) =>
+      v.conditions.some((c) => c.max !== undefined && c.max < 0)
+    );
+    if (negVariant) return negVariant;
+  }
+
+  return (
+    variants.find(
+      (v) =>
+        !v.conditions.some((c) => c.max !== undefined && c.max < 0) && v.template.includes('#')
+    ) ?? variants[0]
+  );
+}
+
+/**
+ * Builds a lookup map from RePoE stat ID combinations to ALL compiled English variants
+ * (preserving positive, negative/negated, and multi-line forms across merged description files).
+ */
+function buildTranslationMap(
+  statTranslations: RepoeTranslationEntry[]
+): {
+  byCombo: Map<string, CompiledEnglishVariant[]>;
+  bySingle: Map<string, CompiledEnglishVariant[]>;
+} {
+  const byCombo = new Map<string, CompiledEnglishVariant[]>();
+  const bySingle = new Map<string, CompiledEnglishVariant[]>();
+
+  if (!Array.isArray(statTranslations)) {
+    return { byCombo, bySingle };
+  }
+
+  for (const entry of statTranslations) {
+    if (!entry?.ids || !Array.isArray(entry.English) || entry.English.length === 0) continue;
+
+    const compiled: CompiledEnglishVariant[] = [];
+    for (const eng of entry.English) {
+      const v = compileEnglishVariant(eng, entry.ids.length);
+      if (v) compiled.push(v);
+    }
+    if (compiled.length === 0) continue;
+
+    const comboKey = entry.ids.join('|');
+    if (!byCombo.has(comboKey)) {
+      byCombo.set(comboKey, compiled);
+    }
+    if (entry.ids.length === 1 && !bySingle.has(entry.ids[0])) {
+      bySingle.set(entry.ids[0], compiled);
+    }
+  }
+
+  return { byCombo, bySingle };
+}
+
+export interface CategoryBaseProfiles {
+  /** Deduplicated per-base-item tag sets for all matching released base items in this category */
+  baseItemTagSets: Set<string>[];
+  /** Per-defense-subtype deduplicated per-base-item tag sets (for armour & shield categories) */
+  byDefense: Map<DefenseSubtype, Set<string>[]>;
+}
+
+const PURE_AND_HYBRID_DEFENSE_SUBTYPES: DefenseSubtype[] = [
+  'str',
+  'dex',
+  'int',
+  'str_dex',
+  'str_int',
+  'dex_int',
+];
+
+/**
+ * Strictly classifies a released Armour/Shield base item into its exact defense subtype
+ * from its real RePoE `tags` array — never allowing Focus or mismatched hybrid tags to bleed in.
+ */
+export function detectExactDefenseSubtypeFromTags(tags: string[]): DefenseSubtype | null {
+  const tagSet = new Set(tags);
+
+  // Never allow Focus or triple-hybrid bases into standard 6 defense subtypes
+  if (tagSet.has('focus')) return null;
+  if (tagSet.has('str_dex_int_armour') || tagSet.has('str_dex_int_shield')) return null;
+
+  const hasStrDex = tagSet.has('str_dex_armour') || tagSet.has('str_dex_shield');
+  const hasStrInt = tagSet.has('str_int_armour') || tagSet.has('str_int_shield');
+  const hasDexInt = tagSet.has('dex_int_armour') || tagSet.has('dex_int_shield');
+
+  const hasStr = tagSet.has('str_armour') || tagSet.has('str_shield');
+  const hasDex = tagSet.has('dex_armour') || tagSet.has('dex_shield');
+  const hasInt = tagSet.has('int_armour') || tagSet.has('int_shield');
+
+  // Exact hybrid checks (mutually exclusive with the third attribute)
+  if (hasStrDex || (hasStr && hasDex && !hasInt)) {
+    if (hasInt || hasStrInt || hasDexInt) return null;
+    return 'str_dex';
+  }
+  if (hasStrInt || (hasStr && hasInt && !hasDex)) {
+    if (hasDex || hasStrDex || hasDexInt) return null;
+    return 'str_int';
+  }
+  if (hasDexInt || (hasDex && hasInt && !hasStr)) {
+    if (hasStr || hasStrDex || hasStrInt) return null;
+    return 'dex_int';
+  }
+
+  // Exact pure defense checks (must NOT contain any other defense tag)
+  if (hasStr && !hasDex && !hasInt) return 'str';
+  if (hasDex && !hasStr && !hasInt) return 'dex';
+  if (hasInt && !hasStr && !hasDex) return 'int';
+
+  return null;
+}
+
+/**
+ * Extracts individual released base item tag sets per category & exact defense subtype
+ * strictly from RePoE `base_items.min.json`.
+ * - Rule A: Never mixes item_class across categories, skips unreleased/unique_only/legacy bases,
+ *   never injects synthetic/hardcoded tag sets, and filters armour defense subtypes strictly.
+ */
+function buildCategoryBaseProfiles(
+  baseItems: Record<string, RepoeBaseItem>
+): Map<string, CategoryBaseProfiles> {
+  const profiles = new Map<string, CategoryBaseProfiles>();
+  const seenKeysByCat = new Map<string, Set<string>>();
+  const seenKeysByDef = new Map<string, Map<DefenseSubtype, Set<string>>>();
+  const categoryById = new Map<string, ItemCategoryMeta>();
+
+  for (const cat of POE2_CATEGORIES) {
+    const byDefense = new Map<DefenseSubtype, Set<string>[]>();
+    const defSeen = new Map<DefenseSubtype, Set<string>>();
+    for (const defId of PURE_AND_HYBRID_DEFENSE_SUBTYPES) {
+      byDefense.set(defId, []);
+      defSeen.set(defId, new Set());
+    }
+    profiles.set(cat.id, {
+      baseItemTagSets: [],
+      byDefense,
+    });
+    seenKeysByCat.set(cat.id, new Set());
+    seenKeysByDef.set(cat.id, defSeen);
+    categoryById.set(cat.id, cat);
+  }
+
+  if (!baseItems || typeof baseItems !== 'object') {
+    return profiles;
+  }
+
+  for (const item of Object.values(baseItems)) {
+    if (!item || typeof item.item_class !== 'string' || !Array.isArray(item.tags)) continue;
+    // Strictly require released base items (skip unreleased, unique_only, legacy, etc.)
+    if (item.release_state && item.release_state !== 'released') continue;
+    // Only equippable item-domain bases
+    if (item.domain && item.domain !== 'item') continue;
+
+    // Rule A: Strict exact item_class lookup (never mix across classes)
+    const catId = ITEM_CLASS_TO_CATEGORY[item.item_class];
+    if (!catId) continue;
+
+    const profile = profiles.get(catId);
+    const catMeta = categoryById.get(catId);
+    if (!profile || !catMeta) continue;
+
+    // Build this individual base item's real tag set (+ "default")
+    const baseTags = new Set<string>(item.tags);
+    baseTags.add('default');
+
+    // Never let a base item tagged 'focus' into non-Focus armour/shield categories
+    if (catMeta.hasDefenseSubtypes && baseTags.has('focus')) {
+      continue;
+    }
+
+    const dedupKey = Array.from(baseTags).sort().join('|');
+    const catSeen = seenKeysByCat.get(catId)!;
+    if (!catSeen.has(dedupKey)) {
+      catSeen.add(dedupKey);
+      profile.baseItemTagSets.push(baseTags);
+    }
+
+    if (catMeta.hasDefenseSubtypes) {
+      const exactDef = detectExactDefenseSubtypeFromTags(item.tags);
+      if (exactDef) {
+        const defSeenSet = seenKeysByDef.get(catId)!.get(exactDef)!;
+        if (!defSeenSet.has(dedupKey)) {
+          defSeenSet.add(dedupKey);
+          profile.byDefense.get(exactDef)!.push(baseTags);
+        }
+      }
+    }
+  }
+
+  return profiles;
+}
+
+/**
+ * Rule B: Strictly evaluates RePoE `spawn_weights` in order from index 0 on a SINGLE base item.
+ * The FIRST matching tag in `spawn_weights` decides the outcome:
+ * - weight > 0 -> allowed (true)
+ * - weight <= 0 (e.g. `gloves: 0`, `wand: 0`, `no_attack_mods: 0`, `no_caster_mods: 0`) -> rejected (false)
+ */
+export function canModSpawnOnBaseItem(
+  spawnWeights: RepoeSpawnWeight[] | undefined,
+  baseItemTags: Set<string>
+): boolean {
+  if (!Array.isArray(spawnWeights) || spawnWeights.length === 0) return false;
+  for (const sw of spawnWeights) {
+    if (baseItemTags.has(sw.tag)) {
+      return sw.weight > 0;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rule C: Evaluates Rule B independently for every matching released base item in the
+ * category/subtype and returns the union (true if at least one individual base item allows the mod).
+ */
+export function canModSpawnOnAnyBase(
+  spawnWeights: RepoeSpawnWeight[] | undefined,
+  baseItemTagSets: Set<string>[]
+): boolean {
+  if (!baseItemTagSets || baseItemTagSets.length === 0) return false;
+  for (const baseTags of baseItemTagSets) {
+    if (canModSpawnOnBaseItem(spawnWeights, baseTags)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isEssenceModCandidate(modId: string, mod: RepoeMod): boolean {
+  if (mod.is_essence_only) return true;
+  const lowerId = modId.toLowerCase();
+  const lowerDomain = (mod.domain ?? '').toLowerCase();
+  const lowerType = (mod.type ?? '').toLowerCase();
+  const groups = Array.isArray(mod.groups) ? mod.groups : mod.group ? [mod.group] : [];
+
+  if (lowerDomain === 'essence' || lowerId.includes('essence') || lowerType.includes('essence')) {
+    return true;
+  }
+  if (groups.some((g) => g.toLowerCase().includes('essence'))) {
+    return true;
+  }
+  if (
+    Array.isArray(mod.spawn_weights) &&
+    mod.spawn_weights.some((sw) => sw.weight > 0 && sw.tag.toLowerCase().includes('essence'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+
+function getTierSortMaxValue(tier: ModTier, isRangeMod: boolean): number {
+  if (!tier.values || tier.values.length === 0) return 0;
+  if (isRangeMod && tier.values.length >= 2) {
+    return (Math.abs(tier.values[0].max) + Math.abs(tier.values[1].max)) / 2;
+  }
+  return Math.max(Math.abs(tier.values[0].max), Math.abs(tier.values[0].min));
+}
+
+function getNormalizedEssenceTextKey(text: string): string {
+  return stripLocalSuffix(normalizeStatTemplate(text));
+}
+
+/**
+ * Merges local vs. global variants (e.g. `local_accuracy_rating` + `accuracy_rating` -> `+# to Accuracy Rating`)
+ * and deduplicates Essence mods across Prefix/Suffix slots WITHOUT dropping tiers:
+ * every Essence tier (`Lesser`, normal, `Greater`, `Perfect`) is preserved, re-sorted, and re-numbered.
+ */
+function mergeAndDeduplicateEssenceMods(mods: ModDefinition[]): ModDefinition[] {
+  const canonicalSlotByStatKey = new Map<string, AffixType>();
+  const baseTradeStatByTextKey = new Map<string, { id: string; text?: string }>();
+
+  for (const m of mods) {
+    if ((m.pool === 'base' || m.pool === 'desecrated') && (m.affixType === 'prefix' || m.affixType === 'suffix')) {
+      const normKey = getNormalizedEssenceTextKey(m.text);
+      if (!canonicalSlotByStatKey.has(normKey)) {
+        canonicalSlotByStatKey.set(normKey, m.affixType);
+      }
+      if (m.tradeStatId && !canonicalSlotByStatKey.has(m.tradeStatId)) {
+        canonicalSlotByStatKey.set(m.tradeStatId, m.affixType);
+      }
+      if (m.pool === 'base' && m.tradeStatId && !baseTradeStatByTextKey.has(normKey)) {
+        baseTradeStatByTextKey.set(normKey, { id: m.tradeStatId, text: m.tradeStatText });
+      }
+    }
+  }
+
+  const essenceMods: ModDefinition[] = [];
+  const nonEssence: ModDefinition[] = [];
+
+  for (const m of mods) {
+    if (m.pool !== 'essence') {
+      nonEssence.push(m);
+    } else {
+      essenceMods.push(m);
+    }
+  }
+
+  if (essenceMods.length <= 1) {
+    return [...nonEssence, ...essenceMods];
+  }
+
+  // Transitive union-find grouping by shared normalized display text OR shared tradeStatId
+  const parent = essenceMods.map((_, i) => i);
+  const find = (i: number): number => {
+    let curr = i;
+    while (parent[curr] !== curr) {
+      parent[curr] = parent[parent[curr]];
+      curr = parent[curr];
+    }
+    return curr;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const firstIdxByTextKey = new Map<string, number>();
+  const firstIdxByTradeId = new Map<string, number>();
+
+  essenceMods.forEach((m, idx) => {
+    const normKey = getNormalizedEssenceTextKey(m.text);
+    const prevTextIdx = firstIdxByTextKey.get(normKey);
+    if (prevTextIdx !== undefined) {
+      union(prevTextIdx, idx);
+    } else {
+      firstIdxByTextKey.set(normKey, idx);
+    }
+
+    if (m.tradeStatId) {
+      const prevIdIdx = firstIdxByTradeId.get(m.tradeStatId);
+      if (prevIdIdx !== undefined) {
+        union(prevIdIdx, idx);
+      } else {
+        firstIdxByTradeId.set(m.tradeStatId, idx);
+      }
+    }
+  });
+
+  const grouped = new Map<number, ModDefinition[]>();
+  essenceMods.forEach((m, idx) => {
+    const root = find(idx);
+    const list = grouped.get(root);
+    if (list) list.push(m);
+    else grouped.set(root, [m]);
+  });
+
+  const mergedEssence: ModDefinition[] = [];
+
+  for (const group of grouped.values()) {
+    if (group.length === 1) {
+      mergedEssence.push(group[0]);
+      continue;
+    }
+
+    const normKey = getNormalizedEssenceTextKey(group[0].text);
+    let preferredSlot: AffixType | undefined = canonicalSlotByStatKey.get(normKey);
+    if (!preferredSlot) {
+      for (const item of group) {
+        if (item.tradeStatId && canonicalSlotByStatKey.has(item.tradeStatId)) {
+          preferredSlot = canonicalSlotByStatKey.get(item.tradeStatId);
+          break;
+        }
+      }
+    }
+
+    const baseTradeInfo = baseTradeStatByTextKey.get(normKey);
+
+    let winner = group[0];
+    if (preferredSlot) {
+      const slotMatches = group.filter((m) => m.affixType === preferredSlot);
+      if (slotMatches.length > 0) {
+        winner =
+          slotMatches.find((m) => baseTradeInfo && m.tradeStatId === baseTradeInfo.id) ??
+          slotMatches.find((m) => m.isLocal) ??
+          slotMatches[0];
+      }
+    } else {
+      const preferSuffix = /range|speed|resist|attribute|critical|requirement|accuracy|leech/i.test(
+        group[0].text
+      );
+      winner = [...group].sort((a, b) => {
+        if (b.tiers.length !== a.tiers.length) return b.tiers.length - a.tiers.length;
+        if (preferSuffix) {
+          if (a.affixType === 'suffix' && b.affixType !== 'suffix') return -1;
+          if (b.affixType === 'suffix' && a.affixType !== 'suffix') return 1;
+        }
+        return a.affixType.localeCompare(b.affixType);
+      })[0];
+    }
+
+    // Merge ALL tiers across all grouped variants (preserving Lesser, normal, Greater, Perfect)
+    const mergedTiers: ModTier[] = [];
+    const seenTierKeys = new Set<string>();
+    const mergedStatIdSet = new Set<string>();
+
+    for (const item of group) {
+      for (const sid of item.statIds ?? []) {
+        mergedStatIdSet.add(sid);
+      }
+      for (const tier of item.tiers) {
+        const tierKey = `${tier.id}::${tier.name}`;
+        if (seenTierKeys.has(tierKey)) continue;
+        seenTierKeys.add(tierKey);
+        mergedTiers.push(tier);
+      }
+    }
+
+    const isRangeMod = winner.isRangeMod || group.some((m) => m.isRangeMod);
+    mergedTiers.sort((a, b) => {
+      const aVal = getTierSortMaxValue(a, isRangeMod);
+      const bVal = getTierSortMaxValue(b, isRangeMod);
+      if (bVal !== aVal) return bVal - aVal;
+      return b.requiredLevel - a.requiredLevel;
+    });
+
+    const numberedTiers = mergedTiers.map((t, idx) => ({
+      ...t,
+      tierNumber: idx + 1,
+    }));
+
+    const anyLocal = group.some((m) => m.isLocal);
+    const preferredTradeSource =
+      (baseTradeInfo
+        ? group.find((m) => m.tradeStatId === baseTradeInfo.id)
+        : undefined) ??
+      (anyLocal
+        ? group.find((m) => m.tradeStatId && m.tradeStatText && /\(local\)/i.test(m.tradeStatText))
+        : undefined) ??
+      (winner.tradeStatId ? winner : group.find((m) => Boolean(m.tradeStatId)));
+
+    mergedEssence.push({
+      ...winner,
+      isRangeMod,
+      isLocal: anyLocal,
+      statIds: Array.from(mergedStatIdSet),
+      tiers: numberedTiers,
+      tradeStatId: preferredTradeSource?.tradeStatId ?? winner.tradeStatId,
+      tradeStatText: preferredTradeSource?.tradeStatText ?? winner.tradeStatText,
+    });
+  }
+
+  return [...nonEssence, ...mergedEssence];
+}
+
+function classifyModPool(modId: string, mod: RepoeMod): { pool: ModPoolType; poolLabel?: string } {
+  const lowerId = modId.toLowerCase();
+  const lowerDomain = (mod.domain ?? '').toLowerCase();
+
+  if (mod.generation_type === 'corrupted') {
+    return { pool: 'corrupted', poolLabel: 'Vaal Implicit' };
+  }
+  if (lowerDomain === 'desecrated' || lowerId.includes('desecrat') || lowerId.includes('abyss')) {
+    return { pool: 'desecrated', poolLabel: 'Desecrated' };
+  }
+  if (isEssenceModCandidate(modId, mod)) {
+    return { pool: 'essence', poolLabel: 'Essence' };
+  }
+  if (lowerId.includes('corrupt') || lowerId.includes('vaal')) {
+    return { pool: 'corrupted', poolLabel: 'Vaal Implicit' };
+  }
+  if (
+    lowerId.includes('delirium') ||
+    lowerId.includes('breach') ||
+    lowerId.includes('ritual') ||
+    lowerId.includes('expedition') ||
+    lowerId.includes('special') ||
+    lowerDomain === 'crafted'
+  ) {
+    return { pool: 'special', poolLabel: 'Special Pool' };
+  }
+  return { pool: 'base' };
+}
+
+/**
+ * Determines whether a mod represents a LOCAL weapon/armour item property so Trade matching
+ * strictly prioritizes `(Local)` stat IDs.
+ */
+function detectIsLocalMod(
+  statIds: string[],
+  text: string,
+  cat: ItemCategoryMeta
+): boolean {
+  if (cat.group === 'jewellery') return false;
+  if (!(cat.isWeapon || cat.group === 'armour' || cat.group === 'offhand')) return false;
+
+  if (statIds.some((id) => /^local_/i.test(id))) return true;
+
+  const lower = text.toLowerCase();
+  if (cat.isWeapon) {
+    if (cat.id === 'weapon.sceptre' && /#% increased spirit\b/.test(lower)) return true;
+    if (/#% increased physical damage\b/.test(lower)) return true;
+    if (/^adds # to # (?:physical|fire|cold|lightning|chaos) damage$/i.test(lower)) return true;
+    if (/#% increased attack speed\b/.test(lower)) return true;
+    if (/\+#% to critical (?:hit|strike) chance\b/.test(lower)) return true;
+    if (/#% increased critical (?:hit|strike) chance\b/.test(lower)) return true;
+  }
+
+  if (cat.group === 'armour' || cat.group === 'offhand') {
+    if (
+      /to armour\b|increased armour\b|to evasion rating\b|increased evasion\b|to maximum energy shield\b|increased energy shield\b|to block chance\b/.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function formatSingleFallbackStat(s: RepoeModStat): {
+  text: string;
+  value: { min: number; max: number };
+  usedRawFallback: boolean;
+} {
+  const builtin = BUILTIN_STAT_FALLBACKS[s.id];
+  if (builtin) {
+    const isNeg = Math.max(s.min, s.max) < 0;
+    if (isNeg && builtin.negative) {
+      const value = builtin.negateOnNegative
+        ? scaleStatRange(s.min, s.max, ['negate'])
+        : scaleStatRange(s.min, s.max);
+      return { text: builtin.negative, value, usedRawFallback: false };
+    }
+    return { text: builtin.positive, value: scaleStatRange(s.min, s.max), usedRawFallback: false };
+  }
+
+  const isPct = s.id.includes('_%') || s.id.endsWith('_pct');
+  const cleaned = s.id
+    .replace(/^local_/, '')
+    .replace(/_+%$/, '')
+    .replace(/_%$/, '')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (l) => l.toUpperCase());
+
+  return {
+    text: isPct ? `#% ${cleaned}` : `+# ${cleaned}`,
+    value: scaleStatRange(s.min, s.max),
+    usedRawFallback: true,
+  };
+}
+
+function formatModTextAndScale(
+  stats: RepoeModStat[],
+  translations: {
+    byCombo: Map<string, CompiledEnglishVariant[]>;
+    bySingle: Map<string, CompiledEnglishVariant[]>;
+  }
+): {
+  text: string;
+  statTexts: string[];
+  isRangeMod: boolean;
+  isHybrid: boolean;
+  isFallbackText: boolean;
+  values: Array<{ min: number; max: number }>;
+} {
+  if (!stats || stats.length === 0) {
+    return {
+      text: '',
+      statTexts: [],
+      isRangeMod: false,
+      isHybrid: false,
+      isFallbackText: false,
+      values: [],
+    };
+  }
+
+  const statIds = stats.map((s) => s.id);
+  const comboKey = statIds.join('|');
+  const comboVariants = translations.byCombo.get(comboKey);
+
+  if (comboVariants && comboVariants.length > 0) {
+    const chosen = selectBestVariant(comboVariants, stats);
+    if (chosen) {
+      const isRange = stats.length === 2 && /#\s+to\s+#/i.test(chosen.template);
+      const isHybrid = stats.length >= 2 && !isRange;
+      const values = stats.map((s, idx) =>
+        scaleStatRange(s.min, s.max, chosen.indexHandlers[idx])
+      );
+      return {
+        text: chosen.template,
+        statTexts: chosen.lines,
+        isRangeMod: isRange,
+        isHybrid,
+        isFallbackText: false,
+        values,
+      };
+    }
+  }
+
+  // Check if 2-stat min/max damage pair without combo translation
+  if (stats.length === 2 && statIds[0].includes('minimum') && statIds[1].includes('maximum')) {
+    const cleanName = statIds[0]
+      .replace(/^local_/, '')
+      .replace(/minimum_/, '')
+      .replace(/_/g, ' ')
+      .replace(/\b\w/g, (l) => l.toUpperCase());
+    const values = stats.map((s) => {
+      const singleVariants = translations.bySingle.get(s.id);
+      const chosen = singleVariants ? selectBestVariant(singleVariants, [s]) : null;
+      return scaleStatRange(s.min, s.max, chosen?.indexHandlers[0]);
+    });
+    const text = cleanPoe2Markup(`Adds # to # ${cleanName}`);
+    return {
+      text,
+      statTexts: [text],
+      isRangeMod: true,
+      isHybrid: false,
+      isFallbackText: true,
+      values,
+    };
+  }
+
+  let usedFallback = false;
+  const parts: string[] = [];
+  const values: Array<{ min: number; max: number }> = [];
+
+  for (const s of stats) {
+    const singleVariants = translations.bySingle.get(s.id);
+    const chosen = singleVariants ? selectBestVariant(singleVariants, [s]) : null;
+    if (chosen) {
+      parts.push(chosen.template);
+      values.push(scaleStatRange(s.min, s.max, chosen.indexHandlers[0]));
+    } else {
+      const fb = formatSingleFallbackStat(s);
+      if (fb.usedRawFallback) usedFallback = true;
+      parts.push(fb.text);
+      values.push(fb.value);
+    }
+  }
+
+  const isHybrid = stats.length >= 2;
+  const joined = cleanPoe2Markup(parts.join(' / '));
+
+  return {
+    text: joined,
+    statTexts: parts,
+    isRangeMod: false,
+    isHybrid,
+    isFallbackText: usedFallback,
+    values,
+  };
+}
+
+export interface RepoeParseInput {
+  baseItems: Record<string, RepoeBaseItem>;
+  mods: Record<string, RepoeMod>;
+  statTranslations: RepoeTranslationEntry[];
+  essences?: Record<string, RepoeEssenceEntry> | null;
+  pob2Essences?: Record<string, RepoeEssenceEntry> | null;
+  pob2EssenceMeta?: {
+    sourceUrl: string | null;
+    branchUsed: string | null;
+    totalEssencesParsed: number;
+    totalModMappings: number;
+    warning?: string | null;
+  } | null;
+  repoeDiagnostics?: RepoeFilesDiagnostics;
+  tradeStats: TradeStatEntry[];
+  manualMappings: ManualStatMappings;
+  emptyPrefixStatId?: string;
+  emptySuffixStatId?: string;
+  repoeBaseUrl: string;
+  tradeStatsSource: string;
+}
+
+interface ModFamilyBucket {
+  group: string;
+  text: string;
+  statTexts: string[];
+  affixType: AffixType;
+  pool: ModPoolType;
+  poolLabel?: string;
+  essenceOrigin?: 'pob2' | 'repoe';
+  isRangeMod: boolean;
+  isHybrid: boolean;
+  isLocal: boolean;
+  isFallbackText: boolean;
+  statIds: string[];
+  defenseSet: Set<DefenseSubtype>;
+  tiers: ModTier[];
+  seenTierIds: Set<string>;
+}
+
+/**
+ * Transforms raw RePoE PoE 2 JSON files (plus optional Path of Building PoE 2 Essence.lua mappings)
+ * into a compact, category-indexed ModDatabase ready for IndexedDB persistence.
+ */
+export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
+  const {
+    baseItems,
+    mods,
+    statTranslations,
+    essences,
+    pob2Essences,
+    pob2EssenceMeta,
+    repoeDiagnostics,
+    tradeStats,
+    manualMappings,
+    emptyPrefixStatId,
+    emptySuffixStatId,
+    repoeBaseUrl,
+    tradeStatsSource,
+  } = input;
+
+  const translations = buildTranslationMap(statTranslations);
+  const baseProfiles = buildCategoryBaseProfiles(baseItems);
+  const statIndex = buildStatLookupIndex(tradeStats);
+
+  const hasPob2EssenceMap = Boolean(
+    pob2Essences && typeof pob2Essences === 'object' && Object.keys(pob2Essences).length > 0
+  );
+  const hasRepoeEssenceMap = Boolean(
+    essences && typeof essences === 'object' && Object.keys(essences).length > 0
+  );
+  const activeEssenceMap = hasPob2EssenceMap
+    ? pob2Essences
+    : hasRepoeEssenceMap
+      ? essences
+      : null;
+  const activeEssenceOrigin: 'pob2' | 'repoe' | undefined = hasPob2EssenceMap
+    ? 'pob2'
+    : hasRepoeEssenceMap
+      ? 'repoe'
+      : undefined;
+  const essenceSource: EssenceSourceMode = hasPob2EssenceMap
+    ? 'pob2'
+    : hasRepoeEssenceMap
+      ? 'exact'
+      : 'custom';
+
+  const bucketsByCategory = new Map<string, Map<string, ModFamilyBucket>>();
+  const categoryById = new Map<string, ItemCategoryMeta>();
+  for (const cat of POE2_CATEGORIES) {
+    bucketsByCategory.set(cat.id, new Map());
+    categoryById.set(cat.id, cat);
+  }
+
+  const addModToBucket = (params: {
+    cat: ItemCategoryMeta;
+    modId: string;
+    mod: RepoeMod;
+    affixType: AffixType;
+    pool: ModPoolType;
+    poolLabel?: string;
+    essenceOrigin?: 'pob2' | 'repoe';
+    eligibleDefenses?: DefenseSubtype[];
+    tierNameOverride?: string;
+  }): { added: boolean; skipReason?: string } => {
+    const {
+      cat,
+      modId,
+      mod,
+      affixType,
+      pool,
+      poolLabel,
+      essenceOrigin,
+      eligibleDefenses = [],
+      tierNameOverride,
+    } = params;
+    if (!mod.stats || mod.stats.length === 0) {
+      return { added: false, skipReason: 'Mod has no stats array' };
+    }
+
+    const { text, statTexts, isRangeMod, isHybrid, isFallbackText, values } = formatModTextAndScale(
+      mod.stats,
+      translations
+    );
+    if (!text) {
+      return { added: false, skipReason: 'Empty translated stat description' };
+    }
+    if (values.every((v) => v.min === 0 && v.max === 0)) {
+      return { added: false, skipReason: 'All stat roll values are 0' };
+    }
+
+    const statIds = mod.stats.map((s) => s.id);
+    const isLocal = detectIsLocalMod(statIds, text, cat);
+    const group = (Array.isArray(mod.groups) && mod.groups[0]) || mod.group || modId;
+
+    // For Essence pool, group by normalized display label so local vs. global stat variants
+    // (e.g. local_accuracy_rating + accuracy_rating -> "+# to Accuracy Rating") merge cleanly.
+    // For Base/Desecrated/Vaal pools, group strictly by full sorted stat-ID tuple so pure and
+    // hybrid mods never collide.
+    let familyKey: string;
+    if (pool === 'essence') {
+      const essenceTextKey =
+        isHybrid && statTexts.length >= 2
+          ? statTexts
+              .map((line) => getNormalizedEssenceTextKey(line))
+              .sort()
+              .join('|')
+          : getNormalizedEssenceTextKey(text);
+      familyKey = `${pool}::${affixType}::${essenceTextKey}`;
+    } else {
+      const sortedStatIdsKey = [...statIds].sort().join('|');
+      const canonicalTextKey =
+        statIds.length >= 2 && statTexts.length === statIds.length
+          ? statIds
+              .map((id, i) => `${id}=${(statTexts[i] ?? '').toLowerCase()}`)
+              .sort()
+              .join('|')
+          : text.toLowerCase();
+      familyKey = `${pool}::${affixType}::${sortedStatIdsKey}::${canonicalTextKey}`;
+    }
+
+    const catMap = bucketsByCategory.get(cat.id)!;
+    let family = catMap.get(familyKey);
+    if (!family) {
+      family = {
+        group,
+        text,
+        statTexts,
+        affixType,
+        pool,
+        poolLabel,
+        essenceOrigin,
+        isRangeMod,
+        isHybrid,
+        isLocal,
+        isFallbackText,
+        statIds: [...statIds],
+        defenseSet: new Set<DefenseSubtype>(),
+        tiers: [],
+        seenTierIds: new Set<string>(),
+      };
+      catMap.set(familyKey, family);
+    } else if (pool === 'essence') {
+      // Preserve local awareness and union of statIds when merging local + global Essence tiers
+      if (isLocal) family.isLocal = true;
+      for (const sid of statIds) {
+        if (!family.statIds.includes(sid)) {
+          family.statIds.push(sid);
+        }
+      }
+    }
+
+    for (const def of eligibleDefenses) {
+      family.defenseSet.add(def);
+    }
+
+    const tierDedupKey = pool === 'essence' && tierNameOverride ? `${modId}::${tierNameOverride}` : modId;
+    if (family.seenTierIds.has(tierDedupKey)) {
+      return { added: false, skipReason: 'Duplicate tier entry in bucket' };
+    }
+    family.seenTierIds.add(tierDedupKey);
+
+    // Align multi-stat tier values to the bucket's canonical statIds order in case tiers list stats in different order
+    let alignedValues = values;
+    if (isHybrid && statIds.length >= 2 && statIds.length === family.statIds.length) {
+      const orderDiffers = statIds.some((id, idx) => id !== family!.statIds[idx]);
+      if (orderDiffers) {
+        const valueByStatId = new Map<string, { min: number; max: number }>();
+        statIds.forEach((id, idx) => {
+          if (values[idx]) valueByStatId.set(id, values[idx]);
+        });
+        const reordered = family.statIds.map((id) => valueByStatId.get(id));
+        if (reordered.every((v): v is { min: number; max: number } => Boolean(v))) {
+          alignedValues = reordered;
+        }
+      }
+    }
+
+    family.tiers.push({
+      id: modId,
+      name: tierNameOverride || mod.name || modId,
+      tierNumber: 1, // Recomputed after sorting
+      requiredLevel: typeof mod.required_level === 'number' ? mod.required_level : 1,
+      values: alignedValues,
+    });
+
+    return { added: true };
+  };
+
+  // Pass 1: Natural mods (Base Prefixes/Suffixes, Desecrated, Vaal Implicits)
+  for (const [modId, mod] of Object.entries(mods)) {
+    if (!mod || !mod.stats || mod.stats.length === 0) continue;
+    const domain = (mod.domain ?? 'item').toLowerCase();
+    if (!VALID_DOMAINS.has(domain)) continue;
+
+    let affixType: AffixType | null = null;
+    if (mod.generation_type === 'prefix') affixType = 'prefix';
+    else if (mod.generation_type === 'suffix') affixType = 'suffix';
+    else if (mod.generation_type === 'corrupted') affixType = 'implicit';
+    else continue;
+
+    const { pool, poolLabel } = classifyModPool(modId, mod);
+
+    // Never guess Essence mods from mods.min.json — official Essence mappings are handled in Pass 2
+    // when RePoE exports essences.min.json / essences.json; otherwise users add exact Essence/Custom mods via UI.
+    if (pool === 'essence') {
+      continue;
+    }
+
+    for (const cat of POE2_CATEGORIES) {
+      const profile = baseProfiles.get(cat.id);
+      if (!profile || profile.baseItemTagSets.length === 0) continue;
+
+      let eligible = false;
+      const eligibleDefenses: DefenseSubtype[] = [];
+
+      if (cat.hasDefenseSubtypes) {
+        let hasAnyTypedDefenseBase = false;
+        for (const [defId, defBaseTagSets] of profile.byDefense.entries()) {
+          if (defBaseTagSets.length === 0) continue;
+          hasAnyTypedDefenseBase = true;
+          if (canModSpawnOnAnyBase(mod.spawn_weights, defBaseTagSets)) {
+            eligible = true;
+            eligibleDefenses.push(defId);
+          }
+        }
+        // Fallback only if a minimal fixture supplied untagged armour bases without defense subtype tags
+        if (!hasAnyTypedDefenseBase) {
+          eligible = canModSpawnOnAnyBase(mod.spawn_weights, profile.baseItemTagSets);
+        }
+      } else {
+        eligible = canModSpawnOnAnyBase(mod.spawn_weights, profile.baseItemTagSets);
+      }
+
+      if (!eligible) continue;
+
+      addModToBucket({
+        cat,
+        modId,
+        mod,
+        affixType,
+        pool,
+        poolLabel,
+        eligibleDefenses,
+      });
+    }
+  }
+
+  // Pass 2: Official Essence mapping table (PoB2 `Essence.lua` or RePoE `essences.min.json`)
+  // Never filters explicitly mapped Essence ModIds by RePoE `spawn_weights` — if Essence.lua
+  // assigns a ModId to a slot and it exists in `mods.min.json`, always include it.
+  let resolvedModCount = 0;
+  let unresolvedModCount = 0;
+  const unresolvedByModId = new Map<string, { essenceNames: Set<string>; reason: string }>();
+  const skippedEntries: Pob2SkippedModEntry[] = [];
+  const unrecognizedSlotSet = new Set<string>();
+  let totalMappingsSeen = 0;
+
+  const recordUnresolved = (modId: string, essenceName: string, reason: string) => {
+    unresolvedModCount += 1;
+    let entry = unresolvedByModId.get(modId);
+    if (!entry) {
+      entry = { essenceNames: new Set<string>(), reason };
+      unresolvedByModId.set(modId, entry);
+    }
+    if (essenceName) entry.essenceNames.add(essenceName);
+  };
+
+  if (activeEssenceMap) {
+    const modsByLowerKey = new Map<string, { id: string; mod: RepoeMod }>();
+    for (const [k, m] of Object.entries(mods)) {
+      if (m) {
+        modsByLowerKey.set(k.toLowerCase(), { id: k, mod: m });
+      }
+    }
+
+    for (const [essenceKey, essence] of Object.entries(activeEssenceMap)) {
+      if (!essence || !essence.mods || typeof essence.mods !== 'object') continue;
+      const essenceName = essence.name?.trim() || essenceKey;
+
+      for (const [rawItemClass, modRef] of Object.entries(essence.mods)) {
+        const modIds = Array.isArray(modRef) ? modRef : typeof modRef === 'string' ? [modRef] : [];
+        const catId = resolveCategoryFromEssenceClass(rawItemClass);
+        if (!catId) {
+          unrecognizedSlotSet.add(rawItemClass);
+          continue;
+        }
+        const cat = categoryById.get(catId);
+        if (!cat) {
+          unrecognizedSlotSet.add(rawItemClass);
+          continue;
+        }
+        const catProfile = baseProfiles.get(catId);
+        if (catId === 'weapon.talisman' && (!catProfile || catProfile.baseItemTagSets.length === 0)) {
+          // Recognized PoB2 slot key, but RePoE base_items.min.json has no released Talismans yet.
+          continue;
+        }
+
+        for (const rawModId of modIds) {
+          const trimmedModId = typeof rawModId === 'string' ? rawModId.trim() : '';
+          if (!trimmedModId) continue;
+          totalMappingsSeen += 1;
+
+          let resolvedId = trimmedModId;
+          let mod = mods[trimmedModId];
+          if (!mod) {
+            const ciHit = modsByLowerKey.get(trimmedModId.toLowerCase());
+            if (ciHit) {
+              resolvedId = ciHit.id;
+              mod = ciHit.mod;
+            }
+          }
+
+          if (!mod) {
+            recordUnresolved(trimmedModId, essenceName, 'Not found in RePoE mods.min.json');
+            continue;
+          }
+          if (!mod.stats || mod.stats.length === 0) {
+            recordUnresolved(trimmedModId, essenceName, 'Mod entry has no stats');
+            continue;
+          }
+          if (
+            mod.generation_type !== 'prefix' &&
+            mod.generation_type !== 'suffix' &&
+            mod.generation_type !== 'corrupted'
+          ) {
+            const genLabel = mod.generation_type || 'unknown';
+            recordUnresolved(
+              trimmedModId,
+              essenceName,
+              `Unsupported generation_type "${genLabel}"`
+            );
+            continue;
+          }
+
+          const affixType: AffixType =
+            mod.generation_type === 'suffix'
+              ? 'suffix'
+              : mod.generation_type === 'corrupted'
+                ? 'implicit'
+                : 'prefix';
+
+          // Preserve the Essence name (e.g., "Greater Essence of Battle") on each resolved tier
+          const tierLabel = essenceName || mod.name || resolvedId;
+
+          // Armour Essence mods pass empty eligibleDefenses => eligible for all Defense Subtypes
+          // (STR, DEX, INT, STR/DEX, STR/INT, DEX/INT, All) of that armour slot.
+          const bucketRes = addModToBucket({
+            cat,
+            modId: resolvedId,
+            mod,
+            affixType,
+            pool: 'essence',
+            poolLabel: activeEssenceOrigin === 'pob2' ? 'PoB2 Essence' : 'Essence',
+            essenceOrigin: activeEssenceOrigin,
+            tierNameOverride: tierLabel,
+          });
+
+          if (bucketRes.added) {
+            resolvedModCount += 1;
+          } else {
+            skippedEntries.push({
+              modId: resolvedId,
+              essenceName,
+              slot: rawItemClass,
+              reason: bucketRes.skipReason || 'Skipped during bucketing',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const modsByCategory: Record<string, ModDefinition[]> = {};
+  const availableCategories: ItemCategoryMeta[] = [];
+
+  for (const cat of POE2_CATEGORIES) {
+    const catMap = bucketsByCategory.get(cat.id)!;
+    const list: ModDefinition[] = [];
+
+    for (const [familyKey, family] of catMap.entries()) {
+      family.tiers.sort((a, b) => {
+        const aVal =
+          family.isRangeMod && a.values.length >= 2
+            ? (Math.abs(a.values[0].max) + Math.abs(a.values[1].max)) / 2
+            : Math.max(Math.abs(a.values[0]?.max ?? 0), Math.abs(a.values[0]?.min ?? 0));
+        const bVal =
+          family.isRangeMod && b.values.length >= 2
+            ? (Math.abs(b.values[0].max) + Math.abs(b.values[1].max)) / 2
+            : Math.max(Math.abs(b.values[0]?.max ?? 0), Math.abs(b.values[0]?.min ?? 0));
+        if (bVal !== aVal) return bVal - aVal;
+        return b.requiredLevel - a.requiredLevel;
+      });
+
+      const numberedTiers = family.tiers.map((t, idx) => ({
+        ...t,
+        tierNumber: idx + 1,
+      }));
+
+      const stableId = `${cat.id}::${familyKey}`;
+      const defList = Array.from(family.defenseSet);
+
+      const modDef: ModDefinition = {
+        id: stableId,
+        group: family.group,
+        categoryId: cat.id,
+        text: family.text,
+        statTexts: family.statTexts.length >= 2 ? family.statTexts : undefined,
+        affixType: family.affixType,
+        pool: family.pool,
+        poolLabel: family.poolLabel,
+        essenceOrigin: family.essenceOrigin,
+        isRangeMod: family.isRangeMod,
+        isHybrid: family.isHybrid || undefined,
+        isLocal: family.isLocal,
+        isFallbackText: family.isFallbackText,
+        defenseSubtypes:
+          cat.hasDefenseSubtypes && defList.length > 0 && defList.length < 6 ? defList : undefined,
+        tiers: numberedTiers,
+        statIds: family.statIds,
+      };
+
+      const matched = matchModToTradeStat(modDef, statIndex, manualMappings);
+      modDef.tradeStatId = matched.statId;
+      modDef.tradeStatText = matched.statText;
+      if (modDef.isFallbackText && !modDef.isHybrid && matched.statText) {
+        modDef.text = cleanPoe2Markup(matched.statText);
+        modDef.isFallbackText = false;
+      }
+
+      list.push(modDef);
+    }
+
+    const dedupedList = mergeAndDeduplicateEssenceMods(list);
+
+    // Mark Essence mods whose stat does not appear in this category's Base Mods as `isExclusiveEssence`
+    const baseStatSignatures = new Set<string>();
+    const baseSingleStatIds = new Set<string>();
+    const baseTradeIds = new Set<string>();
+    const baseTextSet = new Set<string>();
+    for (const m of dedupedList) {
+      if (m.pool !== 'base') continue;
+      if (m.statIds && m.statIds.length > 0) {
+        baseStatSignatures.add([...m.statIds].sort().join('|'));
+        if (m.statIds.length === 1) {
+          baseSingleStatIds.add(m.statIds[0]);
+        }
+      }
+      if (m.tradeStatId) {
+        baseTradeIds.add(m.tradeStatId);
+      }
+      baseTextSet.add(getNormalizedEssenceTextKey(m.text));
+    }
+    for (const m of dedupedList) {
+      if (m.pool !== 'essence') continue;
+      const sig = m.statIds && m.statIds.length > 0 ? [...m.statIds].sort().join('|') : '';
+      const hasSharedSingleStat =
+        !m.isHybrid &&
+        Array.isArray(m.statIds) &&
+        m.statIds.some((sid) => baseSingleStatIds.has(sid));
+      const inBase =
+        (sig && baseStatSignatures.has(sig)) ||
+        hasSharedSingleStat ||
+        (m.tradeStatId && baseTradeIds.has(m.tradeStatId)) ||
+        baseTextSet.has(getNormalizedEssenceTextKey(m.text));
+      m.isExclusiveEssence = !inBase;
+    }
+
+    dedupedList.sort((a, b) => a.text.localeCompare(b.text));
+    modsByCategory[cat.id] = dedupedList;
+    if (dedupedList.length > 0) {
+      availableCategories.push(cat);
+    }
+  }
+
+  const allUnresolvedEntries: Pob2UnresolvedModEntry[] = Array.from(unresolvedByModId.entries())
+    .map(([modId, info]) => ({
+      modId,
+      essenceNames: Array.from(info.essenceNames).sort(),
+      reason: info.reason,
+    }))
+    .sort((a, b) => a.modId.localeCompare(b.modId));
+
+  const finalDiagnostics: RepoeFilesDiagnostics | undefined =
+    repoeDiagnostics || pob2EssenceMeta || hasPob2EssenceMap
+      ? {
+          rootFilesChecked: repoeDiagnostics?.rootFilesChecked ?? false,
+          totalRootFiles: repoeDiagnostics?.totalRootFiles ?? 0,
+          matchedEssenceOrCraftingFiles: repoeDiagnostics?.matchedEssenceOrCraftingFiles ?? [],
+          essenceMappingFileUsed: repoeDiagnostics?.essenceMappingFileUsed ?? null,
+          pob2Essence:
+            pob2EssenceMeta || hasPob2EssenceMap
+              ? {
+                  sourceUrl: pob2EssenceMeta?.sourceUrl ?? null,
+                  branchUsed: pob2EssenceMeta?.branchUsed ?? null,
+                  totalEssencesParsed:
+                    pob2EssenceMeta?.totalEssencesParsed ??
+                    (pob2Essences ? Object.keys(pob2Essences).length : 0),
+                  totalMappingsCount: pob2EssenceMeta?.totalModMappings ?? totalMappingsSeen,
+                  resolvedModCount,
+                  unresolvedModCount,
+                  sampleUnresolvedModIds: allUnresolvedEntries.map((u) => u.modId),
+                  unresolvedEntries: allUnresolvedEntries,
+                  skippedEntries,
+                  unrecognizedSlotKeys: Array.from(unrecognizedSlotSet).sort(),
+                  warning: pob2EssenceMeta?.warning ?? null,
+                }
+              : undefined,
+        }
+      : undefined;
+
+  return {
+    version: 1,
+    source: 'repoe',
+    updatedAt: new Date().toISOString(),
+    repoeBaseUrl,
+    tradeStatsSource,
+    essenceSource,
+    repoeDiagnostics: finalDiagnostics,
+    categories: availableCategories.length > 0 ? availableCategories : POE2_CATEGORIES,
+    modsByCategory,
+    tradeStats,
+    emptyPrefixStatId,
+    emptySuffixStatId,
+  };
+}

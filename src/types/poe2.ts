@@ -1,0 +1,339 @@
+export type ItemCategoryGroup = 'armour' | 'offhand' | 'jewellery' | 'weapon';
+
+export type DefenseSubtype =
+  | 'all'
+  | 'str'
+  | 'dex'
+  | 'int'
+  | 'str_dex'
+  | 'str_int'
+  | 'dex_int';
+
+export type AffixType = 'prefix' | 'suffix' | 'implicit';
+
+export type ModPoolType = 'base' | 'desecrated' | 'essence' | 'corrupted' | 'special';
+
+export interface ItemCategoryMeta {
+  id: string; // Internal & PoE 2 Trade category ID, e.g., 'armour.gloves', 'weapon.bow'
+  label: string;
+  group: ItemCategoryGroup;
+  hasDefenseSubtypes: boolean;
+  isWeapon: boolean;
+  defaultTags: string[];
+}
+
+export interface ModTier {
+  id: string;
+  name: string;
+  tierNumber: number; // 1 = highest/best tier
+  requiredLevel: number;
+  /**
+   * Stat roll ranges for each numeric placeholder in the mod text.
+   * Single-value mod: [{ min: 110, max: 139 }]
+   * Range mod (e.g. Adds # to # Fire Damage): [{ min: 21, max: 29 }, { min: 37, max: 49 }]
+   */
+  values: Array<{ min: number; max: number }>;
+  /**
+   * Tags that enable this tier to spawn (used to filter by defense subtype).
+   * Empty array means eligible for all bases in this category.
+   */
+  spawnTags?: string[];
+}
+
+export interface ModDefinition {
+  id: string; // Stable key: category + modGroup + generationType + pool
+  group: string;
+  categoryId: string;
+  text: string; // Normalized human-readable template, e.g. "+# to Maximum Life"
+  affixType: AffixType;
+  pool: ModPoolType;
+  poolLabel?: string; // e.g., "Essence of Torment", "Desecrated", "Vaal"
+  isRangeMod: boolean; // True when two values represent a min-to-max damage range
+  isHybrid?: boolean; // True when mod grants 2+ distinct stats (e.g. % Phys + Accuracy)
+  statTexts?: string[]; // Individual cleaned stat templates for hybrid mods
+  isLocal: boolean;
+  /**
+   * Defense subtypes where this mod can roll. Empty or undefined means all subtypes for the category.
+   */
+  defenseSubtypes?: DefenseSubtype[];
+  tiers: ModTier[];
+  /**
+   * Auto-matched official PoE 2 Trade stat ID (e.g. "explicit.stat_3299347043").
+   * May be undefined if not auto-matched.
+   */
+  tradeStatId?: string;
+  tradeStatText?: string;
+  statIds?: string[]; // Raw RePoE stat IDs for diagnostics/matching
+  isFallbackText?: boolean; // True when generated from raw stat IDs because stat_translations was missing
+  isCustom?: boolean; // True when user-created via Add Essence / Custom Mod
+  essenceOrigin?: 'pob2' | 'repoe'; // Source of auto-fetched Essence mod
+  isExclusiveEssence?: boolean; // True when this Essence stat does not appear in the category's Base Mods
+  isPseudo?: boolean; // True for virtual Pseudo Total Resistance rows injected in Base Suffixes
+  pseudoKind?: 'total_ele_res' | 'total_all_res';
+  pseudoMeta?: {
+    vMaxEle: number;
+    vMaxChaos?: number;
+    eleSourceLabel?: string;
+    chaosSourceLabel?: string;
+  };
+}
+
+export interface TradeStatEntry {
+  id: string; // e.g., "explicit.stat_3299347043"
+  text: string; // e.g., "+# to maximum Life"
+  type: string; // "explicit" | "desecrated" | "pseudo" | "implicit" | "enchant" | "fractured" | ...
+  ref?: string; // Original Exiled Exchange 2 `ref` metadata when imported from stats.ndjson
+  aliases?: string[]; // Alternate matcher strings (e.g. negated forms from Exiled Exchange 2)
+  option?: {
+    options: Array<{ id: number | string; text: string }>;
+  };
+}
+
+export type EssenceSourceMode = 'pob2' | 'exact' | 'custom' | 'starter';
+
+export interface Pob2UnresolvedModEntry {
+  modId: string;
+  essenceNames: string[];
+  reason?: string;
+}
+
+export interface Pob2SkippedModEntry {
+  modId: string;
+  essenceName: string;
+  slot: string;
+  reason: string;
+}
+
+export interface Pob2EssenceDiagnostics {
+  sourceUrl: string | null;
+  branchUsed: string | null;
+  totalEssencesParsed: number;
+  totalMappingsCount: number;
+  resolvedModCount: number;
+  unresolvedModCount: number;
+  sampleUnresolvedModIds: string[];
+  unresolvedEntries?: Pob2UnresolvedModEntry[];
+  skippedEntries?: Pob2SkippedModEntry[];
+  unrecognizedSlotKeys: string[];
+  warning?: string | null;
+}
+
+export interface RepoeFilesDiagnostics {
+  rootFilesChecked: boolean;
+  totalRootFiles: number;
+  matchedEssenceOrCraftingFiles: string[];
+  essenceMappingFileUsed: string | null;
+  pob2Essence?: Pob2EssenceDiagnostics;
+}
+
+export interface ModDatabase {
+  version: number;
+  source: 'starter' | 'repoe';
+  updatedAt: string | null; // ISO string or null for starter
+  repoeBaseUrl?: string;
+  tradeStatsSource?: string;
+  essenceSource?: EssenceSourceMode;
+  repoeDiagnostics?: RepoeFilesDiagnostics;
+  categories: ItemCategoryMeta[];
+  modsByCategory: Record<string, ModDefinition[]>;
+  tradeStats: TradeStatEntry[];
+  emptyPrefixStatId?: string;
+  emptySuffixStatId?: string;
+}
+
+export interface SelectedModConfig {
+  modId: string;
+  multiplier: number; // Default 1.0 (0 allowed with required=true for Required-Only mode)
+  rawMultiplier?: string; // Preserves user typing like "1." or "0.5" or "0"
+  required?: boolean; // When true, also enforces a hard Required filter in Trade query
+  reqMin?: string; // Optional numeric minimum roll string ('' = must exist at any roll)
+}
+
+export type ListingStatusOption = 'securable' | 'online' | 'any';
+export type CurrencyOption = 'exalted' | 'divine' | 'chaos' | 'alch' | 'regal';
+export type ItemRarityOption = 'any' | 'nonunique' | 'rare' | 'magic' | 'normal' | 'unique';
+export type CorruptedOption = 'any' | 'false' | 'true';
+export type SortOption = 'weight_desc' | 'price_asc';
+
+export interface QuickTradeFilters {
+  league: string;
+  status: ListingStatusOption;
+  maxPrice: string; // Numeric string or ''
+  currency: CurrencyOption;
+  rarity: ItemRarityOption;
+  corrupted: CorruptedOption;
+  openPrefix: boolean;
+  openSuffix: boolean;
+  minDps: string;
+  minPdps: string;
+  minEdps: string;
+  minArmour: string;
+  minEvasion: string;
+  minEnergyShield: string;
+  minSpirit: string;
+  sort: SortOption;
+}
+
+export interface ThresholdSettings {
+  targetMatchedMods: number; // 1..6, default 4
+  targetPerfectionPct: number; // default 85
+  manualMinOverride: string; // '' means use calculated or cleared; explicit override string
+  isMinCleared: boolean; // When true, omits value.min from Trade payload
+}
+
+export type FolderColorId =
+  | 'slate'
+  | 'gold'
+  | 'crimson'
+  | 'emerald'
+  | 'sapphire'
+  | 'violet'
+  | 'cyan'
+  | 'amber';
+
+export type FolderIconId =
+  | 'folder'
+  | 'sword'
+  | 'shield'
+  | 'crown'
+  | 'flame'
+  | 'gem'
+  | 'sparkles'
+  | 'hammer'
+  | 'coins'
+  | 'skull'
+  | 'star'
+  | 'compass'
+  | 'target'
+  | 'zap'
+  | 'scroll'
+  | 'bookmark';
+
+export interface PresetFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  order: number;
+  icon?: FolderIconId;
+  color?: FolderColorId;
+  isExpanded: boolean;
+  createdAt: string;
+}
+
+export interface SavedPreset {
+  id: string;
+  name: string;
+  folderId: string | null; // null = Unfiled / Root
+  order?: number;
+  createdAt: string;
+  updatedAt: string;
+  categoryId: string;
+  defenseSubtype: DefenseSubtype;
+  maxIlvl: number;
+  selectedMods: Array<{
+    modId: string;
+    multiplier: number;
+    required?: boolean;
+    reqMin?: string;
+  }>;
+  threshold: ThresholdSettings;
+  filters: QuickTradeFilters;
+  tradeUrl: string;
+}
+
+export type ManualStatMappings = Record<string, { statId: string; statText: string }>;
+
+export interface CustomEssenceMod {
+  id: string;
+  categoryId: string;
+  tradeStatId: string;
+  tradeStatText: string;
+  affixType: 'prefix' | 'suffix';
+  isRangeMod: boolean;
+  maxRoll: number;
+  rangeMin?: number;
+  rangeMax?: number;
+  label?: string;
+  createdAt: string;
+}
+
+export type VmaxOverrides = Record<string, number>;
+
+export interface BackupPayload {
+  schemaVersion: number;
+  exportedAt: string;
+  folders: PresetFolder[];
+  presets: SavedPreset[];
+  manualMappings: ManualStatMappings;
+  customMods?: CustomEssenceMod[];
+  vmaxOverrides?: VmaxOverrides;
+}
+
+export interface TradeWeightFilter {
+  id: string;
+  value: {
+    weight: number;
+  };
+}
+
+export interface TradeStatGroup {
+  type: 'weight' | 'and';
+  value?: {
+    min?: number;
+  };
+  filters: Array<{
+    id: string;
+    value?: {
+      weight?: number;
+      min?: number;
+    };
+  }>;
+}
+
+export interface Poe2TradePayload {
+  query: {
+    status: {
+      option: ListingStatusOption;
+    };
+    stats: TradeStatGroup[];
+    filters: {
+      type_filters: {
+        filters: {
+          category: {
+            option: string;
+          };
+          rarity?: {
+            option: Exclude<ItemRarityOption, 'any'>;
+          };
+        };
+      };
+      trade_filters?: {
+        filters: {
+          price?: {
+            max: number;
+            option: CurrencyOption;
+          };
+        };
+      };
+      misc_filters?: {
+        filters: {
+          corrupted?: {
+            option: 'true' | 'false';
+          };
+        };
+      };
+      equipment_filters?: {
+        filters: {
+          dps?: { min: number };
+          pdps?: { min: number };
+          edps?: { min: number };
+          ar?: { min: number };
+          ev?: { min: number };
+          es?: { min: number };
+          spirit?: { min: number };
+        };
+      };
+    };
+  };
+  sort: { 'statgroup.0': 'desc' } | { price: 'asc' };
+}

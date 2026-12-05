@@ -1,0 +1,3291 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculateFinalWeight,
+  calculateWeightedSumThreshold,
+  computeModRollSummary,
+  isModEligibleForDefense,
+} from './weightCalculator';
+import { buildTradePayload, buildTradeUrl, replaceTradeUrlLeague } from './tradeUrlBuilder';
+import {
+  buildStatLookupIndex,
+  cleanPoe2Markup,
+  findMatchingTradeCandidates,
+  matchModToTradeStat,
+  normalizeStatTemplate,
+  normalizeStemTemplate,
+  parseTradeStatsJson,
+  remapAllCategoryMods,
+} from './statMatcher';
+import {
+  applyIndexHandler,
+  canModSpawnOnBaseItem,
+  detectExactDefenseSubtypeFromTags,
+  parseRepoeToDatabase,
+  resolveCategoryFromEssenceClass,
+  scaleStatRange,
+} from './repoeParser';
+import {
+  fetchPob2EssenceLua,
+  fetchRepoeEssences,
+  fetchRepoeStatTranslations,
+  fetchTradeStatsMirror,
+} from './repoeFetcher';
+import { parsePob2EssenceLua, stripLuaComments } from './pob2EssenceParser';
+import {
+  bulkCandidateToCustomMod,
+  extractRollAndTemplate,
+  parseBulkEssenceTable,
+} from './bulkModParser';
+import { createStarterDatabase } from '../data/starterDataset';
+import {
+  POE2_CATEGORIES,
+  hasEquipmentSpiritFilter,
+  isArmourDefenseCategory,
+  isAttackWeaponCategory,
+} from '../data/categories';
+import {
+  DEFAULT_MAX_ILVL,
+  DEFAULT_QUICK_FILTERS,
+  DEFAULT_THRESHOLD_SETTINGS,
+  createBackupPayload,
+  customModToModDefinition,
+  mergeCategoryModsWithCustom,
+  normalizeQuickTradeFilters,
+  normalizeSavedSelectedMods,
+  parseBackupJson,
+} from './presetsStorage';
+import {
+  DEFAULT_FALLBACK_LEAGUES,
+  addCustomLeagueToState,
+  applyFetchedLeagues,
+  buildLeagueDropdownOptions,
+  parseLeaguesPayload,
+  pickDefaultLeague,
+  sortTradeLeagues,
+} from './leagues';
+import {
+  buildPseudoResistanceMods,
+  buildPseudoResistanceRequiredConstraint,
+  detectResistanceDoubleCounting,
+  expandPseudoResistanceFilters,
+} from './pseudoResistances';
+import {
+  MAX_FOLDER_DEPTH,
+  canCreateSubfolder,
+  canDropFolder,
+  deleteFolderWithStrategy,
+  duplicatePresetInList,
+  flattenFoldersForSelect,
+  getChildFolders,
+  getFolderDepth,
+  getFolderPresetCounts,
+  getPresetsInFolder,
+  moveFolder,
+  movePreset,
+  normalizeFolders,
+  suggestDuplicatePresetName,
+} from './folderTree';
+import type { PresetFolder, SavedPreset } from '../types/poe2';
+import { CustomEssenceMod, ModDefinition } from '../types/poe2';
+
+test('single-value mod V_max and normalized weight calculation', () => {
+  const starter = createStarterDatabase();
+  const lifeMod = starter.modsByCategory['armour.gloves'].find((m) => m.id.includes('max_life'))!;
+  assert.ok(lifeMod);
+
+  const summary82 = computeModRollSummary(lifeMod, 82);
+  assert.equal(summary82.vMax, 139);
+  assert.equal(calculateFinalWeight(summary82.vMax, 1.0), 0.719);
+  assert.equal(calculateFinalWeight(summary82.vMax, 1.5), 1.079);
+
+  // Lowering Max ilvl to 72 excludes Tier 1 (ilvl 81, max 139), leaving Tier 2 (max 114)
+  const summary72 = computeModRollSummary(lifeMod, 72);
+  assert.equal(summary72.vMax, 114);
+  assert.equal(calculateFinalWeight(summary72.vMax, 1.0), 0.877);
+});
+
+test('range mod V_max uses arithmetic mean (X_max + Y_max) / 2', () => {
+  const starter = createStarterDatabase();
+  const fireRingMod = starter.modsByCategory['accessory.ring'].find((m) =>
+    m.id.includes('add_fire_attacks')
+  )!;
+  assert.ok(fireRingMod);
+
+  // Tier 1: (21-29) to (37-49) => (29 + 49) / 2 = 39
+  const summary = computeModRollSummary(fireRingMod, 82);
+  assert.equal(summary.vMax, 39);
+  assert.equal(calculateFinalWeight(summary.vMax, 1.0), 2.564);
+  assert.equal(calculateFinalWeight(summary.vMax, 1.1), 2.821);
+});
+
+test('defense subtype filtering excludes non-matching armour mods', () => {
+  const starter = createStarterDatabase();
+  const mods = starter.modsByCategory['armour.gloves'];
+  const armourFlat = mods.find((m) => m.id.includes('flat_armour'))!;
+  const esFlat = mods.find((m) => m.id.includes('flat_es'))!;
+  const life = mods.find((m) => m.id.includes('max_life'))!;
+
+  assert.equal(isModEligibleForDefense(armourFlat, 'str'), true);
+  assert.equal(isModEligibleForDefense(armourFlat, 'int'), false);
+  assert.equal(isModEligibleForDefense(esFlat, 'int'), true);
+  assert.equal(isModEligibleForDefense(esFlat, 'str'), false);
+  assert.equal(isModEligibleForDefense(life, 'str'), true);
+  assert.equal(isModEligibleForDefense(life, 'dex'), true);
+});
+
+test('weighted sum threshold sums top N multipliers, caps N, and respects manual override / clear', () => {
+  const multipliers = [1.5, 1.0, 1.2, 0.5, 1.0];
+
+  // Top 4 multipliers: 1.5 + 1.2 + 1.0 + 1.0 = 4.7 => maxScoreN = 470 => 85% = 399.5
+  const calc = calculateWeightedSumThreshold(multipliers, {
+    targetMatchedMods: 4,
+    targetPerfectionPct: 85,
+    manualMinOverride: '',
+    isMinCleared: false,
+  });
+  assert.equal(calc.effectiveN, 4);
+  assert.equal(calc.maxScoreN, 470);
+  assert.equal(calc.calculatedMin, 399.5);
+  assert.equal(calc.effectiveMin, 399.5);
+
+  // Capped at selected mod count (2 mods selected, target 4 => N = 2)
+  const capped = calculateWeightedSumThreshold([1.0, 1.5], {
+    targetMatchedMods: 4,
+    targetPerfectionPct: 90,
+    manualMinOverride: '',
+    isMinCleared: false,
+  });
+  assert.equal(capped.effectiveN, 2);
+  assert.equal(capped.maxScoreN, 250);
+  assert.equal(capped.effectiveMin, 225);
+
+  // Manual override
+  const overridden = calculateWeightedSumThreshold(multipliers, {
+    targetMatchedMods: 4,
+    targetPerfectionPct: 85,
+    manualMinOverride: '310',
+    isMinCleared: false,
+  });
+  assert.equal(overridden.effectiveMin, 310);
+  assert.equal(overridden.isManualOverride, true);
+
+  // Cleared omits min (returns undefined)
+  const cleared = calculateWeightedSumThreshold(multipliers, {
+    targetMatchedMods: 4,
+    targetPerfectionPct: 85,
+    manualMinOverride: '',
+    isMinCleared: true,
+  });
+  assert.equal(cleared.effectiveMin, undefined);
+});
+
+test('trade payload builder outputs exact PoE 2 Trade API schema for armour and weapons', () => {
+  const starter = createStarterDatabase();
+  const glovesCat = starter.categories.find((c) => c.id === 'armour.gloves')!;
+  const bowCat = starter.categories.find((c) => c.id === 'weapon.bow')!;
+
+  const glovesPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [
+      { statId: 'explicit.stat_3299347043', weight: 0.719 },
+      { statId: 'explicit.stat_4080418644', weight: 3.03 },
+    ],
+    minWeightSum: undefined, // cleared
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      league: 'Dawn of the Hunt',
+      status: 'securable',
+      maxPrice: '15',
+      currency: 'divine',
+      corrupted: 'false',
+      openPrefix: true,
+      openSuffix: false,
+      minPdps: '500', // Should be ignored for gloves (non-weapon)
+      sort: 'weight_desc',
+    },
+    emptyPrefixStatId: starter.emptyPrefixStatId,
+    emptySuffixStatId: starter.emptySuffixStatId,
+  });
+
+  assert.equal(glovesPayload.query.status.option, 'securable');
+  assert.equal(glovesPayload.query.stats[0].type, 'weight');
+  assert.equal('value' in glovesPayload.query.stats[0], false); // min omitted when cleared
+  assert.equal(glovesPayload.query.stats.length, 2); // second group for Open Prefix
+  assert.equal(glovesPayload.query.stats[1].filters[0].id, 'pseudo.pseudo_number_of_empty_prefix_mods');
+  assert.deepEqual(glovesPayload.query.filters.trade_filters?.filters.price, {
+    max: 15,
+    option: 'divine',
+  });
+  assert.deepEqual(glovesPayload.query.filters.misc_filters?.filters.corrupted, { option: 'false' });
+  assert.equal(glovesPayload.query.filters.equipment_filters, undefined);
+  assert.deepEqual(glovesPayload.sort, { 'statgroup.0': 'desc' });
+
+  const url = buildTradeUrl('Dawn of the Hunt', glovesPayload);
+  assert.ok(url.startsWith('https://www.pathofexile.com/trade2/search/poe2/Dawn%20of%20the%20Hunt?q='));
+
+  // Weapon payload includes equipment_filters
+  const bowPayload = buildTradePayload({
+    category: bowCat,
+    weightedFilters: [{ statId: 'explicit.stat_1509134228', weight: 0.559 }],
+    minWeightSum: 85,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      minDps: '600',
+      minPdps: '450',
+      minEdps: '',
+      sort: 'price_asc',
+    },
+  });
+
+  assert.deepEqual(bowPayload.query.filters.equipment_filters?.filters, {
+    dps: { min: 600 },
+    pdps: { min: 450 },
+  });
+  assert.deepEqual(bowPayload.query.stats[0].value, { min: 85 });
+  assert.deepEqual(bowPayload.sort, { price: 'asc' });
+});
+
+test('trade stats parser and automatic + manual stat ID matcher handle official JSON, local, and desecrated pools', () => {
+  const sampleOfficialJson = JSON.stringify({
+    result: [
+      {
+        id: 'explicit',
+        label: 'Explicit',
+        entries: [
+          { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },
+          { id: 'explicit.stat_1509134228', text: '#% increased Physical Damage (Local)', type: 'explicit' },
+          { id: 'explicit.stat_1509134229', text: '#% increased Physical Damage', type: 'explicit' },
+        ],
+      },
+      {
+        id: 'desecrated',
+        label: 'Desecrated',
+        entries: [
+          { id: 'desecrated.stat_3299347043', text: '+# to maximum Life', type: 'desecrated' },
+        ],
+      },
+      {
+        id: 'pseudo',
+        label: 'Pseudo',
+        entries: [
+          { id: 'pseudo.pseudo_number_of_empty_prefix_mods', text: '# Empty Prefix Modifiers', type: 'pseudo' },
+          { id: 'pseudo.pseudo_number_of_empty_suffix_mods', text: '# Empty Suffix Modifiers', type: 'pseudo' },
+        ],
+      },
+    ],
+  });
+
+  const parsed = parseTradeStatsJson(sampleOfficialJson);
+  assert.equal(parsed.entries.length, 6);
+  assert.equal(parsed.emptyPrefixStatId, 'pseudo.pseudo_number_of_empty_prefix_mods');
+  assert.equal(parsed.emptySuffixStatId, 'pseudo.pseudo_number_of_empty_suffix_mods');
+  assert.equal(normalizeStatTemplate('+(100-120) to Maximum Life'), '# to maximum life');
+
+  const idx = buildStatLookupIndex(parsed.entries);
+
+  const localPhysMod: ModDefinition = {
+    id: 'test::local_phys',
+    group: 'LocalPhys',
+    categoryId: 'weapon.bow',
+    text: '#% increased Physical Damage',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tiers: [],
+  };
+
+  const desecLifeMod: ModDefinition = {
+    id: 'test::desec_life',
+    group: 'DesecLife',
+    categoryId: 'armour.gloves',
+    text: '+# to maximum Life',
+    affixType: 'prefix',
+    pool: 'desecrated',
+    isRangeMod: false,
+    isLocal: false,
+    tiers: [],
+  };
+
+  assert.equal(matchModToTradeStat(localPhysMod, idx, {}).statId, 'explicit.stat_1509134228');
+  assert.equal(matchModToTradeStat(desecLifeMod, idx, {}).statId, 'desecrated.stat_3299347043');
+
+  // Manual override takes highest precedence
+  const manualHit = matchModToTradeStat(desecLifeMod, idx, {
+    'test::desec_life': { statId: 'explicit.stat_3299347043', statText: '+# to maximum Life' },
+  });
+  assert.equal(manualHit.statId, 'explicit.stat_3299347043');
+  assert.equal(manualHit.isManual, true);
+});
+
+test('RePoE parser indexes categories, defense subtypes, and pools accurately', () => {
+  const db = parseRepoeToDatabase({
+    baseItems: {
+      IronGauntlets: {
+        item_class: 'Gloves',
+        tags: ['str_armour', 'gloves', 'armour', 'default'],
+      },
+      SilkGloves: {
+        item_class: 'Gloves',
+        tags: ['int_armour', 'gloves', 'armour', 'default'],
+      },
+    },
+    mods: {
+      IncreasedLife1: {
+        name: 'Vigorous',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['IncreasedLife'],
+        required_level: 81,
+        stats: [{ id: 'base_maximum_life', min: 115, max: 139 }],
+        spawn_weights: [
+          { tag: 'gloves', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      LocalArmour1: {
+        name: 'Carapaced',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['BaseLocalDefences'],
+        required_level: 78,
+        stats: [{ id: 'local_base_physical_damage_reduction_rating', min: 92, max: 120 }],
+        spawn_weights: [
+          { tag: 'str_armour', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      MonsterIgnoredMod: {
+        name: 'MonsterBuff',
+        domain: 'monster',
+        generation_type: 'prefix',
+        groups: ['Monster'],
+        required_level: 1,
+        stats: [{ id: 'base_maximum_life', min: 500, max: 1000 }],
+        spawn_weights: [{ tag: 'default', weight: 1000 }],
+      },
+    },
+    statTranslations: [
+      {
+        ids: ['base_maximum_life'],
+        English: [{ string: '{0} to maximum Life', format: ['+#'] }],
+      },
+      {
+        ids: ['local_base_physical_damage_reduction_rating'],
+        English: [{ string: '{0} to Armour', format: ['+#'] }],
+      },
+    ],
+    tradeStats: [
+      { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },
+      { id: 'explicit.stat_809229260', text: '+# to Armour (Local)', type: 'explicit' },
+    ],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+
+  const gloveMods = db.modsByCategory['armour.gloves'];
+  assert.equal(gloveMods.length, 2); // Monster mod filtered out
+  const life = gloveMods.find((m) => m.group === 'IncreasedLife')!;
+  const armour = gloveMods.find((m) => m.group === 'BaseLocalDefences')!;
+
+  assert.equal(life.tradeStatId, 'explicit.stat_3299347043');
+  assert.equal(armour.tradeStatId, 'explicit.stat_809229260');
+  assert.deepEqual(armour.defenseSubtypes, ['str']);
+});
+
+test('fetchRepoeStatTranslations merges stat_descriptions and advanced_mod_stat_descriptions when top-level 404s', async () => {
+  const requested: string[] = [];
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requested.push(url);
+    if (url.endsWith('/stat_translations/stat_descriptions.min.json')) {
+      return new Response(
+        JSON.stringify([
+          { ids: ['base_maximum_life'], English: [{ string: '{0} to maximum Life', format: ['+#'] }] },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/stat_translations/advanced_mod_stat_descriptions.min.json')) {
+      return new Response(
+        JSON.stringify([
+          { ids: ['local_physical_damage_+%'], English: [{ string: '{0}% increased Physical Damage', format: ['#'] }] },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const result = await fetchRepoeStatTranslations('https://repoe-fork.github.io/poe2/', mockFetch);
+  assert.equal(result.warning, null);
+  assert.ok(result.sourceLabel?.includes('stat_descriptions.min.json'));
+  assert.ok(result.sourceLabel?.includes('advanced_mod_stat_descriptions.min.json'));
+  assert.equal(result.translations.length, 2);
+  assert.ok(requested.includes('https://repoe-fork.github.io/poe2/stat_translations.min.json'));
+  assert.ok(requested.includes('https://repoe-fork.github.io/poe2/stat_translations/stat_descriptions.min.json'));
+  assert.ok(requested.includes('https://repoe-fork.github.io/poe2/stat_translations/advanced_mod_stat_descriptions.min.json'));
+});
+
+test('fetchRepoeStatTranslations discovers stat description files via GitHub Contents API', async () => {
+  const fetchedDownloadUrls: string[] = [];
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === 'https://api.github.com/repos/repoe-fork/poe2/contents/data') {
+      return new Response(
+        JSON.stringify([
+          { name: 'base_items.min.json', path: 'data/base_items.min.json', type: 'file', download_url: 'https://raw.example/base_items.min.json' },
+          { name: 'stat_translations', path: 'data/stat_translations', type: 'dir' },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://api.github.com/repos/repoe-fork/poe2/contents/data/stat_translations') {
+      return new Response(
+        JSON.stringify([
+          {
+            name: 'item_stat_descriptions.min.json',
+            path: 'poe2/stat_translations/item_stat_descriptions.min.json',
+            type: 'file',
+            download_url: 'https://raw.example/item_stat_descriptions.min.json',
+          },
+          {
+            name: 'item_stat_descriptions.json',
+            path: 'poe2/stat_translations/item_stat_descriptions.json',
+            type: 'file',
+            download_url: 'https://raw.example/item_stat_descriptions.json',
+          },
+          {
+            name: 'passive_skill_stat_descriptions.min.json',
+            path: 'poe2/stat_translations/passive_skill_stat_descriptions.min.json',
+            type: 'file',
+            download_url: 'https://raw.example/passive_skill_stat_descriptions.min.json',
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://raw.example/item_stat_descriptions.min.json') {
+      fetchedDownloadUrls.push(url);
+      return new Response(
+        JSON.stringify([
+          { ids: ['base_maximum_life'], English: [{ string: '{0} to maximum Life', format: ['+#'] }] },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const result = await fetchRepoeStatTranslations('https://repoe-fork.github.io/poe2/', mockFetch);
+  assert.equal(result.warning, null);
+  assert.equal(result.translations.length, 1);
+  assert.ok(result.sourceLabel?.includes('item_stat_descriptions.min.json'));
+  assert.deepEqual(fetchedDownloadUrls, ['https://raw.example/item_stat_descriptions.min.json']);
+});
+
+test('partial failure without stat_translations still indexes mods and Plan B remaps + upgrades labels', async () => {
+  const always404 = (async () => new Response('Not Found', { status: 404 })) as typeof fetch;
+  const translationResult = await fetchRepoeStatTranslations('https://repoe-fork.github.io/poe2/', always404);
+  assert.equal(translationResult.translations.length, 0);
+  assert.ok(translationResult.warning);
+
+  // Index without stat_translations and without Trade stats mirror
+  const db = parseRepoeToDatabase({
+    baseItems: {
+      IronGloves: {
+        item_class: 'Gloves',
+        tags: ['str_armour', 'gloves', 'armour', 'default'],
+      },
+    },
+    mods: {
+      IncreasedLife1: {
+        name: 'Vigorous',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['IncreasedLife'],
+        required_level: 81,
+        stats: [{ id: 'base_maximum_life', min: 115, max: 139 }],
+        spawn_weights: [
+          { tag: 'gloves', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+    },
+    statTranslations: translationResult.translations,
+    tradeStats: [],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Unavailable',
+  });
+
+  const gloveMods = db.modsByCategory['armour.gloves'];
+  assert.equal(gloveMods.length, 1);
+  assert.equal(gloveMods[0].isFallbackText, true);
+  assert.equal(gloveMods[0].tradeStatId, undefined);
+
+  // Plan B: User pastes official Trade Stats JSON and remaps the stored RePoE database
+  const officialTradeStats = parseTradeStatsJson(
+    JSON.stringify({
+      result: [
+        {
+          id: 'explicit',
+          label: 'Explicit',
+          entries: [{ id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' }],
+        },
+      ],
+    })
+  );
+
+  const remapped = remapAllCategoryMods(db.modsByCategory, officialTradeStats.entries, {});
+  const updatedLife = remapped.modsByCategory['armour.gloves'][0];
+  assert.equal(remapped.matchedCount, 1);
+  assert.equal(updatedLife.tradeStatId, 'explicit.stat_3299347043');
+  assert.equal(updatedLife.text, '+# to maximum Life');
+  assert.equal(updatedLife.isFallbackText, false);
+});
+
+test('parseTradeStatsJson supports Exiled Exchange 2 stats.ndjson ref fallback without matchers', () => {
+  const ndjson = [
+    JSON.stringify({
+      ref: '+# to maximum Life',
+      trade: { ids: { explicit: ['explicit.stat_3299347043'] } },
+    }),
+    JSON.stringify({
+      ref: '#% increased Attack Speed',
+      matchers: [{ string: '#% increased Attack Speed' }],
+      trade: { ids: { explicit: ['explicit.stat_210067635'] } },
+    }),
+  ].join('\n');
+
+  const parsed = parseTradeStatsJson(ndjson);
+  assert.equal(parsed.entries.length, 2);
+  assert.equal(parsed.entries[0].id, 'explicit.stat_3299347043');
+  assert.equal(parsed.entries[0].text, '+# to maximum Life');
+  assert.equal(parsed.entries[1].id, 'explicit.stat_210067635');
+});
+
+test('cleanPoe2Markup strips PoE 2 inline tooltip hyperlinks and brackets for display and matching', () => {
+  assert.equal(
+    cleanPoe2Markup('+#% to [Resistances|Cold Resistance]'),
+    '+#% to Cold Resistance'
+  );
+  assert.equal(
+    cleanPoe2Markup('#% increased [ItemRarity|Rarity of Items] found'),
+    '#% increased Rarity of Items found'
+  );
+  assert.equal(
+    cleanPoe2Markup('[LifeLeech|Leech] #% of Physical Attack Damage as Life'),
+    'Leech #% of Physical Attack Damage as Life'
+  );
+  assert.equal(
+    cleanPoe2Markup('#% increased [Chaos] Damage'),
+    '#% increased Chaos Damage'
+  );
+  assert.equal(
+    normalizeStatTemplate('+#% to [Resistances|Cold Resistance]'),
+    normalizeStatTemplate('#% to Cold Resistance')
+  );
+});
+
+test('index_handlers scaling converts all RePoE handler variants and rounds cleanly', () => {
+  assert.deepEqual(scaleStatRange(60, 1080, ['per_minute_to_per_second']), { min: 1, max: 18 });
+  assert.deepEqual(scaleStatRange(60, 1080, ['per_minute_to_per_second_2dp_if_required']), { min: 1, max: 18 });
+  assert.deepEqual(scaleStatRange(600, 790, ['divide_by_one_hundred']), { min: 6, max: 7.9 });
+  assert.deepEqual(scaleStatRange(600, 790, ['divide_by_one_hundred_2dp']), { min: 6, max: 7.9 });
+  assert.deepEqual(scaleStatRange(100, 250, ['divide_by_one_hundred_and_negate']), { min: -2.5, max: -1 });
+  assert.deepEqual(scaleStatRange(15, 30, ['divide_by_ten_1dp']), { min: 1.5, max: 3 });
+  assert.deepEqual(scaleStatRange(25, 50, ['deciseconds_to_seconds']), { min: 2.5, max: 5 });
+  assert.deepEqual(scaleStatRange(500, 1250, ['milliseconds_to_seconds']), { min: 0.5, max: 1.25 });
+  assert.deepEqual(scaleStatRange(500, 1500, ['divide_by_thousand']), { min: 0.5, max: 1.5 });
+  assert.deepEqual(scaleStatRange(10, 25, ['divide_by_two_0dp']), { min: 5, max: 12.5 });
+  assert.deepEqual(scaleStatRange(8, 20, ['divide_by_four']), { min: 2, max: 5 });
+  assert.deepEqual(scaleStatRange(10, 25, ['divide_by_five']), { min: 2, max: 5 });
+  assert.deepEqual(scaleStatRange(12, 30, ['divide_by_six']), { min: 2, max: 5 });
+  assert.deepEqual(scaleStatRange(12, 36, ['divide_by_twelve']), { min: 1, max: 3 });
+  assert.deepEqual(scaleStatRange(15, 45, ['divide_by_fifteen_0dp']), { min: 1, max: 3 });
+  assert.deepEqual(scaleStatRange(10, 35, ['divide_by_twenty_then_double_0dp']), { min: 1, max: 3.5 });
+  assert.deepEqual(scaleStatRange(5, 12, ['negate']), { min: -12, max: -5 });
+  assert.equal(applyIndexHandler(2, 'times_twenty'), 40);
+  assert.equal(applyIndexHandler(10, 'times_one_point_five'), 15);
+  assert.equal(applyIndexHandler(100, '30%_of_value'), 30);
+  assert.equal(applyIndexHandler(100, '60%_of_value'), 60);
+});
+
+test('RePoE Ring parser cleans markup, scales index_handlers, merges Essence tiers, indexes Vaal Implicits, and maps pool-specific Trade stat IDs', async () => {
+  assert.equal(resolveCategoryFromEssenceClass('Ring'), 'accessory.ring');
+  assert.equal(resolveCategoryFromEssenceClass('Body Armour'), 'armour.chest');
+  assert.equal(resolveCategoryFromEssenceClass('one_hand_mace'), 'weapon.onemace');
+
+  const mockEssenceFetch = (async (input: RequestInfo | URL) => {
+    if (String(input).endsWith('/essences.min.json')) {
+      return new Response(
+        JSON.stringify({
+          EssenceCold1: { name: 'Lesser Essence of Ice', mods: { Ring: 'EssenceRingCold1' } },
+          EssenceCold2: { name: 'Greater Essence of Ice', mods: { Ring: 'EssenceRingCold2' } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const essencesResult = await fetchRepoeEssences('https://repoe-fork.github.io/poe2/', mockEssenceFetch);
+  assert.equal(essencesResult.warning, null);
+  assert.ok(essencesResult.essences);
+
+  const db = parseRepoeToDatabase({
+    baseItems: {
+      IronRing: { item_class: 'Rings', tags: ['ring', 'default'] },
+    },
+    mods: {
+      LifeRegen1: {
+        name: 'of the Troll',
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['LifeRegeneration'],
+        required_level: 75,
+        stats: [{ id: 'base_life_regeneration_rate_per_minute', min: 60, max: 1080 }],
+        spawn_weights: [{ tag: 'ring', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      LifeLeech1: {
+        name: 'of the Remora',
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['LifeLeech'],
+        required_level: 72,
+        stats: [{ id: 'life_leech_from_physical_attack_damage_permyriad', min: 600, max: 790 }],
+        spawn_weights: [{ tag: 'ring', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      DesecratedChaosDmg: {
+        name: 'Abyssal',
+        domain: 'desecrated',
+        generation_type: 'prefix',
+        groups: ['ChaosDamage'],
+        required_level: 78,
+        stats: [{ id: 'chaos_damage_+%', min: 18, max: 30 }],
+        spawn_weights: [{ tag: 'ring', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      EssenceRingCold1: {
+        name: 'of the Yeti',
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['ColdResistance'],
+        required_level: 30,
+        stats: [{ id: 'base_cold_damage_resistance_%', min: 20, max: 25 }],
+        spawn_weights: [{ tag: 'default', weight: 0 }], // Natural spawn weight is 0!
+      },
+      EssenceRingCold2: {
+        name: 'of the Ice',
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['EssenceColdResGroup'], // Different group name to verify cross-tier merge!
+        required_level: 70,
+        stats: [{ id: 'base_cold_damage_resistance_%', min: 36, max: 45 }],
+        spawn_weights: [{ tag: 'default', weight: 0 }],
+      },
+      VaalRingColdImplicit: {
+        name: 'Vaal Cold',
+        domain: 'item',
+        generation_type: 'corrupted',
+        groups: ['VaalImplicitCold'],
+        required_level: 1,
+        stats: [{ id: 'base_cold_damage_resistance_%', min: 10, max: 15 }],
+        spawn_weights: [{ tag: 'ring', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+    },
+    statTranslations: [
+      {
+        ids: ['base_life_regeneration_rate_per_minute'],
+        English: [
+          {
+            string: 'Regenerate {0} Life per second',
+            format: ['#'],
+            index_handlers: [['per_minute_to_per_second']],
+          },
+        ],
+      },
+      {
+        ids: ['life_leech_from_physical_attack_damage_permyriad'],
+        English: [
+          {
+            string: '[LifeLeech|Leech] {0} of Physical Attack Damage as Life',
+            format: ['#%'],
+            index_handlers: [['divide_by_one_hundred']],
+          },
+        ],
+      },
+      {
+        ids: ['base_cold_damage_resistance_%'],
+        English: [{ string: '{0} to [Resistances|Cold Resistance]', format: ['+#%'] }],
+      },
+      {
+        ids: ['chaos_damage_+%'],
+        English: [{ string: '{0}% increased [Chaos] Damage', format: ['#'] }],
+      },
+    ],
+    essences: essencesResult.essences,
+    tradeStats: [],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'None',
+  });
+
+  const ringMods = db.modsByCategory['accessory.ring'];
+  assert.equal(ringMods.length, 5);
+
+  const regen = ringMods.find((m) => m.text === 'Regenerate # Life per second')!;
+  assert.ok(regen);
+  const regenSummary = computeModRollSummary(regen, 82);
+  assert.equal(regenSummary.rangeDisplay, '1 – 18');
+  assert.equal(regenSummary.vMax, 18);
+  assert.equal(calculateFinalWeight(regenSummary.vMax, 1.0), 5.556);
+
+  const leech = ringMods.find((m) => m.text === 'Leech #% of Physical Attack Damage as Life')!;
+  assert.ok(leech);
+  const leechSummary = computeModRollSummary(leech, 82);
+  assert.equal(leechSummary.rangeDisplay, '6 – 7.9');
+  assert.equal(leechSummary.vMax, 7.9);
+  assert.equal(calculateFinalWeight(leechSummary.vMax, 1.0), 12.658);
+
+  const essenceCold = ringMods.find((m) => m.pool === 'essence')!;
+  assert.ok(essenceCold);
+  assert.equal(essenceCold.text, '+#% to Cold Resistance');
+  assert.equal(essenceCold.affixType, 'suffix');
+  assert.equal(essenceCold.tiers.length, 2); // Merged across both Essence tiers!
+  assert.equal(essenceCold.tiers[0].values[0].max, 45);
+  assert.equal(essenceCold.tiers[1].values[0].min, 20);
+
+  const vaalCold = ringMods.find((m) => m.pool === 'corrupted')!;
+  assert.ok(vaalCold);
+  assert.equal(vaalCold.affixType, 'implicit');
+  assert.equal(vaalCold.text, '+#% to Cold Resistance');
+
+  const desecratedChaos = ringMods.find((m) => m.pool === 'desecrated')!;
+  assert.ok(desecratedChaos);
+  assert.equal(desecratedChaos.text, '#% increased Chaos Damage');
+
+  // Now run Plan B Trade Stats re-mapping across all 4 pools (Base, Desecrated, Essence, Vaal Implicits)
+  const officialTradeStats = parseTradeStatsJson(
+    JSON.stringify({
+      result: [
+        {
+          id: 'explicit',
+          entries: [
+            { id: 'explicit.stat_regen', text: 'Regenerate # Life per second', type: 'explicit' },
+            { id: 'explicit.stat_leech', text: 'Leech #% of Physical Attack Damage as Life', type: 'explicit' },
+            { id: 'explicit.stat_cold', text: '#% to Cold Resistance', type: 'explicit' },
+            { id: 'explicit.stat_chaos', text: '#% increased Chaos Damage', type: 'explicit' },
+          ],
+        },
+        {
+          id: 'desecrated',
+          entries: [
+            { id: 'desecrated.stat_chaos', text: '#% increased Chaos Damage', type: 'desecrated' },
+          ],
+        },
+        {
+          id: 'implicit',
+          entries: [
+            { id: 'implicit.stat_cold', text: '+#% to Cold Resistance', type: 'implicit' },
+          ],
+        },
+      ],
+    })
+  );
+
+  const remapped = remapAllCategoryMods(db.modsByCategory, officialTradeStats.entries, {});
+  assert.equal(remapped.matchedCount, 5);
+  const remappedRing = remapped.modsByCategory['accessory.ring'];
+  assert.equal(remappedRing.find((m) => m.pool === 'corrupted')?.tradeStatId, 'implicit.stat_cold');
+  assert.equal(remappedRing.find((m) => m.pool === 'desecrated')?.tradeStatId, 'desecrated.stat_chaos');
+  assert.equal(remappedRing.find((m) => m.pool === 'essence')?.tradeStatId, 'explicit.stat_cold');
+  assert.equal(remappedRing.find((m) => m.text.includes('Regenerate'))?.tradeStatId, 'explicit.stat_regen');
+  assert.equal(remappedRing.find((m) => m.text.includes('Leech'))?.tradeStatId, 'explicit.stat_leech');
+});
+
+test('fetchTradeStatsMirror auto-discovers Exiled Exchange 2 stats.ndjson via GitHub Trees API and preserves Local + aliases', async () => {
+  const requested: string[] = [];
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requested.push(url);
+    if (url === 'https://api.github.com/repos/Kvan7/Exiled-Exchange-2/git/trees/master?recursive=1') {
+      return new Response(
+        JSON.stringify({
+          tree: [
+            { path: 'renderer/public/data/ru/stats.ndjson', type: 'blob' },
+            { path: 'renderer/public/data/en/stats.ndjson', type: 'blob' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (
+      url ===
+        'https://raw.githubusercontent.com/Kvan7/Exiled-Exchange-2/master/renderer/public/data/en/stats.ndjson' &&
+      requested.filter((u) => u === url).length > 1
+    ) {
+      const ndjson = [
+        JSON.stringify({
+          ref: '#% increased Physical Damage (Local)',
+          matchers: [{ string: '#% increased Physical Damage' }],
+          trade: { ids: { explicit: ['explicit.stat_1509134228'] } },
+        }),
+        JSON.stringify({
+          ref: '#% increased Physical Damage',
+          matchers: [{ string: '#% increased Physical Damage' }],
+          trade: { ids: { explicit: ['explicit.stat_global_phys'] } },
+        }),
+        JSON.stringify({
+          ref: '#% increased Spirit Reservation Efficiency of Skills',
+          matchers: [{ string: '#% increased Spirit Reservation Efficiency' }],
+          trade: {
+            ids: {
+              explicit: ['explicit.stat_spirit_eff'],
+              desecrated: ['desecrated.stat_spirit_eff'],
+            },
+          },
+        }),
+        JSON.stringify({
+          ref: '# Empty Prefix Modifiers',
+          trade: { ids: { pseudo: ['pseudo.pseudo_number_of_empty_prefix_mods'] } },
+        }),
+      ].join('\n');
+      return new Response(ndjson, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  // Passing a legacy broken directory URL should skip it and still discover stats.ndjson via Trees API
+  const res = await fetchTradeStatsMirror(
+    'https://raw.githubusercontent.com/Kvan7/Exiled-Exchange-2/main/renderer/public/data/',
+    mockFetch
+  );
+  assert.equal(res.warning, null);
+  assert.ok(res.parsed);
+  assert.equal(res.parsed!.entries.length, 5);
+  assert.equal(res.parsed!.emptyPrefixStatId, 'pseudo.pseudo_number_of_empty_prefix_mods');
+
+  const localEntry = res.parsed!.entries.find((e) => e.id === 'explicit.stat_1509134228')!;
+  assert.equal(localEntry.text, '#% increased Physical Damage (Local)');
+  const spiritEntry = res.parsed!.entries.find((e) => e.id === 'explicit.stat_spirit_eff')!;
+  assert.equal(spiritEntry.text, '#% increased Spirit Reservation Efficiency of Skills');
+  assert.ok(spiritEntry.aliases?.includes('#% increased Spirit Reservation Efficiency'));
+});
+
+test('Two-Hand Axe parser handles negative negate conditions, Hybrid multi-stat mods, no-guess Essences, and strict Local + plural matching', () => {
+  assert.equal(
+    normalizeStemTemplate('Attacks with this Weapon Penetrate #% Fire Resistance'),
+    normalizeStemTemplate('Attacks with this Weapon Penetrates #% Fire Resistance')
+  );
+
+  const db = parseRepoeToDatabase({
+    baseItems: {
+      SunderingAxe: {
+        item_class: 'Two Hand Axes',
+        tags: ['two_hand_weapon', 'twohand', 'weapon', 'axe', 'default'],
+      },
+    },
+    mods: {
+      LocalPhysPure1: {
+        name: 'Merciless',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['LocalPhysicalDamagePercent'],
+        required_level: 82,
+        stats: [{ id: 'local_physical_damage_+%', min: 15, max: 179 }],
+        spawn_weights: [{ tag: 'two_hand_weapon', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      LocalPhysHybrid1: {
+        name: 'Dictator',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['LocalIncreasedPhysicalDamagePercentAndAccuracyRating'],
+        required_level: 82,
+        stats: [
+          { id: 'local_physical_damage_+%', min: 15, max: 79 },
+          { id: 'local_accuracy_rating', min: 13, max: 205 },
+        ],
+        spawn_weights: [{ tag: 'two_hand_weapon', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      ReducedAttrReq1: {
+        name: 'of the Worthy',
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['LocalAttributeRequirements'],
+        required_level: 60,
+        stats: [{ id: 'local_attribute_requirements_+%', min: -32, max: -18 }],
+        spawn_weights: [{ tag: 'two_hand_weapon', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      WeaponFirePen1: {
+        name: 'of Penetration',
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['WeaponFirePenetration'],
+        required_level: 70,
+        stats: [{ id: 'local_fire_penetration_%', min: 10, max: 18 }],
+        spawn_weights: [{ tag: 'two_hand_weapon', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      DesecratedSpiritEff: {
+        name: 'of Efficiency',
+        domain: 'desecrated',
+        generation_type: 'suffix',
+        groups: ['SpiritReservationEfficiency'],
+        required_level: 75,
+        stats: [{ id: 'spirit_reservation_efficiency_+%', min: 12, max: 20 }],
+        spawn_weights: [{ tag: 'two_hand_weapon', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      EssenceTwoHandWeaponAttackSpeed: {
+        name: 'of the Essence',
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['EssenceWeaponAttackSpeed'],
+        type: 'EssenceWeaponSpeed',
+        is_essence_only: true,
+        required_level: 70,
+        stats: [{ id: 'attack_speed_+%', min: 20, max: 25 }],
+        spawn_weights: [{ tag: 'two_hand_weapon', weight: 0 }, { tag: 'default', weight: 0 }],
+      },
+    },
+    statTranslations: [
+      {
+        ids: ['local_physical_damage_+%'],
+        English: [{ string: '{0}% increased Physical Damage', format: ['#'] }],
+      },
+      {
+        ids: ['local_accuracy_rating'],
+        English: [{ string: '{0} to Accuracy Rating', format: ['+#'] }],
+      },
+      {
+        ids: ['local_attribute_requirements_+%'],
+        English: [
+          {
+            string: '{0}% increased Attribute Requirements',
+            condition: [{ min: 1 }],
+            format: ['#'],
+          },
+          {
+            string: '{0}% reduced Attribute Requirements',
+            condition: [{ max: -1 }],
+            format: ['#'],
+            index_handlers: [['negate']],
+          },
+        ],
+      },
+      {
+        ids: ['local_fire_penetration_%'],
+        English: [{ string: 'Attacks with this Weapon Penetrate {0}% Fire Resistance', format: ['#'] }],
+      },
+      {
+        ids: ['spirit_reservation_efficiency_+%'],
+        English: [{ string: '{0}% increased Spirit Reservation Efficiency', format: ['#'] }],
+      },
+      {
+        ids: ['attack_speed_+%'],
+        English: [{ string: '{0}% increased Attack Speed', format: ['#'] }],
+      },
+    ],
+    essences: null, // No separate essences.min.json — Pass 3 scans mods.min.json directly!
+    tradeStats: [
+      { id: 'explicit.stat_phys_global', text: '#% increased Physical Damage', type: 'explicit' },
+      { id: 'explicit.stat_phys_local', text: '#% increased Physical Damage (Local)', type: 'explicit' },
+      { id: 'explicit.stat_acc_local', text: '+# to Accuracy Rating (Local)', type: 'explicit' },
+      { id: 'explicit.stat_reduced_attr_req', text: '#% reduced Attribute Requirements', type: 'explicit' },
+      { id: 'explicit.stat_fire_pen', text: 'Attacks with this Weapon Penetrates #% Fire Resistance', type: 'explicit' },
+      { id: 'explicit.stat_spirit_eff', text: '#% increased Spirit Reservation Efficiency of Skills', type: 'explicit' },
+      { id: 'explicit.stat_as_global', text: '#% increased Attack Speed', type: 'explicit' },
+      { id: 'explicit.stat_as_local', text: '#% increased Attack Speed (Local)', type: 'explicit' },
+    ],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test Mirror',
+  });
+
+  const axeMods = db.modsByCategory['weapon.twoaxe'];
+  assert.ok(axeMods);
+
+  // 1. Pure % Phys strictly picks (Local)
+  const purePhys = axeMods.find((m) => m.group === 'LocalPhysicalDamagePercent')!;
+  assert.equal(purePhys.text, '#% increased Physical Damage');
+  assert.equal(purePhys.isLocal, true);
+  assert.equal(purePhys.tradeStatId, 'explicit.stat_phys_local');
+  assert.equal(purePhys.tradeStatText, '#% increased Physical Damage (Local)');
+
+  // 2. Hybrid % Phys + Accuracy shows BOTH lines & ranges and is marked isHybrid
+  const hybridPhys = axeMods.find((m) => m.group === 'LocalIncreasedPhysicalDamagePercentAndAccuracyRating')!;
+  assert.equal(hybridPhys.isHybrid, true);
+  assert.equal(hybridPhys.text, '#% increased Physical Damage / +# to Accuracy Rating');
+  assert.deepEqual(hybridPhys.statTexts, ['#% increased Physical Damage', '+# to Accuracy Rating']);
+  assert.equal(hybridPhys.tradeStatId, 'explicit.stat_phys_local');
+  const hybridSummary = computeModRollSummary(hybridPhys, 82);
+  assert.equal(hybridSummary.rangeDisplay, '15–79 / 13–205');
+  assert.equal(hybridSummary.vMax, 79);
+
+  // 3. Negative condition + negate produces "#% reduced Attribute Requirements" with positive range 18 – 32
+  const reducedReq = axeMods.find((m) => m.group === 'LocalAttributeRequirements')!;
+  assert.equal(reducedReq.text, '#% reduced Attribute Requirements');
+  assert.equal(reducedReq.tradeStatId, 'explicit.stat_reduced_attr_req');
+  const reqSummary = computeModRollSummary(reducedReq, 82);
+  assert.equal(reqSummary.rangeDisplay, '18 – 32');
+  assert.equal(reqSummary.vMax, 32);
+
+  // 4. Pluralization & phrasing edge cases match cleanly (Penetrate <-> Penetrates, Spirit Reservation Efficiency <-> of Skills)
+  const firePen = axeMods.find((m) => m.group === 'WeaponFirePenetration')!;
+  assert.equal(firePen.tradeStatId, 'explicit.stat_fire_pen');
+  const spiritEff = axeMods.find((m) => m.group === 'SpiritReservationEfficiency')!;
+  assert.equal(spiritEff.tradeStatId, 'explicit.stat_spirit_eff');
+
+  // 5. Without an official RePoE essence table, parser does NOT guess Essence mods from mods.min.json
+  assert.equal(db.essenceSource, 'custom');
+  assert.equal(axeMods.filter((m) => m.pool === 'essence').length, 0);
+
+  // 6. buildTradePayload deduplicates duplicate stat_id filters cleanly
+  const axeCat = db.categories.find((c) => c.id === 'weapon.twoaxe')!;
+  const payload = buildTradePayload({
+    category: axeCat,
+    weightedFilters: [
+      { statId: 'explicit.stat_phys_local', weight: 0.559 },
+      { statId: 'explicit.stat_phys_local', weight: 1.266 },
+      { statId: 'explicit.stat_reduced_attr_req', weight: 3.125 },
+    ],
+    minWeightSum: 150,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  assert.equal(payload.query.stats[0].filters.length, 2);
+  assert.equal(payload.query.stats[0].filters[0].id, 'explicit.stat_phys_local');
+  assert.equal(payload.query.stats[0].filters[0].value?.weight, 1.825);
+});
+
+test('fetchRepoeEssences inspects RePoE root files for essence/crafting files and reports accurate diagnostics', async () => {
+  const mockFetchNoEssence = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === 'https://api.github.com/repos/repoe-fork/poe2/contents/data') {
+      return new Response(
+        JSON.stringify([
+          { name: 'base_items.min.json', path: 'data/base_items.min.json', type: 'file', download_url: 'https://raw.example/base_items.min.json' },
+          { name: 'mods.min.json', path: 'data/mods.min.json', type: 'file', download_url: 'https://raw.example/mods.min.json' },
+          { name: 'crafting_bench_options.min.json', path: 'data/crafting_bench_options.min.json', type: 'file', download_url: 'https://raw.example/crafting_bench_options.min.json' },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://raw.example/crafting_bench_options.min.json') {
+      // Not an essence item_class -> mod_id map
+      return new Response(JSON.stringify([{ bench_tier: 1, cost: {} }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const noEssence = await fetchRepoeEssences('https://repoe-fork.github.io/poe2/', mockFetchNoEssence);
+  assert.equal(noEssence.essences, null);
+  assert.equal(noEssence.diagnostics.rootFilesChecked, true);
+  assert.equal(noEssence.diagnostics.totalRootFiles, 3);
+  assert.deepEqual(noEssence.diagnostics.matchedEssenceOrCraftingFiles, ['crafting_bench_options.min.json']);
+  assert.equal(noEssence.diagnostics.essenceMappingFileUsed, null);
+
+  // Now simulate RePoE exporting a real essences_poe2.min.json file discovered via Contents API
+  const mockFetchWithEssence = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === 'https://api.github.com/repos/repoe-fork/poe2/contents/data') {
+      return new Response(
+        JSON.stringify([
+          { name: 'essences_poe2.min.json', path: 'data/essences_poe2.min.json', type: 'file', download_url: 'https://raw.example/essences_poe2.min.json' },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === 'https://raw.example/essences_poe2.min.json') {
+      return new Response(
+        JSON.stringify({
+          EssenceOfFlames: {
+            name: 'Greater Essence of Flames',
+            mods: { Spear: 'EssenceExtraFire1H', 'Two Hand Axes': 'EssenceExtraFire2H' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const withEssence = await fetchRepoeEssences('https://repoe-fork.github.io/poe2/', mockFetchWithEssence);
+  assert.ok(withEssence.essences);
+  assert.equal(withEssence.diagnostics.essenceMappingFileUsed, 'essences_poe2.min.json');
+  assert.deepEqual(withEssence.diagnostics.matchedEssenceOrCraftingFiles, ['essences_poe2.min.json']);
+});
+
+test('RePoE parser never guesses Essence mods when essences table is absent, while exact essences table still populates cleanly', () => {
+  const baseItems = {
+    HuntingSpear: {
+      item_class: 'Spears',
+      tags: ['spear', 'one_hand_weapon', 'weapon', 'attack_weapon', 'default'],
+    },
+    SunderingAxe: {
+      item_class: 'Two Hand Axes',
+      tags: ['axe', 'two_hand_weapon', 'weapon', 'attack_weapon', 'default'],
+    },
+  };
+  const mods = {
+    EssenceExtraFire1H: {
+      name: 'of Flames',
+      domain: 'item',
+      generation_type: 'prefix',
+      groups: ['EssenceGainExtraFire'],
+      is_essence_only: true,
+      required_level: 65,
+      stats: [{ id: 'gain_extra_fire_damage_%', min: 15, max: 20 }],
+      spawn_weights: [{ tag: 'one_hand_weapon', weight: 0 }, { tag: 'default', weight: 0 }],
+    },
+    EssenceExtraFire2H: {
+      name: 'of Flames',
+      domain: 'item',
+      generation_type: 'prefix',
+      groups: ['EssenceGainExtraFire'],
+      is_essence_only: true,
+      required_level: 65,
+      stats: [{ id: 'gain_extra_fire_damage_%', min: 20, max: 30 }],
+      spawn_weights: [{ tag: 'two_hand_weapon', weight: 0 }, { tag: 'default', weight: 0 }],
+    },
+  };
+  const statTranslations = [
+    {
+      ids: ['gain_extra_fire_damage_%'],
+      English: [{ string: 'Gain {0}% of Damage as Extra Fire Damage', format: ['#'] }],
+    },
+  ];
+  const tradeStats = [
+    { id: 'explicit.stat_extra_fire', text: 'Gain #% of Damage as Extra Fire Damage', type: 'explicit' as const },
+  ];
+
+  // Without official essences mapping -> 0 guessed Essence mods, essenceSource = 'custom'
+  const dbNoEssence = parseRepoeToDatabase({
+    baseItems,
+    mods,
+    statTranslations,
+    essences: null,
+    tradeStats,
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test Mirror',
+  });
+  assert.equal(dbNoEssence.essenceSource, 'custom');
+  assert.equal(dbNoEssence.modsByCategory['weapon.spear'].filter((m) => m.pool === 'essence').length, 0);
+  assert.equal(dbNoEssence.modsByCategory['weapon.twoaxe'].filter((m) => m.pool === 'essence').length, 0);
+
+  // With official essences mapping -> exact 1H vs 2H separation, essenceSource = 'exact'
+  const dbExact = parseRepoeToDatabase({
+    baseItems,
+    mods,
+    statTranslations,
+    essences: {
+      EssenceFlames: {
+        name: 'Greater Essence of Flames',
+        mods: { Spear: 'EssenceExtraFire1H', 'Two Hand Axes': 'EssenceExtraFire2H' },
+      },
+    },
+    tradeStats,
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test Mirror',
+  });
+  assert.equal(dbExact.essenceSource, 'exact');
+  const spearEss = dbExact.modsByCategory['weapon.spear'].find((m) => m.pool === 'essence')!;
+  const axeEss = dbExact.modsByCategory['weapon.twoaxe'].find((m) => m.pool === 'essence')!;
+  assert.equal(computeModRollSummary(spearEss, 82).vMax, 20);
+  assert.equal(computeModRollSummary(axeEss, 82).vMax, 30);
+});
+
+test('customModToModDefinition, inline Vmax override, and Backup v2 round-trip preserve exact weights and user customizations', () => {
+  const customSingle: CustomEssenceMod = {
+    id: 'custom-extra-fire-spear',
+    categoryId: 'weapon.spear',
+    affixType: 'prefix',
+    tradeStatId: 'explicit.stat_extra_fire',
+    tradeStatText: 'Gain #% of Damage as Extra Fire Damage',
+    isRangeMod: false,
+    maxRoll: 20,
+    label: 'Perfect Essence',
+    createdAt: '2026-12-04T00:00:00.000Z',
+  };
+  const customRange: CustomEssenceMod = {
+    id: 'custom-flat-fire-spear',
+    categoryId: 'weapon.spear',
+    affixType: 'prefix',
+    tradeStatId: 'explicit.stat_flat_fire',
+    tradeStatText: 'Adds # to # Fire Damage to Attacks',
+    isRangeMod: true,
+    maxRoll: 39,
+    rangeMin: 29,
+    rangeMax: 49,
+    createdAt: '2026-12-04T00:00:00.000Z',
+  };
+
+  const singleDef = customModToModDefinition(customSingle);
+  assert.equal(singleDef.isCustom, true);
+  assert.equal(singleDef.pool, 'essence');
+  assert.equal(singleDef.poolLabel, 'Perfect Essence');
+  const singleSummary = computeModRollSummary(singleDef, 82);
+  assert.equal(singleSummary.vMax, 20);
+  assert.equal(calculateFinalWeight(singleSummary.vMax, 1.0), 5);
+
+  const rangeDef = customModToModDefinition(customRange);
+  const rangeSummary = computeModRollSummary(rangeDef, 82);
+  assert.equal(rangeSummary.vMax, 39);
+  assert.equal(rangeSummary.rangeDisplay, '29 to 49 · avg 39');
+  assert.equal(calculateFinalWeight(rangeSummary.vMax, 1.0), 2.564);
+
+  // Inline Vmax override replaces vMax while preserving baseVMax, and resets cleanly when undefined
+  const overridden = computeModRollSummary(singleDef, 82, 25);
+  assert.equal(overridden.vMax, 25);
+  assert.equal(overridden.baseVMax, 20);
+  assert.equal(overridden.isVMaxOverridden, true);
+  assert.equal(calculateFinalWeight(overridden.vMax, 1.0), 4);
+
+  const reverted = computeModRollSummary(singleDef, 82, undefined);
+  assert.equal(reverted.vMax, 20);
+  assert.equal(reverted.isVMaxOverridden, false);
+
+  // Backup v2 exports & re-imports customMods + vmaxOverrides
+  const backup = createBackupPayload([], [], {}, [customSingle, customRange], {
+    'custom-extra-fire-spear': 25,
+  });
+  assert.ok(backup.schemaVersion >= 2);
+  const parsed = parseBackupJson(JSON.stringify(backup));
+  assert.equal(parsed.customMods?.length, 2);
+  assert.equal(parsed.customMods?.[0].tradeStatId, 'explicit.stat_extra_fire');
+  assert.equal(parsed.vmaxOverrides?.['custom-extra-fire-spear'], 25);
+
+  // Backward-compatible v1 backup without customMods/vmaxOverrides still parses cleanly
+  const v1 = parseBackupJson(
+    JSON.stringify({ schemaVersion: 1, exportedAt: '2026-01-01', folders: [], presets: [], manualMappings: {} })
+  );
+  assert.deepEqual(v1.customMods, []);
+  assert.deepEqual(v1.vmaxOverrides, {});
+});
+
+test('Strict Rule A/B/C evaluates ordered spawn_weights per released base item: fixes Wands and INT Gloves without Focus/Attack leakage', () => {
+  assert.equal(detectExactDefenseSubtypeFromTags(['int_armour', 'gloves', 'armour']), 'int');
+  assert.equal(detectExactDefenseSubtypeFromTags(['str_int_armour', 'gloves', 'armour']), 'str_int');
+  assert.equal(detectExactDefenseSubtypeFromTags(['int_armour', 'focus', 'armour']), null); // Focus never enters INT Armour!
+
+  // Ordered spawn_weights check: first matching tag with weight 0 blocks later positive weight
+  const wandTags = new Set(['wand', 'one_hand_weapon', 'weapon', 'no_attack_mods', 'default']);
+  assert.equal(
+    canModSpawnOnBaseItem(
+      [
+        { tag: 'no_attack_mods', weight: 0 },
+        { tag: 'one_hand_weapon', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      wandTags
+    ),
+    false
+  );
+
+  const db = parseRepoeToDatabase({
+    baseItems: {
+      VolatileWand: {
+        item_class: 'Wand',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['wand', 'fire_wand', 'one_hand_weapon', 'weapon', 'no_attack_mods', 'default'],
+      },
+      SiphoningWand: {
+        item_class: 'Wand',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['wand', 'cold_wand', 'one_hand_weapon', 'weapon', 'no_attack_mods', 'default'],
+      },
+      UnreleasedAttackWand: {
+        item_class: 'Wand',
+        domain: 'item',
+        release_state: 'unique_only',
+        tags: ['wand', 'one_hand_weapon', 'weapon', 'default'], // Lacks no_attack_mods, but unique_only must be ignored!
+      },
+      IntGlovesBase: {
+        item_class: 'Gloves',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['int_armour', 'gloves', 'armour', 'default'],
+      },
+      StrIntGlovesBase: {
+        item_class: 'Gloves',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['str_int_armour', 'gloves', 'armour', 'default'],
+      },
+      CrystalFocusBase: {
+        item_class: 'Foci',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['focus', 'int_armour', 'armour', 'default'],
+      },
+    },
+    mods: {
+      // Attack mod blocked by no_attack_mods before one_hand_weapon
+      WeaponAttackSpeed: {
+        name: 'of Celebration',
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['IncreasedAttackSpeed'],
+        required_level: 70,
+        stats: [{ id: 'local_attack_speed_+%', min: 15, max: 25 }],
+        spawn_weights: [
+          { tag: 'no_attack_mods', weight: 0 },
+          { tag: 'one_hand_weapon', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      // Fire Spell mod allowed on fire_wand, zero-weighted on cold_wand (Rule C union MUST keep it!)
+      WandFireSpellDmg: {
+        name: 'Incinerating',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['FireDamagePercent'],
+        required_level: 75,
+        stats: [{ id: 'fire_damage_+%', min: 60, max: 89 }],
+        spawn_weights: [
+          { tag: 'cold_wand', weight: 0 },
+          { tag: 'fire_wand', weight: 1000 },
+          { tag: 'wand', weight: 0 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      // Cold Spell mod allowed on cold_wand, zero-weighted on fire_wand (Rule C union MUST keep it!)
+      WandColdSpellDmg: {
+        name: 'Glaciated',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['ColdDamagePercent'],
+        required_level: 75,
+        stats: [{ id: 'cold_damage_+%', min: 60, max: 89 }],
+        spawn_weights: [
+          { tag: 'fire_wand', weight: 0 },
+          { tag: 'cold_wand', weight: 1000 },
+          { tag: 'wand', weight: 0 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      // Focus-only Spell Damage mod (MUST appear on Focus, MUST NOT appear on INT Gloves!)
+      FocusSpellDmg: {
+        name: 'Runic',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['SpellDamage'],
+        required_level: 78,
+        stats: [{ id: 'spell_damage_+%', min: 65, max: 79 }],
+        spawn_weights: [
+          { tag: 'focus', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      // Focus-only Cast Speed Desecrated mod (MUST NOT appear on INT Gloves)
+      FocusDesecratedCastSpeed: {
+        name: 'of Casting',
+        domain: 'desecrated',
+        generation_type: 'suffix',
+        groups: ['CastSpeed'],
+        required_level: 78,
+        stats: [{ id: 'base_cast_speed_+%', min: 18, max: 25 }],
+        spawn_weights: [
+          { tag: 'focus', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      // Pure INT Armour ES mod (rolls on INT Gloves only, not STR/INT Gloves)
+      IntGlovesPureEs: {
+        name: 'Unfaltering',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['LocalIncreasedEnergyShieldPercent'],
+        required_level: 72,
+        stats: [{ id: 'local_energy_shield_+%', min: 80, max: 100 }],
+        spawn_weights: [
+          { tag: 'int_armour', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      // Vaal implicit for Focus only (MUST NOT leak onto INT Gloves)
+      FocusVaalSpellLevels: {
+        name: 'Vaal Spell',
+        domain: 'item',
+        generation_type: 'corrupted',
+        groups: ['VaalFocusSpell'],
+        required_level: 1,
+        stats: [{ id: 'all_spell_skill_gem_level_+', min: 1, max: 1 }],
+        spawn_weights: [
+          { tag: 'focus', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+      // Vaal implicit for Gloves (MUST appear on INT Gloves)
+      GlovesVaalLife: {
+        name: 'Vaal Gloves',
+        domain: 'item',
+        generation_type: 'corrupted',
+        groups: ['VaalGlovesLife'],
+        required_level: 1,
+        stats: [{ id: 'base_maximum_life', min: 20, max: 30 }],
+        spawn_weights: [
+          { tag: 'gloves', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+      },
+    },
+    statTranslations: [
+      { ids: ['local_attack_speed_+%'], English: [{ string: '{0}% increased Attack Speed', format: ['#'] }] },
+      { ids: ['fire_damage_+%'], English: [{ string: '{0}% increased Fire Damage', format: ['#'] }] },
+      { ids: ['cold_damage_+%'], English: [{ string: '{0}% increased Cold Damage', format: ['#'] }] },
+      { ids: ['spell_damage_+%'], English: [{ string: '{0}% increased Spell Damage', format: ['#'] }] },
+      { ids: ['base_cast_speed_+%'], English: [{ string: '{0}% increased Cast Speed', format: ['#'] }] },
+      { ids: ['local_energy_shield_+%'], English: [{ string: '{0}% increased Energy Shield', format: ['#'] }] },
+      { ids: ['all_spell_skill_gem_level_+'], English: [{ string: '{0} to Level of all Spell Skills', format: ['+#'] }] },
+      { ids: ['base_maximum_life'], English: [{ string: '{0} to maximum Life', format: ['+#'] }] },
+    ],
+    tradeStats: [],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+
+  // Wands: BOTH Fire Spell & Cold Spell appear (Rule C union across bases), ZERO Attack Speed!
+  const wandMods = db.modsByCategory['weapon.wand'];
+  assert.ok(wandMods.some((m) => m.text === '#% increased Fire Damage'));
+  assert.ok(wandMods.some((m) => m.text === '#% increased Cold Damage'));
+  assert.equal(wandMods.some((m) => m.text.includes('Attack Speed')), false);
+
+  // INT Gloves: Pure ES + Gloves Vaal Life appear; ZERO Focus Spell Damage, Cast Speed, or +Spell Skills!
+  const gloveMods = db.modsByCategory['armour.gloves'];
+  const intGloveMods = gloveMods.filter((m) => isModEligibleForDefense(m, 'int'));
+  const strIntGloveMods = gloveMods.filter((m) => isModEligibleForDefense(m, 'str_int'));
+  assert.ok(intGloveMods.some((m) => m.text === '#% increased Energy Shield'));
+  assert.ok(intGloveMods.some((m) => m.pool === 'corrupted' && m.text === '+# to maximum Life'));
+  assert.equal(intGloveMods.some((m) => m.text.includes('Spell Damage')), false);
+  assert.equal(intGloveMods.some((m) => m.text.includes('Cast Speed')), false);
+  assert.equal(intGloveMods.some((m) => m.text.includes('Spell Skills')), false);
+  // Pure int_armour mod does NOT leak into str_int Gloves
+  assert.equal(strIntGloveMods.some((m) => m.text === '#% increased Energy Shield'), false);
+
+  // Focus: receives Focus Spell Damage, Focus Desecrated Cast Speed, and Focus Vaal Implicit!
+  const focusMods = db.modsByCategory['armour.focus'];
+  assert.ok(focusMods.some((m) => m.pool === 'base' && m.text === '#% increased Spell Damage'));
+  assert.ok(focusMods.some((m) => m.pool === 'desecrated' && m.text === '#% increased Cast Speed'));
+  assert.ok(focusMods.some((m) => m.pool === 'corrupted' && m.text === '+# to Level of all Spell Skills'));
+});
+
+test('Hybrid mod grouping keeps pure 1-stat and hybrid 2-stat mods separate even with shared groups or reversed stat order', () => {
+  const db = parseRepoeToDatabase({
+    baseItems: {
+      SilkGloves: {
+        item_class: 'Gloves',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['int_armour', 'gloves', 'armour', 'default'],
+      },
+    },
+    mods: {
+      PureEsT1: {
+        name: 'Unfaltering',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['EnergyShieldPercent'],
+        required_level: 78,
+        stats: [{ id: 'local_energy_shield_+%', min: 80, max: 100 }],
+        spawn_weights: [{ tag: 'int_armour', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      HybridEsLifeT1: {
+        name: 'Seraphim',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['EnergyShieldPercent'], // Intentionally same group as PureEsT1!
+        required_level: 78,
+        stats: [
+          { id: 'local_energy_shield_+%', min: 33, max: 42 },
+          { id: 'base_maximum_life', min: 34, max: 38 },
+        ],
+        spawn_weights: [{ tag: 'int_armour', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      HybridEsLifeT2ReversedOrder: {
+        name: 'Cherubim',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['EnergyShieldPercentAndLife'],
+        required_level: 50,
+        // Stats listed in reverse order on T2 — must still group cleanly & align values!
+        stats: [
+          { id: 'base_maximum_life', min: 18, max: 24 },
+          { id: 'local_energy_shield_+%', min: 15, max: 24 },
+        ],
+        spawn_weights: [{ tag: 'int_armour', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+    },
+    statTranslations: [
+      { ids: ['local_energy_shield_+%'], English: [{ string: '{0}% increased Energy Shield', format: ['#'] }] },
+      { ids: ['base_maximum_life'], English: [{ string: '{0} to maximum Life', format: ['+#'] }] },
+    ],
+    tradeStats: [
+      { id: 'explicit.stat_es_local', text: '#% increased Energy Shield (Local)', type: 'explicit' },
+      { id: 'explicit.stat_max_life', text: '+# to maximum Life', type: 'explicit' },
+    ],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+
+  const mods = db.modsByCategory['armour.gloves'];
+  assert.equal(mods.length, 2);
+
+  const pureEs = mods.find((m) => !m.isHybrid)!;
+  const hybridEsLife = mods.find((m) => m.isHybrid)!;
+  assert.ok(pureEs);
+  assert.ok(hybridEsLife);
+
+  assert.equal(pureEs.text, '#% increased Energy Shield');
+  assert.equal(computeModRollSummary(pureEs, 82).vMax, 100);
+
+  assert.equal(hybridEsLife.text, '#% increased Energy Shield / +# to maximum Life');
+  assert.equal(hybridEsLife.tiers.length, 2);
+  assert.equal(hybridEsLife.tradeStatId, 'explicit.stat_es_local');
+  const hybridSummary = computeModRollSummary(hybridEsLife, 82);
+  assert.equal(hybridSummary.vMax, 42);
+  assert.equal(hybridSummary.rangeDisplay, '15–42 / 18–38');
+
+  // Plan B remap must preserve the hybrid's two-line text and never overwrite it with single-stat text
+  const remapped = remapAllCategoryMods(db.modsByCategory, db.tradeStats, {});
+  const remappedHybrid = remapped.modsByCategory['armour.gloves'].find((m) => m.isHybrid)!;
+  assert.equal(remappedHybrid.text, '#% increased Energy Shield / +# to maximum Life');
+});
+
+test('parseBulkEssenceTable parses PoE2DB and Craft of Exile pasted Essence tables with accurate Vmax and Trade matching', () => {
+  const spearCategory = POE2_CATEGORIES.find((c) => c.id === 'weapon.spear')!;
+
+  // Unit test single-line roll extraction
+  const rangeLine = extractRollAndTemplate('Adds (29-42) to (52-74) Physical Damage');
+  assert.ok(rangeLine);
+  assert.equal(rangeLine.isRangeMod, true);
+  assert.equal(rangeLine.rangeMin, 42);
+  assert.equal(rangeLine.rangeMax, 74);
+  assert.equal(rangeLine.vMax, 58);
+  assert.equal(rangeLine.templateText, 'Adds # to # Physical Damage');
+
+  const fixedLine = extractRollAndTemplate('+2 to Level of all Attack Skills');
+  assert.ok(fixedLine);
+  assert.equal(fixedLine.isRangeMod, false);
+  assert.equal(fixedLine.vMax, 2);
+  assert.equal(fixedLine.templateText, '+# to Level of all Attack Skills');
+
+  const pastedTable = [
+    'Name\tStats\tiLvl\tWeight\tTags',
+    'Prefix',
+    'Lesser Essence of Flames\tGain (10-15)% of Damage as Extra Fire Damage\t1\t1000\tdamage elemental fire',
+    'Greater Essence of Flames\tGain (15-20)% of Damage as Extra Fire Damage\t45\t1000\tdamage elemental fire',
+    'Greater Essence of Abrasion\tAdds (29-42) to (52-74) Physical Damage\t65\t1000\tdamage physical attack',
+    'Suffix',
+    'Perfect Essence of Battle\t+2 to Level of all Attack Skills\t80\t1000\tgem attack',
+    'Perfect Essence of Haste\tGain Onslaught on Kill\t80\t1000\tspeed',
+    'Essence of the Socket\t10% increased Effect of Socketed Augment Items\t70\t500',
+  ].join('\n');
+
+  const tradeStats = [
+    { id: 'explicit.stat_extra_fire', text: 'Gain #% of Damage as Extra Fire Damage', type: 'explicit' as const },
+    { id: 'explicit.stat_flat_phys_local', text: 'Adds # to # Physical Damage (Local)', type: 'explicit' as const },
+    { id: 'explicit.stat_flat_phys_global', text: 'Adds # to # Physical Damage', type: 'explicit' as const },
+    { id: 'explicit.stat_attack_skills', text: '+# to Level of all Attack Skills', type: 'explicit' as const },
+    { id: 'explicit.stat_socket_effect', text: '#% increased Effect of Socketed Augment Items', type: 'explicit' as const },
+  ];
+
+  const rows = parseBulkEssenceTable({
+    rawText: pastedTable,
+    affixMode: 'auto_prefix',
+    category: spearCategory,
+    tradeStats,
+  });
+
+  // Duplicate Lesser/Greater Extra Fire deduplicated keeping highest Vmax (20); non-numeric unmatched Onslaught skipped
+  assert.equal(rows.length, 4);
+
+  const extraFire = rows.find((r) => r.matchedStatId === 'explicit.stat_extra_fire')!;
+  assert.ok(extraFire);
+  assert.equal(extraFire.affixType, 'prefix');
+  assert.equal(extraFire.vMax, 20);
+  assert.equal(extraFire.sourceNote, 'Greater Essence of Flames');
+
+  const flatPhys = rows.find((r) => r.matchedStatId === 'explicit.stat_flat_phys_local')!;
+  assert.ok(flatPhys);
+  assert.equal(flatPhys.affixType, 'prefix');
+  assert.equal(flatPhys.isRangeMod, true);
+  assert.equal(flatPhys.rangeMin, 42);
+  assert.equal(flatPhys.rangeMax, 74);
+  assert.equal(flatPhys.vMax, 58);
+
+  const attackSkills = rows.find((r) => r.matchedStatId === 'explicit.stat_attack_skills')!;
+  assert.ok(attackSkills);
+  assert.equal(attackSkills.affixType, 'suffix');
+  assert.equal(attackSkills.vMax, 2);
+
+  const socketEff = rows.find((r) => r.matchedStatId === 'explicit.stat_socket_effect')!;
+  assert.ok(socketEff);
+  assert.equal(socketEff.affixType, 'suffix');
+  assert.equal(socketEff.vMax, 10);
+
+  const customMod = bulkCandidateToCustomMod(flatPhys, 'weapon.spear', 0);
+  assert.ok(customMod);
+  const def = customModToModDefinition(customMod!);
+  assert.equal(computeModRollSummary(def, 82).vMax, 58);
+});
+
+test('parsePob2EssenceLua parses comments, strings, tiers, single ModIds, and array ModIds cleanly', () => {
+  const sampleLua = `
+-- This file is automatically generated, do not edit!
+--[[ Multi-line block comment
+     ignoring ["Fake"] = "IgnoredMod" ]]
+return {
+  ["Metadata/Items/Currency/CurrencyEssenceFlamesGreater"] = {
+    name = "Greater Essence of Flames", -- inline comment
+    type = "Flames",
+    tier = 2,
+    mods = {
+      ["Spear"] = "EssenceExtraFire1H",
+      ["One Handed Axe"] = "EssenceExtraFire1H",
+      ["Two Handed Axe"] = "EssenceExtraFire2H",
+      ["Gloves"] = { "EssenceGlovesFireA", "EssenceGlovesFireB" },
+    },
+  },
+  ["Metadata/Items/Currency/CurrencyEssenceBattlePerfect"] = {
+    name = "Perfect Essence of Battle -- Special",
+    tier = 3,
+    mods = {
+      ["Spear"] = "essenceattackskills1h", -- lowercase to test CI resolution
+      ["Two Handed Mace"] = "EssenceAttackSkills2H",
+      ["UnknownFutureSlot"] = "SomeModId",
+    },
+  },
+}
+`;
+
+  assert.ok(stripLuaComments(sampleLua).includes('Perfect Essence of Battle -- Special'));
+  assert.equal(stripLuaComments(sampleLua).includes('IgnoredMod'), false);
+
+  const parsed = parsePob2EssenceLua(sampleLua);
+  assert.equal(parsed.totalEssencesParsed, 2);
+  assert.equal(parsed.totalModMappings, 8);
+
+  const flames = parsed.essences['Metadata/Items/Currency/CurrencyEssenceFlamesGreater'];
+  assert.ok(flames);
+  assert.equal(flames.name, 'Greater Essence of Flames');
+  assert.equal(flames.type?.tier, 2);
+  assert.equal(flames.mods?.['Spear'], 'EssenceExtraFire1H');
+  assert.deepEqual(flames.mods?.['Gloves'], ['EssenceGlovesFireA', 'EssenceGlovesFireB']);
+});
+
+test('fetchPob2EssenceLua falls back across branches and discovers default_branch via GitHub Repo API', async () => {
+  const requested: string[] = [];
+  const sampleLua = `return { ["Ess1"] = { name = "Perfect Essence of Battle", tier = 3, mods = { ["Spear"] = "ModBattle1H" } } }`;
+
+  // Fallback to GitHub Repo API default_branch when dev/master/main all 404
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requested.push(url);
+    if (url === 'https://api.github.com/repos/PathOfBuildingCommunity/PathOfBuilding-PoE2') {
+      return new Response(JSON.stringify({ default_branch: 'poe2-release' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (
+      url ===
+      'https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/poe2-release/src/Data/Essence.lua'
+    ) {
+      return new Response(sampleLua, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const res = await fetchPob2EssenceLua(
+    'https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/Data/Essence.lua',
+    mockFetch
+  );
+  assert.equal(res.warning, null);
+  assert.equal(res.branchUsed, 'poe2-release');
+  assert.equal(res.totalEssencesParsed, 1);
+  assert.ok(res.essences?.['Ess1']);
+  assert.ok(requested.some((u) => u.includes('/master/src/Data/Essence.lua')));
+  assert.ok(requested.some((u) => u.includes('/main/src/Data/Essence.lua')));
+
+  // Non-fatal failure returns essences: null + warning
+  const always404 = (async () => new Response('Not Found', { status: 404 })) as typeof fetch;
+  const failed = await fetchPob2EssenceLua(
+    'https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/Data/Essence.lua',
+    always404
+  );
+  assert.equal(failed.essences, null);
+  assert.ok(failed.warning?.includes('PoB2 Essence.lua'));
+});
+
+test('PoB2 Essence resolution maps strict 1H/2H slots, applies Armour essences to all defense bases, marks exclusive essences, and deduplicates custom mods', () => {
+  assert.equal(resolveCategoryFromEssenceClass('One Handed Axe'), 'weapon.oneaxe');
+  assert.equal(resolveCategoryFromEssenceClass('Two Handed Axe'), 'weapon.twoaxe');
+  assert.equal(resolveCategoryFromEssenceClass('One Handed Mace'), 'weapon.onemace');
+  assert.equal(resolveCategoryFromEssenceClass('Two Handed Sword'), 'weapon.twosword');
+  assert.equal(resolveCategoryFromEssenceClass('Quarterstaff'), 'weapon.warstaff');
+
+  const lua = `
+return {
+  ["LesserFlames"] = {
+    name = "Lesser Essence of Flames",
+    tier = 1,
+    mods = {
+      ["Spear"] = "EssenceExtraFire1HLesser",
+      ["Two Handed Axe"] = "EssenceExtraFire2H",
+      ["Gloves"] = "EssenceGlovesLife",
+    },
+  },
+  ["GreaterFlames"] = {
+    name = "Greater Essence of Flames",
+    tier = 2,
+    mods = {
+      ["Spear"] = "essenceextrafire1hgreater",
+      ["Gloves"] = "MissingModIdExample",
+      ["FutureSlotXYZ"] = "EssenceGlovesLife",
+    },
+  },
+}
+`;
+  const parsedLua = parsePob2EssenceLua(lua);
+
+  const db = parseRepoeToDatabase({
+    baseItems: {
+      HuntingSpear: {
+        item_class: 'Spears',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['spear', 'one_hand_weapon', 'weapon', 'default'],
+      },
+      SunderingAxe: {
+        item_class: 'Two Hand Axes',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['axe', 'two_hand_weapon', 'weapon', 'default'],
+      },
+      SilkGloves: {
+        item_class: 'Gloves',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['int_armour', 'gloves', 'armour', 'default'],
+      },
+      IronGauntlets: {
+        item_class: 'Gloves',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['str_armour', 'gloves', 'armour', 'default'],
+      },
+    },
+    mods: {
+      BaseGlovesLife: {
+        name: 'Vigorous',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['IncreasedLife'],
+        required_level: 75,
+        stats: [{ id: 'base_maximum_life', min: 80, max: 100 }],
+        spawn_weights: [{ tag: 'gloves', weight: 1000 }, { tag: 'default', weight: 0 }],
+      },
+      EssenceGlovesLife: {
+        name: 'of Essence Life',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['EssenceLife'],
+        required_level: 60,
+        stats: [{ id: 'base_maximum_life', min: 90, max: 110 }],
+        spawn_weights: [{ tag: 'default', weight: 0 }],
+      },
+      EssenceExtraFire1HLesser: {
+        name: 'Flames Lesser',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['EssenceFire1H'],
+        required_level: 30,
+        stats: [{ id: 'gain_extra_fire_damage_%', min: 10, max: 15 }],
+        spawn_weights: [{ tag: 'default', weight: 0 }],
+      },
+      EssenceExtraFire1HGreater: {
+        name: 'Flames Greater',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['EssenceFire1H'],
+        required_level: 65,
+        stats: [{ id: 'gain_extra_fire_damage_%', min: 15, max: 20 }],
+        spawn_weights: [{ tag: 'default', weight: 0 }],
+      },
+      EssenceExtraFire2H: {
+        name: 'Flames 2H',
+        domain: 'item',
+        generation_type: 'prefix',
+        groups: ['EssenceFire2H'],
+        required_level: 65,
+        stats: [{ id: 'gain_extra_fire_damage_%', min: 20, max: 30 }],
+        spawn_weights: [{ tag: 'default', weight: 0 }],
+      },
+    },
+    statTranslations: [
+      { ids: ['base_maximum_life'], English: [{ string: '{0} to maximum Life', format: ['+#'] }] },
+      { ids: ['gain_extra_fire_damage_%'], English: [{ string: 'Gain {0}% of Damage as Extra Fire Damage', format: ['#'] }] },
+    ],
+    pob2Essences: parsedLua.essences,
+    pob2EssenceMeta: {
+      sourceUrl: 'https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/Data/Essence.lua',
+      branchUsed: 'dev',
+      totalEssencesParsed: parsedLua.totalEssencesParsed,
+      totalModMappings: parsedLua.totalModMappings,
+    },
+    tradeStats: [
+      { id: 'explicit.stat_life', text: '+# to maximum Life', type: 'explicit' },
+      { id: 'explicit.stat_extra_fire', text: 'Gain #% of Damage as Extra Fire Damage', type: 'explicit' },
+    ],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+
+  assert.equal(db.essenceSource, 'pob2');
+
+  // Spear gets ONLY 1H tiers (10-15 and 15-20 via case-insensitive match), Vmax=20, exclusive=true!
+  const spearEss = db.modsByCategory['weapon.spear'].find((m) => m.pool === 'essence')!;
+  assert.ok(spearEss);
+  assert.equal(spearEss.essenceOrigin, 'pob2');
+  assert.equal(spearEss.isExclusiveEssence, true);
+  assert.equal(spearEss.tiers.length, 2);
+  assert.equal(spearEss.tiers[0].name, 'Greater Essence of Flames');
+  assert.equal(spearEss.tiers[1].name, 'Lesser Essence of Flames');
+  assert.equal(computeModRollSummary(spearEss, 82).vMax, 20);
+  assert.equal(calculateFinalWeight(computeModRollSummary(spearEss, 82).vMax, 1.0), 5);
+
+  // Two-Hand Axe gets 2H roll (20-30), Vmax=30!
+  const axeEss = db.modsByCategory['weapon.twoaxe'].find((m) => m.pool === 'essence')!;
+  assert.equal(computeModRollSummary(axeEss, 82).vMax, 30);
+
+  // Gloves Essence Life applies to ALL Defense Subtypes (STR, DEX, INT, STR/DEX, STR/INT, DEX/INT, All)
+  // and is NOT marked exclusive since Base Gloves already has maximum Life
+  const glovesEss = db.modsByCategory['armour.gloves'].find((m) => m.pool === 'essence')!;
+  assert.ok(glovesEss);
+  assert.equal(glovesEss.isExclusiveEssence, false);
+  for (const subtype of ['str', 'dex', 'int', 'str_dex', 'str_int', 'dex_int', 'all'] as const) {
+    assert.equal(isModEligibleForDefense(glovesEss, subtype), true);
+  }
+
+  // PoB2 diagnostics accurately report resolved, unresolved, and unrecognized slot keys
+  const diag = db.repoeDiagnostics?.pob2Essence;
+  assert.ok(diag);
+  assert.equal(diag!.branchUsed, 'dev');
+  assert.equal(diag!.totalEssencesParsed, 2);
+  assert.equal(diag!.resolvedModCount, 4);
+  assert.equal(diag!.unresolvedModCount, 1);
+  assert.deepEqual(diag!.sampleUnresolvedModIds, ['MissingModIdExample']);
+  assert.deepEqual(diag!.unrecognizedSlotKeys, ['FutureSlotXYZ']);
+
+  // Merging user custom mods preserves non-duplicate custom mods and suppresses duplicate of PoB2 Essence mod
+  const duplicateCustom: CustomEssenceMod = {
+    id: 'custom-dup-fire',
+    categoryId: 'weapon.spear',
+    affixType: 'prefix',
+    tradeStatId: 'explicit.stat_extra_fire',
+    tradeStatText: 'Gain #% of Damage as Extra Fire Damage',
+    isRangeMod: false,
+    maxRoll: 20,
+    createdAt: '2026-12-04T00:00:00.000Z',
+  };
+  const uniqueCustom: CustomEssenceMod = {
+    id: 'custom-unique-socket',
+    categoryId: 'weapon.spear',
+    affixType: 'suffix',
+    tradeStatId: 'explicit.stat_socket_eff',
+    tradeStatText: '#% increased Effect of Socketed Augment Items',
+    isRangeMod: false,
+    maxRoll: 10,
+    createdAt: '2026-12-04T00:00:00.000Z',
+  };
+  const merged = mergeCategoryModsWithCustom(db.modsByCategory['weapon.spear'], [
+    duplicateCustom,
+    uniqueCustom,
+  ]);
+  assert.equal(merged.filter((m) => m.pool === 'essence').length, 2); // 1 PoB2 + 1 unique custom (no duplicate!)
+  assert.ok(merged.some((m) => m.id === 'custom-unique-socket'));
+  assert.equal(merged.some((m) => m.id === 'custom-dup-fire'), false);
+});
+
+test('PoB2 Essence: never drops zero-spawn-weight Greater Essence of Battle, merges local+global accuracy tiers, and logs full unresolved/skipped diagnostics', () => {
+  const unresolvedLuaBlocks = Array.from({ length: 12 }, (_, idx) => {
+    const n = idx + 1;
+    return `
+  ["Metadata/Items/Currency/EssenceMissing${n}"] = {
+    name = "Essence of Mystery ${n}",
+    type = "Mystery",
+    tier = 1,
+    tierLevel = 40,
+    mods = { ["Spear"] = "MissingModId_${n}", ["Gloves"] = "MissingModId_${n}" },
+  },`;
+  }).join('\n');
+
+  const pob2Lua = `
+return {
+  ["Metadata/Items/Currency/EssenceBattleLesser"] = {
+    name = "Lesser Essence of Battle",
+    type = "Battle",
+    tier = 1,
+    tierLevel = 15,
+    mods = { ["Spear"] = "LocalIncreasedAccuracyEssence1" },
+  },
+  ["Metadata/Items/Currency/EssenceBattleNormal"] = {
+    name = "Essence of Battle",
+    type = "Battle",
+    tier = 2,
+    tierLevel = 45,
+    mods = { ["Spear"] = "LocalIncreasedAccuracyEssence2" },
+  },
+  ["Metadata/Items/Currency/EssenceBattleGreater"] = {
+    name = "Greater Essence of Battle",
+    type = "Battle",
+    tier = 3,
+    tierLevel = 65,
+    mods = { ["Spear"] = "IncreasedAccuracy7", ["Gloves"] = "IncreasedAccuracy7" },
+  },
+  ["Metadata/Items/Currency/EssenceBattlePerfect"] = {
+    name = "Perfect Essence of Battle",
+    type = "Battle",
+    tier = 4,
+    tierLevel = 78,
+    mods = { ["Spear"] = "SkillLevelsAttackEssenceSpear" },
+  },
+  ["Metadata/Items/Currency/EssenceZeroStat"] = {
+    name = "Essence of Hollow Shell",
+    type = "Hollow",
+    tier = 1,
+    tierLevel = 20,
+    mods = { ["Spear"] = "ZeroValueEssenceMod" },
+  },
+${unresolvedLuaBlocks}
+}
+`;
+
+  const parsedLua = parsePob2EssenceLua(pob2Lua);
+  assert.equal(Object.keys(parsedLua.essences).length, 17);
+  const greaterBattle = Object.values(parsedLua.essences).find(
+    (e) => e.name === 'Greater Essence of Battle'
+  )!;
+  assert.equal(greaterBattle.item_level_restriction, 65);
+  assert.equal(greaterBattle.mods?.['Spear'], 'IncreasedAccuracy7');
+
+  const baseItems: Record<string, any> = {
+    'Metadata/Items/Weapons/OneHandWeapons/Spears/Spear1': {
+      item_class: 'Spear',
+      domain: 'item',
+      name: 'Hardwood Spear',
+      tags: ['spear', 'one_hand_weapon', 'weapon', 'default'],
+      release_state: 'released',
+    },
+  };
+
+  const modsJson: Record<string, any> = {
+    // Base Spear accuracy mod (so Accuracy is a base duplicate, non-exclusive)
+    BaseSpearAccuracy1: {
+      domain: 'item',
+      generation_type: 'prefix',
+      groups: ['LocalAccuracy'],
+      name: 'of Precision',
+      required_level: 10,
+      spawn_weights: [
+        { tag: 'spear', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'local_accuracy_rating', min: 150, max: 300 }],
+    },
+    // Lesser + Normal Essence of Battle use local_accuracy_rating (prefix)
+    LocalIncreasedAccuracyEssence1: {
+      domain: 'item',
+      generation_type: 'prefix',
+      groups: ['LocalAccuracy'],
+      name: 'of Battle',
+      required_level: 1,
+      spawn_weights: [{ tag: 'default', weight: 0 }],
+      stats: [{ id: 'local_accuracy_rating', min: 41, max: 84 }],
+    },
+    LocalIncreasedAccuracyEssence2: {
+      domain: 'item',
+      generation_type: 'prefix',
+      groups: ['LocalAccuracy'],
+      name: 'of Battle',
+      required_level: 1,
+      spawn_weights: [{ tag: 'default', weight: 0 }],
+      stats: [{ id: 'local_accuracy_rating', min: 124, max: 167 }],
+    },
+    // Greater Essence of Battle uses GLOBAL accuracy_rating (suffix) and has 0 spawn_weights!
+    IncreasedAccuracy7: {
+      domain: 'item',
+      generation_type: 'suffix',
+      groups: ['IncreasedAccuracy'],
+      name: 'of the Eagle',
+      required_level: 65,
+      spawn_weights: [
+        { tag: 'spear', weight: 0 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'accuracy_rating', min: 237, max: 346 }],
+    },
+    // Exclusive Perfect Essence mod
+    SkillLevelsAttackEssenceSpear: {
+      domain: 'item',
+      generation_type: 'suffix',
+      groups: ['WeaponAttackSkillLevel'],
+      name: 'of Mastery',
+      required_level: 78,
+      spawn_weights: [{ tag: 'default', weight: 0 }],
+      stats: [{ id: 'attack_skill_gem_level_+', min: 2, max: 2 }],
+    },
+    // Resolved mod with 0-value stats -> skipped with explicit reason
+    ZeroValueEssenceMod: {
+      domain: 'item',
+      generation_type: 'suffix',
+      groups: ['HollowGroup'],
+      name: 'of Nothing',
+      required_level: 1,
+      spawn_weights: [{ tag: 'default', weight: 0 }],
+      stats: [{ id: 'dummy_zero_stat', min: 0, max: 0 }],
+    },
+  };
+
+  const statTranslations = [
+    {
+      ids: ['local_accuracy_rating'],
+      English: [{ string: '{0} to Accuracy Rating', format: ['+#'], condition: [{ min: 1 }] }],
+    },
+    {
+      ids: ['accuracy_rating'],
+      English: [{ string: '{0} to Accuracy Rating', format: ['+#'], condition: [{ min: 1 }] }],
+    },
+    {
+      ids: ['attack_skill_gem_level_+'],
+      English: [{ string: '{0} to Level of all Attack Skills', format: ['+#'], condition: [{ min: 1 }] }],
+    },
+  ];
+
+  const tradeStats = [
+    { id: 'explicit.stat_acc_local', text: '+# to Accuracy Rating', type: 'explicit' },
+    { id: 'explicit.stat_attack_lvl', text: '+# to Level of all Attack Skills', type: 'explicit' },
+  ];
+
+  const db = parseRepoeToDatabase({
+    baseItems,
+    mods: modsJson,
+    statTranslations,
+    pob2Essences: parsedLua.essences,
+    pob2EssenceMeta: {
+      sourceUrl: 'https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/Data/Essence.lua',
+      branchUsed: 'dev',
+      totalEssencesParsed: parsedLua.totalEssencesParsed,
+      totalModMappings: parsedLua.totalModMappings,
+    },
+    tradeStats,
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+
+  const spearEssences = db.modsByCategory['weapon.spear'].filter((m) => m.pool === 'essence');
+  assert.equal(spearEssences.length, 2);
+
+  // Merged Accuracy Rating mod must keep ALL 3 tiers (Lesser 41-84, Normal 124-167, Greater 237-346)
+  const accEssence = spearEssences.find((m) => m.text === '+# to Accuracy Rating')!;
+  assert.ok(accEssence);
+  assert.equal(accEssence.tiers.length, 3);
+  assert.equal(accEssence.isExclusiveEssence, false);
+  const accSummary = computeModRollSummary(accEssence, 82);
+  assert.equal(accSummary.vMax, 346);
+  assert.ok(accEssence.tiers.some((t) => t.name.includes('Greater Essence of Battle')));
+  assert.ok(accEssence.tiers.some((t) => t.name.includes('Essence of Battle')));
+  assert.ok(accEssence.tiers.some((t) => t.name.includes('Lesser Essence of Battle')));
+
+  // Perfect Essence of Battle (+2 Attack Skills) is exclusive
+  const skillEssence = spearEssences.find((m) => m.text.includes('Level of all Attack Skills'))!;
+  assert.ok(skillEssence);
+  assert.equal(skillEssence.isExclusiveEssence, true);
+
+  // Diagnostics must list ALL 12 unique unresolved ModIds (not truncated to 10) with essence names + skipped entry
+  const diag = db.repoeDiagnostics?.pob2Essence;
+  assert.ok(diag);
+  const unresolvedEntries = diag!.unresolvedEntries ?? [];
+  const skippedEntries = diag!.skippedEntries ?? [];
+  assert.equal(unresolvedEntries.length, 12);
+  assert.equal(diag!.unresolvedModCount, 24); // 12 unique ModIds × 2 slots (Spear + Gloves)
+  assert.ok(
+    unresolvedEntries.some(
+      (u) => u.modId === 'MissingModId_12' && u.essenceNames.includes('Essence of Mystery 12')
+    )
+  );
+  assert.equal(skippedEntries.length, 1);
+  assert.equal(skippedEntries[0].modId, 'ZeroValueEssenceMod');
+  assert.ok(skippedEntries[0].reason.includes('values are 0'));
+});
+
+test('Pseudo Total Resistances: injection, dual weights, fallback vs pseudo Trade expansion, double-count detection, and uncapped N', () => {
+  const starter = createStarterDatabase();
+
+  // 1. Gloves have Fire/Cold/Lightning (45%) and Chaos (27%) base suffixes -> injects 2 PSEUDO rows
+  const glovesPseudo = buildPseudoResistanceMods({
+    categoryId: 'armour.gloves',
+    categoryMods: starter.modsByCategory['armour.gloves'],
+    maxIlvl: 82,
+    tradeStats: starter.tradeStats,
+  });
+  assert.equal(glovesPseudo.length, 2);
+  const totalEle = glovesPseudo.find((m) => m.pseudoKind === 'total_ele_res')!;
+  const totalAll = glovesPseudo.find((m) => m.pseudoKind === 'total_all_res')!;
+  assert.equal(totalEle.pseudoMeta?.vMaxEle, 45);
+  assert.equal(totalAll.pseudoMeta?.vMaxEle, 45);
+  assert.equal(totalAll.pseudoMeta?.vMaxChaos, 27);
+  assert.equal(calculateFinalWeight(45, 1), 2.222);
+  assert.equal(calculateFinalWeight(27, 1), 3.704);
+
+  // 2. Bows cannot roll resistances -> injects 0 PSEUDO rows
+  const bowPseudo = buildPseudoResistanceMods({
+    categoryId: 'weapon.bow',
+    categoryMods: starter.modsByCategory['weapon.bow'],
+    maxIlvl: 82,
+    tradeStats: starter.tradeStats,
+  });
+  assert.equal(bowPseudo.length, 0);
+
+  // 3. Fallback expansion (no pseudo.* entries in Trade stats) expands explicit + implicit + desecrated + hybrid Ele+Chaos
+  const expandedAll = expandPseudoResistanceFilters({
+    pseudoKind: 'total_all_res',
+    vMaxEle: 45,
+    vMaxChaos: 27,
+    multiplier: 1,
+    tradeStats: [
+      ...starter.tradeStats,
+      { id: 'desecrated.stat_fire_chaos', text: '+#% to Fire and Chaos Resistances', type: 'desecrated' },
+      { id: 'explicit.stat_fire_cold', text: '+#% to Fire and Cold Resistances', type: 'explicit' },
+    ],
+  });
+  const byId = new Map(expandedAll.map((f) => [f.statId, f.weight]));
+  // Explicit single ele + chaos + all ele
+  assert.equal(byId.get('explicit.stat_3372524247'), 2.222); // Fire
+  assert.equal(byId.get('explicit.stat_4220027924'), 2.222); // Cold
+  assert.equal(byId.get('explicit.stat_1671376347'), 2.222); // Lightning
+  assert.equal(byId.get('explicit.stat_2901986750'), 6.666); // All Ele (3 * 2.222)
+  assert.equal(byId.get('explicit.stat_2923486259'), 3.704); // Chaos
+  // Implicit single ele + chaos + all ele
+  assert.equal(byId.get('implicit.stat_3372524247'), 2.222);
+  assert.equal(byId.get('implicit.stat_2923486259'), 3.704);
+  assert.equal(byId.get('implicit.stat_2901986750'), 6.666);
+  // Dual Ele and Ele+Chaos hybrid
+  assert.equal(byId.get('explicit.stat_fire_cold'), 4.444); // 2 * 2.222
+  assert.equal(byId.get('desecrated.stat_fire_chaos'), 5.926); // 2.222 + 3.704
+
+  // 4. When official `pseudo.*` entries exist in tradeStats, prefer them directly
+  const expandedPseudoDirect = expandPseudoResistanceFilters({
+    pseudoKind: 'total_all_res',
+    vMaxEle: 45,
+    vMaxChaos: 27,
+    multiplier: 1,
+    tradeStats: [
+      ...starter.tradeStats,
+      { id: 'pseudo.pseudo_total_elemental_resistance', text: '+#% total Elemental Resistance', type: 'pseudo' },
+      { id: 'pseudo.pseudo_total_chaos_resistance', text: '+#% total Chaos Resistance', type: 'pseudo' },
+    ],
+  });
+  assert.equal(expandedPseudoDirect.length, 2);
+  assert.deepEqual(expandedPseudoDirect, [
+    { statId: 'pseudo.pseudo_total_elemental_resistance', weight: 2.222 },
+    { statId: 'pseudo.pseudo_total_chaos_resistance', weight: 3.704 },
+  ]);
+
+  // 5. Double-counting detection catches individual Fire/Chaos Res alongside total_all_res
+  const fireResMod = starter.modsByCategory['armour.gloves'].find((m) => m.text.includes('Fire Resistance'))!;
+  const chaosResMod = starter.modsByCategory['armour.gloves'].find((m) => m.text.includes('Chaos Resistance'))!;
+  const lifeMod = starter.modsByCategory['armour.gloves'].find((m) => m.text.includes('maximum Life'))!;
+
+  const conflictEle = detectResistanceDoubleCounting([{ mod: totalEle }, { mod: chaosResMod }, { mod: lifeMod }]);
+  assert.equal(conflictEle.hasConflict, false); // Chaos does NOT overlap with Elemental-only pseudo
+
+  const conflictAll = detectResistanceDoubleCounting([{ mod: totalAll }, { mod: fireResMod }, { mod: chaosResMod }, { mod: lifeMod }]);
+  assert.equal(conflictAll.hasConflict, true);
+  assert.deepEqual(conflictAll.overlappingModIds.sort(), [fireResMod.id, chaosResMod.id].sort());
+
+  // 6. Uncapped N when a Pseudo Resistance mod is selected (2 checkboxes, targetMatchedMods = 4 -> 400 pts, min = 340)
+  const threshold = calculateWeightedSumThreshold(
+    [1, 1],
+    { targetMatchedMods: 4, targetPerfectionPct: 85, manualMinOverride: '', isMinCleared: false },
+    { pseudoResistanceMultipliers: [1] }
+  );
+  assert.equal(threshold.effectiveN, 4);
+  assert.equal(threshold.isUncappedByPseudo, true);
+  assert.equal(threshold.maxScoreN, 400);
+  assert.equal(threshold.effectiveMin, 340);
+});
+
+test('Armour Defense Filters: category gating, Trade equipment_filters emission, and preset/backup persistence', () => {
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+  const shieldCat = POE2_CATEGORIES.find((c) => c.id === 'armour.shield')!;
+  const focusCat = POE2_CATEGORIES.find((c) => c.id === 'armour.focus')!;
+  const quiverCat = POE2_CATEGORIES.find((c) => c.id === 'armour.quiver')!;
+  const ringCat = POE2_CATEGORIES.find((c) => c.id === 'accessory.ring')!;
+  const spearCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.spear')!;
+
+  assert.equal(isArmourDefenseCategory(glovesCat), true);
+  assert.equal(isArmourDefenseCategory(shieldCat), true);
+  assert.equal(isArmourDefenseCategory(focusCat), true);
+  assert.equal(isArmourDefenseCategory(quiverCat), false);
+  assert.equal(isArmourDefenseCategory(ringCat), false);
+  assert.equal(isArmourDefenseCategory(spearCat), false);
+
+  // Gloves with Min Armour & Min ES -> emits equipment_filters.filters.ar and es, omits ev
+  const payloadWithArmour = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 0.719 }],
+    minWeightSum: 85,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      minArmour: '350',
+      minEvasion: '',
+      minEnergyShield: '120',
+    },
+  });
+  assert.deepEqual(payloadWithArmour.query.filters.equipment_filters, {
+    filters: {
+      ar: { min: 350 },
+      es: { min: 120 },
+    },
+  });
+
+  // Gloves with all defense inputs empty -> omits equipment_filters completely
+  const payloadBlankArmour = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 0.719 }],
+    minWeightSum: 85,
+    filters: { ...DEFAULT_QUICK_FILTERS },
+  });
+  assert.equal(payloadBlankArmour.query.filters.equipment_filters, undefined);
+
+  // Weapons ignore minArmour/minEvasion/minEnergyShield even if populated in state
+  const payloadWeapon = buildTradePayload({
+    category: spearCat,
+    weightedFilters: [{ statId: 'explicit.stat_1509134228', weight: 0.5 }],
+    minWeightSum: 85,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      minArmour: '500',
+      minEnergyShield: '200',
+    },
+  });
+  assert.equal(payloadWeapon.query.filters.equipment_filters, undefined);
+
+  // Legacy preset normalization backfills empty strings for new armour defense fields
+  const normalizedLegacy = normalizeQuickTradeFilters({
+    league: 'Standard',
+    corrupted: 'false',
+  });
+  assert.equal(normalizedLegacy.minArmour, '');
+  assert.equal(normalizedLegacy.minEvasion, '');
+  assert.equal(normalizedLegacy.minEnergyShield, '');
+
+  // Full backup round-trip preserves minArmour / minEvasion / minEnergyShield
+  const backup = createBackupPayload(
+    [],
+    [
+      {
+        id: 'preset-armour-1',
+        folderId: null,
+        name: 'ES/AR Gloves',
+        categoryId: 'armour.gloves',
+        defenseSubtype: 'str_int',
+        maxIlvl: 82,
+        selectedMods: [],
+        threshold: {
+          targetMatchedMods: 4,
+          targetPerfectionPct: 85,
+          manualMinOverride: '',
+          isMinCleared: false,
+        },
+        filters: {
+          ...DEFAULT_QUICK_FILTERS,
+          minArmour: '350',
+          minEvasion: '',
+          minEnergyShield: '120',
+        },
+        tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard',
+        createdAt: '2026-12-04T00:00:00.000Z',
+        updatedAt: '2026-12-04T00:00:00.000Z',
+      },
+    ],
+    {}
+  );
+  const parsedBackup = parseBackupJson(JSON.stringify(backup));
+  assert.equal(parsedBackup.presets[0].filters.minArmour, '350');
+  assert.equal(parsedBackup.presets[0].filters.minEvasion, '');
+  assert.equal(parsedBackup.presets[0].filters.minEnergyShield, '120');
+});
+
+test('Item Rarity and Min Spirit equipment filters: smart category gating, Trade payload schema, and preset/backup persistence', () => {
+  const sceptreCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.sceptre')!;
+  const wandCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.wand')!;
+  const staffCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.staff')!;
+  const bowCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.bow')!;
+  const talismanCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.talisman')!;
+  const chestCat = POE2_CATEGORIES.find((c) => c.id === 'armour.chest')!;
+  const quiverCat = POE2_CATEGORIES.find((c) => c.id === 'armour.quiver')!;
+  const ringCat = POE2_CATEGORIES.find((c) => c.id === 'accessory.ring')!;
+
+  // Category helper gating
+  assert.equal(isAttackWeaponCategory(bowCat), true);
+  assert.equal(isAttackWeaponCategory(talismanCat), true);
+  assert.equal(isAttackWeaponCategory(sceptreCat), false);
+  assert.equal(isAttackWeaponCategory(wandCat), false);
+  assert.equal(isAttackWeaponCategory(staffCat), false);
+
+  assert.equal(hasEquipmentSpiritFilter(sceptreCat), true);
+  assert.equal(hasEquipmentSpiritFilter(chestCat), true);
+  assert.equal(hasEquipmentSpiritFilter(wandCat), false);
+  assert.equal(hasEquipmentSpiritFilter(staffCat), false);
+  assert.equal(hasEquipmentSpiritFilter(bowCat), false);
+  assert.equal(hasEquipmentSpiritFilter(quiverCat), false);
+  assert.equal(hasEquipmentSpiritFilter(ringCat), false);
+
+  // 1. Item Rarity: 'any' omitted; nonunique/rare/magic/normal/unique emitted in type_filters.filters.rarity
+  const anyRarityPayload = buildTradePayload({
+    category: sceptreCat,
+    weightedFilters: [{ statId: 'explicit.stat_1', weight: 1 }],
+    minWeightSum: 85,
+    filters: { ...DEFAULT_QUICK_FILTERS, rarity: 'any' },
+  });
+  assert.equal(anyRarityPayload.query.filters.type_filters.filters.rarity, undefined);
+
+  for (const rarity of ['nonunique', 'rare', 'magic', 'normal', 'unique'] as const) {
+    const p = buildTradePayload({
+      category: sceptreCat,
+      weightedFilters: [{ statId: 'explicit.stat_1', weight: 1 }],
+      minWeightSum: 85,
+      filters: { ...DEFAULT_QUICK_FILTERS, rarity },
+    });
+    assert.deepEqual(p.query.filters.type_filters.filters.rarity, { option: rarity });
+  }
+
+  // 2. Sceptre: emits equipment_filters.filters.spirit, ignores stale minDps/minArmour
+  const sceptrePayload = buildTradePayload({
+    category: sceptreCat,
+    weightedFilters: [{ statId: 'explicit.stat_1', weight: 1 }],
+    minWeightSum: 85,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      rarity: 'rare',
+      minSpirit: '160',
+      minDps: '500',
+      minArmour: '200',
+    },
+  });
+  assert.deepEqual(sceptrePayload.query.filters.equipment_filters, {
+    filters: { spirit: { min: 160 } },
+  });
+  assert.deepEqual(sceptrePayload.query.filters.type_filters.filters.rarity, { option: 'rare' });
+
+  // Sceptre with blank minSpirit -> omits equipment_filters completely
+  const sceptreBlankPayload = buildTradePayload({
+    category: sceptreCat,
+    weightedFilters: [{ statId: 'explicit.stat_1', weight: 1 }],
+    minWeightSum: 85,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSpirit: '', minDps: '500' },
+  });
+  assert.equal(sceptreBlankPayload.query.filters.equipment_filters, undefined);
+
+  // 3. Wand & Staff: omit equipment_filters even if minDps/minSpirit are set
+  for (const casterCat of [wandCat, staffCat]) {
+    const casterPayload = buildTradePayload({
+      category: casterCat,
+      weightedFilters: [{ statId: 'explicit.stat_1', weight: 1 }],
+      minWeightSum: 85,
+      filters: { ...DEFAULT_QUICK_FILTERS, minDps: '400', minSpirit: '100' },
+    });
+    assert.equal(casterPayload.query.filters.equipment_filters, undefined);
+  }
+
+  // 4. Body Armour: emits ar + es + spirit together, omits blank ev
+  const chestPayload = buildTradePayload({
+    category: chestCat,
+    weightedFilters: [{ statId: 'explicit.stat_1', weight: 1 }],
+    minWeightSum: 85,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      rarity: 'nonunique',
+      minArmour: '600',
+      minEvasion: '',
+      minEnergyShield: '250',
+      minSpirit: '50',
+    },
+  });
+  assert.deepEqual(chestPayload.query.filters.equipment_filters, {
+    filters: {
+      ar: { min: 600 },
+      es: { min: 250 },
+      spirit: { min: 50 },
+    },
+  });
+  assert.deepEqual(chestPayload.query.filters.type_filters.filters.rarity, { option: 'nonunique' });
+
+  // 5. Legacy normalization & Backup v2 round-trip preserve rarity and minSpirit
+  const legacyNorm = normalizeQuickTradeFilters({ league: 'Standard' });
+  assert.equal(legacyNorm.rarity, 'any');
+  assert.equal(legacyNorm.minSpirit, '');
+
+  const backup = createBackupPayload(
+    [],
+    [
+      {
+        id: 'preset-sceptre-1',
+        folderId: null,
+        name: 'Minion Sceptre',
+        categoryId: 'weapon.sceptre',
+        defenseSubtype: 'all',
+        maxIlvl: 82,
+        selectedMods: [],
+        threshold: {
+          targetMatchedMods: 4,
+          targetPerfectionPct: 85,
+          manualMinOverride: '',
+          isMinCleared: false,
+        },
+        filters: {
+          ...DEFAULT_QUICK_FILTERS,
+          rarity: 'rare',
+          minSpirit: '180',
+        },
+        tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard',
+        createdAt: '2026-12-05T00:00:00.000Z',
+        updatedAt: '2026-12-05T00:00:00.000Z',
+      },
+    ],
+    {}
+  );
+  const parsedBackup = parseBackupJson(JSON.stringify(backup));
+  assert.equal(parsedBackup.presets[0].filters.rarity, 'rare');
+  assert.equal(parsedBackup.presets[0].filters.minSpirit, '180');
+});
+
+test('PoB2 Talisman slot key maps cleanly when released in RePoE and avoids unrecognized warnings when absent', () => {
+  const pob2Lua = `
+return {
+  ["Metadata/Items/Currency/EssenceSpeedGreater"] = {
+    name = "Greater Essence of Haste",
+    type = "Haste",
+    tier = 3,
+    tierLevel = 65,
+    mods = { ["Spear"] = "LocalAttackSpeedEssence1", ["Talisman"] = "LocalAttackSpeedEssence1" },
+  },
+}
+`;
+  const parsedLua = parsePob2EssenceLua(pob2Lua);
+
+  const modsJson: Record<string, any> = {
+    LocalAttackSpeedEssence1: {
+      domain: 'item',
+      generation_type: 'suffix',
+      groups: ['IncreasedAttackSpeed'],
+      name: 'of Haste',
+      required_level: 65,
+      spawn_weights: [{ tag: 'default', weight: 0 }],
+      stats: [{ id: 'local_attack_speed_+%', min: 16, max: 20 }],
+    },
+    TalismanPhysBase1: {
+      domain: 'item',
+      generation_type: 'prefix',
+      groups: ['LocalPhysicalDamagePercent'],
+      name: 'Tyrannical',
+      required_level: 73,
+      spawn_weights: [
+        { tag: 'talisman', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'local_physical_damage_+%', min: 155, max: 169 }],
+    },
+  };
+
+  const statTranslations = [
+    { ids: ['local_attack_speed_+%'], English: [{ string: '{0}% increased Attack Speed', format: ['#'] }] },
+    { ids: ['local_physical_damage_+%'], English: [{ string: '{0}% increased Physical Damage', format: ['#'] }] },
+  ];
+
+  // Case A: RePoE base_items.min.json has a released Talisman -> maps Base + Essence cleanly with 0 unrecognized slots
+  const dbWithTalisman = parseRepoeToDatabase({
+    baseItems: {
+      Spear1: {
+        item_class: 'Spear',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['spear', 'one_hand_weapon', 'weapon', 'default'],
+      },
+      Talisman1: {
+        item_class: 'Talisman',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['talisman', 'two_hand_weapon', 'weapon', 'default'],
+      },
+    },
+    mods: modsJson,
+    statTranslations,
+    pob2Essences: parsedLua.essences,
+    pob2EssenceMeta: {
+      sourceUrl: 'https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/Data/Essence.lua',
+      branchUsed: 'dev',
+      totalEssencesParsed: parsedLua.totalEssencesParsed,
+      totalModMappings: parsedLua.totalModMappings,
+    },
+    tradeStats: [],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+  assert.deepEqual(dbWithTalisman.repoeDiagnostics?.pob2Essence?.unrecognizedSlotKeys, []);
+  const talismanMods = dbWithTalisman.modsByCategory['weapon.talisman'] ?? [];
+  assert.ok(talismanMods.some((m) => m.pool === 'base' && m.text.includes('Physical Damage')));
+  assert.ok(talismanMods.some((m) => m.pool === 'essence' && m.text.includes('Attack Speed')));
+
+  // Case B: RePoE base_items.min.json has NO released Talisman -> 0 unrecognized slot keys AND no ghost Talisman category
+  const dbWithoutTalisman = parseRepoeToDatabase({
+    baseItems: {
+      Spear1: {
+        item_class: 'Spear',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['spear', 'one_hand_weapon', 'weapon', 'default'],
+      },
+    },
+    mods: modsJson,
+    statTranslations,
+    pob2Essences: parsedLua.essences,
+    pob2EssenceMeta: {
+      sourceUrl: 'https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/Data/Essence.lua',
+      branchUsed: 'dev',
+      totalEssencesParsed: parsedLua.totalEssencesParsed,
+      totalModMappings: parsedLua.totalModMappings,
+    },
+    tradeStats: [],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+  assert.deepEqual(dbWithoutTalisman.repoeDiagnostics?.pob2Essence?.unrecognizedSlotKeys, []);
+  assert.equal((dbWithoutTalisman.modsByCategory['weapon.talisman'] ?? []).length, 0);
+  assert.equal(dbWithoutTalisman.categories.some((c) => c.id === 'weapon.talisman'), false);
+});
+
+test('duplicate identical-label Trade stats (#% increased Spirit) preserve all candidates and disambiguate local Sceptre vs global', () => {
+  // 1. Official Plan B JSON with TWO identical-text `#% increased Spirit` explicit entries (no `(Local)` suffix)
+  const officialJson = JSON.stringify({
+    result: [
+      {
+        id: 'explicit',
+        label: 'Explicit',
+        entries: [
+          { id: 'explicit.stat_3981240776', text: '#% increased Spirit', type: 'explicit' },
+          { id: 'explicit.stat_1423639565', text: '#% increased Spirit', type: 'explicit' },
+          { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },
+        ],
+      },
+      {
+        id: 'desecrated',
+        label: 'Desecrated',
+        entries: [
+          { id: 'desecrated.stat_1423639565', text: '#% increased Spirit', type: 'desecrated' },
+        ],
+      },
+    ],
+  });
+
+  const parsedOfficial = parseTradeStatsJson(officialJson);
+  const officialIndex = buildStatLookupIndex(parsedOfficial.entries);
+  const dupList = officialIndex.byTypeAndNorm.get('explicit::#% increased spirit');
+  assert.ok(dupList);
+  assert.equal(dupList.length, 2);
+  assert.deepEqual(
+    dupList.map((e) => e.id),
+    ['explicit.stat_3981240776', 'explicit.stat_1423639565']
+  );
+
+  const sceptreLocalSpirit: ModDefinition = {
+    id: 'weapon.sceptre::LocalIncreasedSpirit::prefix::base',
+    group: 'LocalIncreasedSpirit',
+    categoryId: 'weapon.sceptre',
+    text: '#% increased Spirit',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_spirit_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 80, values: [{ min: 50, max: 60 }] }],
+  };
+
+  const amuletGlobalSpirit: ModDefinition = {
+    id: 'accessory.amulet::GlobalIncreasedSpirit::prefix::base',
+    group: 'GlobalIncreasedSpirit',
+    categoryId: 'accessory.amulet',
+    text: '#% increased Spirit',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['spirit_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 80, values: [{ min: 15, max: 20 }] }],
+  };
+
+  // Local Sceptre prefers 2nd identical explicit entry; Global Amulet prefers 1st
+  const sceptreMatch = matchModToTradeStat(sceptreLocalSpirit, officialIndex, {});
+  assert.equal(sceptreMatch.statId, 'explicit.stat_1423639565');
+
+  const amuletMatch = matchModToTradeStat(amuletGlobalSpirit, officialIndex, {});
+  assert.equal(amuletMatch.statId, 'explicit.stat_3981240776');
+
+  // findMatchingTradeCandidates returns both explicit IDs in samePoolCandidates (drives `2 IDs` badge)
+  // and includes desecrated after explicit in allSameTextCandidates (drives modal Matching Candidates)
+  const candidates = findMatchingTradeCandidates(
+    sceptreLocalSpirit,
+    officialIndex,
+    sceptreMatch.statId
+  );
+  assert.equal(candidates.samePoolCandidates.length, 2);
+  assert.deepEqual(
+    candidates.samePoolCandidates.map((c) => c.id),
+    ['explicit.stat_3981240776', 'explicit.stat_1423639565']
+  );
+  assert.equal(candidates.allSameTextCandidates.length, 3);
+  assert.equal(candidates.allSameTextCandidates[2].id, 'desecrated.stat_1423639565');
+
+  // Manual override switches 1-click to the other candidate and wins over auto-match
+  const manualOverride = {
+    [sceptreLocalSpirit.id]: {
+      statId: 'explicit.stat_3981240776',
+      statText: '#% increased Spirit',
+    },
+  };
+  const overriddenMatch = matchModToTradeStat(sceptreLocalSpirit, officialIndex, manualOverride);
+  assert.equal(overriddenMatch.statId, 'explicit.stat_3981240776');
+  assert.equal(overriddenMatch.isManual, true);
+
+  // 2. Exiled Exchange 2 stats.ndjson: preserves ALL IDs in trade.ids.explicit arrays & preserves `ref` local hint
+  const ndjson = [
+    JSON.stringify({
+      ref: '#% increased Spirit',
+      matchers: [{ string: '#% increased Spirit' }],
+      trade: { ids: { explicit: ['explicit.stat_3981240776', 'explicit.stat_1423639565'] } },
+    }),
+    JSON.stringify({
+      ref: '#% increased Armour (Local)',
+      matchers: [{ string: '#% increased Armour' }],
+      trade: { ids: { explicit: ['explicit.stat_1062208444'] } },
+    }),
+    JSON.stringify({
+      ref: '#% increased Armour',
+      matchers: [{ string: '#% increased Armour' }],
+      trade: { ids: { explicit: ['explicit.stat_999999999'] } },
+    }),
+  ].join('\n');
+
+  const parsedNdjson = parseTradeStatsJson(ndjson);
+  const ndjsonIndex = buildStatLookupIndex(parsedNdjson.entries);
+  assert.equal(ndjsonIndex.byTypeAndNorm.get('explicit::#% increased spirit')?.length, 2);
+  assert.equal(ndjsonIndex.byId.get('explicit.stat_1062208444')?.ref, '#% increased Armour (Local)');
+  // Local Sceptre with EE2 array picks 2nd entry when no (Local) ref hint exists
+  assert.equal(
+    matchModToTradeStat(sceptreLocalSpirit, ndjsonIndex, {}).statId,
+    'explicit.stat_1423639565'
+  );
+  // Local Armour with explicit (Local) in EE2 `ref` picks the (Local) entry even though it is 1st
+  const localArmourMod: ModDefinition = {
+    id: 'armour.chest::ArmourPct::prefix::base',
+    group: 'ArmourPct',
+    categoryId: 'armour.chest',
+    text: '#% increased Armour',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_physical_damage_reduction_rating_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 80, values: [{ min: 90, max: 110 }] }],
+  };
+  assert.equal(
+    matchModToTradeStat(localArmourMod, ndjsonIndex, {}).statId,
+    'explicit.stat_1062208444'
+  );
+});
+
+test('Required (REQ) + Min supports weighted-only, weighted+REQ, and REQ-only (Mult=0) search modes cleanly', () => {
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+
+  // Mode 2: Weighted + Required (one with min=100, one with blank min) + Open Suffix
+  const weightedAndReq = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [
+      { statId: 'explicit.stat_3299347043', weight: 0.719 },
+      { statId: 'explicit.stat_681332047', weight: 6.25 },
+    ],
+    requiredFilters: [
+      { statId: 'explicit.stat_3299347043', min: 100 },
+      { statId: 'explicit.stat_681332047' },
+    ],
+    minWeightSum: 170,
+    filters: { ...DEFAULT_QUICK_FILTERS, openSuffix: true },
+    emptySuffixStatId: 'pseudo.pseudo_number_of_empty_suffix_mods',
+  });
+
+  assert.equal(weightedAndReq.query.stats.length, 2);
+  assert.equal(weightedAndReq.query.stats[0].type, 'weight');
+  assert.deepEqual(weightedAndReq.query.stats[0].value, { min: 170 });
+  assert.equal(weightedAndReq.query.stats[1].type, 'and');
+  assert.deepEqual(weightedAndReq.query.stats[1].filters, [
+    { id: 'explicit.stat_3299347043', value: { min: 100 } },
+    { id: 'explicit.stat_681332047' },
+    { id: 'pseudo.pseudo_number_of_empty_suffix_mods', value: { min: 1 } },
+  ]);
+  assert.deepEqual(weightedAndReq.sort, { 'statgroup.0': 'desc' });
+
+  // Mode 3: Required ONLY (all selected mods have Mult=0 -> weightedFilters is empty)
+  // Omits statgroup.0 weight group completely and falls back to price ascending sort
+  const reqOnlyPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [],
+    requiredFilters: [{ statId: 'explicit.stat_3299347043', min: 110 }],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, sort: 'weight_desc' },
+  });
+
+  assert.equal(reqOnlyPayload.query.stats.length, 1);
+  assert.equal(reqOnlyPayload.query.stats[0].type, 'and');
+  assert.deepEqual(reqOnlyPayload.query.stats[0].filters, [
+    { id: 'explicit.stat_3299347043', value: { min: 110 } },
+  ]);
+  assert.deepEqual(reqOnlyPayload.sort, { price: 'asc' });
+});
+
+test('Pseudo Total Resistance REQ safety (native pseudo -> AND, fallback -> separate weight sum group) and preset/backup REQ persistence', () => {
+  const starter = createStarterDatabase();
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+
+  // Case A: Fallback Trade stats (no native pseudo resistance stat) -> separate weight constraint group, NOT AND
+  const eleFallbackConstraint = buildPseudoResistanceRequiredConstraint({
+    pseudoKind: 'total_ele_res',
+    reqMin: 80,
+    tradeStats: starter.tradeStats,
+  });
+  assert.ok(eleFallbackConstraint);
+  assert.equal(eleFallbackConstraint.kind, 'group');
+  if (eleFallbackConstraint.kind === 'group') {
+    assert.equal(eleFallbackConstraint.group.type, 'weight');
+    assert.deepEqual(eleFallbackConstraint.group.value, { min: 80 });
+    const fireFilter = eleFallbackConstraint.group.filters.find(
+      (f) => f.id === 'explicit.stat_3372524247'
+    );
+    const allEleFilter = eleFallbackConstraint.group.filters.find(
+      (f) => f.id === 'explicit.stat_2901986750'
+    );
+    const chaosFilter = eleFallbackConstraint.group.filters.find(
+      (f) => f.id === 'explicit.stat_2923486259'
+    );
+    assert.deepEqual(fireFilter?.value, { weight: 1 });
+    assert.deepEqual(allEleFilter?.value, { weight: 3 });
+    assert.equal(chaosFilter, undefined);
+  }
+
+  // Blank reqMin defaults constraint min to 1; total_all_res includes Chaos with weight 1
+  const allFallbackBlankMin = buildPseudoResistanceRequiredConstraint({
+    pseudoKind: 'total_all_res',
+    reqMin: undefined,
+    tradeStats: starter.tradeStats,
+  });
+  assert.ok(allFallbackBlankMin);
+  assert.equal(allFallbackBlankMin.kind, 'group');
+  if (allFallbackBlankMin.kind === 'group') {
+    assert.deepEqual(allFallbackBlankMin.group.value, { min: 1 });
+    const chaosFilter = allFallbackBlankMin.group.filters.find(
+      (f) => f.id === 'explicit.stat_2923486259'
+    );
+    assert.deepEqual(chaosFilter?.value, { weight: 1 });
+  }
+
+  // Emitting into buildTradePayload keeps Weighted Sum at stats[0], regular REQ in stats[1] (AND),
+  // and Pseudo Res REQ constraint in stats[2] (weight)
+  const combinedPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 0.719 }],
+    requiredFilters: [{ statId: 'explicit.stat_3299347043', min: 100 }],
+    extraStatGroups:
+      eleFallbackConstraint && eleFallbackConstraint.kind === 'group'
+        ? [eleFallbackConstraint.group]
+        : [],
+    minWeightSum: 85,
+    filters: { ...DEFAULT_QUICK_FILTERS },
+  });
+  assert.equal(combinedPayload.query.stats.length, 3);
+  assert.equal(combinedPayload.query.stats[0].type, 'weight');
+  assert.equal(combinedPayload.query.stats[1].type, 'and');
+  assert.equal(combinedPayload.query.stats[2].type, 'weight');
+  assert.deepEqual(combinedPayload.query.stats[2].value, { min: 80 });
+
+  // Case B: Native pseudo resistance stat exists -> emitted directly into AND group
+  const nativePseudoStats = [
+    ...starter.tradeStats,
+    {
+      id: 'pseudo.pseudo_total_elemental_resistance',
+      text: '+#% total Elemental Resistance',
+      type: 'pseudo',
+    },
+  ];
+  const eleNativeConstraint = buildPseudoResistanceRequiredConstraint({
+    pseudoKind: 'total_ele_res',
+    reqMin: 95,
+    tradeStats: nativePseudoStats,
+  });
+  assert.deepEqual(eleNativeConstraint, {
+    kind: 'and',
+    filter: { statId: 'pseudo.pseudo_total_elemental_resistance', min: 95 },
+  });
+
+  // Case C: Preset & JSON Backup persistence for required + reqMin + legacy normalization
+  const normalizedSelected = normalizeSavedSelectedMods([
+    { modId: 'mod_a', multiplier: 1.5, required: true, reqMin: '25' },
+    { modId: 'mod_b', multiplier: 0, required: true, reqMin: '' },
+    { modId: 'mod_c', multiplier: 1.0 },
+  ]);
+  assert.deepEqual(normalizedSelected, [
+    { modId: 'mod_a', multiplier: 1.5, required: true, reqMin: '25' },
+    { modId: 'mod_b', multiplier: 0, required: true },
+    { modId: 'mod_c', multiplier: 1.0 },
+  ]);
+
+  const backup = createBackupPayload(
+    [],
+    [
+      {
+        id: 'preset-req-test',
+        name: 'REQ Gloves',
+        folderId: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        categoryId: 'armour.gloves',
+        defenseSubtype: 'str',
+        maxIlvl: 82,
+        selectedMods: normalizedSelected,
+        threshold: {
+          targetMatchedMods: 4,
+          targetPerfectionPct: 85,
+          manualMinOverride: '',
+          isMinCleared: false,
+        },
+        filters: { ...DEFAULT_QUICK_FILTERS, rarity: 'rare' },
+        tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%7D',
+      },
+    ],
+    { 'weapon.sceptre::spirit': { statId: 'explicit.stat_1423639565', statText: '#% increased Spirit' } }
+  );
+
+  const restored = parseBackupJson(JSON.stringify(backup));
+  assert.deepEqual(restored.presets[0].selectedMods, normalizedSelected);
+  assert.equal(restored.manualMappings['weapon.sceptre::spirit']?.statId, 'explicit.stat_1423639565');
+});
+
+test('Nested folder tree: legacy flat migration, recursive counts, indented select options, and backup round-trip', () => {
+  // 1) Legacy flat folders (v1 without parentId/order/icon/color) migrate cleanly
+  const legacyFlat = [
+    { id: 'f-root-1', name: 'Endgame Upgrades', isExpanded: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'f-root-2', name: 'Crafting Bases', isExpanded: false, createdAt: '2026-01-02T00:00:00Z' },
+    // Orphaned parentId should auto-heal to root (null)
+    { id: 'f-orphan', name: 'Orphaned', parentId: 'missing-id', isExpanded: true, createdAt: '2026-01-03T00:00:00Z' },
+  ];
+  const migrated = normalizeFolders(legacyFlat);
+  assert.equal(migrated.length, 3);
+  assert.equal(migrated[0].parentId, null);
+  assert.equal(migrated[0].order, 0);
+  assert.equal(migrated[0].icon, 'folder');
+  assert.equal(migrated[0].color, 'slate');
+  assert.equal(migrated[1].order, 1);
+  assert.equal(migrated[1].isExpanded, false);
+  assert.equal(migrated[2].parentId, null);
+  assert.equal(migrated[2].order, 2);
+
+  // 2) Multi-level hierarchy (4 levels deep) + recursive preset counts + indented select labels
+  const tree: PresetFolder[] = normalizeFolders([
+    { id: 'r1', name: 'Endgame Upgrades', parentId: null, order: 0, icon: 'crown', color: 'gold', isExpanded: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'c1', name: 'Boots & Armour', parentId: 'r1', order: 0, icon: 'shield', color: 'crimson', isExpanded: true, createdAt: '2026-01-01T00:01:00Z' },
+    { id: 'g1', name: 'Crafting', parentId: 'c1', order: 0, icon: 'hammer', color: 'amber', isExpanded: false, createdAt: '2026-01-01T00:02:00Z' },
+    { id: 'gg1', name: 'ES Bases', parentId: 'g1', order: 0, icon: 'gem', color: 'sapphire', isExpanded: true, createdAt: '2026-01-01T00:03:00Z' },
+    { id: 'r2', name: 'League Start', parentId: null, order: 1, icon: 'flame', color: 'emerald', isExpanded: true, createdAt: '2026-01-01T00:04:00Z' },
+  ]);
+
+  assert.equal(getFolderDepth('r1', tree), 1);
+  assert.equal(getFolderDepth('c1', tree), 2);
+  assert.equal(getFolderDepth('g1', tree), 3);
+  assert.equal(getFolderDepth('gg1', tree), MAX_FOLDER_DEPTH);
+  assert.equal(canCreateSubfolder('g1', tree), true);
+  assert.equal(canCreateSubfolder('gg1', tree), false);
+
+  const makePreset = (id: string, name: string, folderId: string | null, order: number): SavedPreset => ({
+    id,
+    name,
+    folderId,
+    order,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    maxIlvl: 82,
+    selectedMods: [],
+    threshold: { targetMatchedMods: 4, targetPerfectionPct: 85, manualMinOverride: '', isMinCleared: false },
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%7D',
+  });
+
+  const presets: SavedPreset[] = [
+    makePreset('p1', 'Root Preset', 'r1', 0),
+    makePreset('p2', 'Deep ES Gloves', 'gg1', 0),
+    makePreset('p3', 'Mid Crafting Boots', 'g1', 0),
+  ];
+
+  const counts = getFolderPresetCounts(tree, presets);
+  assert.deepEqual(counts.get('r1'), { direct: 1, nested: 2, total: 3 });
+  assert.deepEqual(counts.get('c1'), { direct: 0, nested: 2, total: 2 });
+  assert.deepEqual(counts.get('g1'), { direct: 1, nested: 1, total: 2 });
+  assert.deepEqual(counts.get('gg1'), { direct: 1, nested: 0, total: 1 });
+  assert.deepEqual(counts.get('r2'), { direct: 0, nested: 0, total: 0 });
+
+  const flatSelect = flattenFoldersForSelect(tree);
+  assert.deepEqual(
+    flatSelect.map((o) => o.displayLabel),
+    [
+      'Endgame Upgrades',
+      '\u00A0\u00A0↳ Boots & Armour',
+      '\u00A0\u00A0\u00A0\u00A0↳ Crafting',
+      '\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0↳ ES Bases',
+      'League Start',
+    ]
+  );
+
+  // 3) Export & Import .json preserves nested structure, icon, color, isExpanded, and preset order
+  const backup = createBackupPayload(tree, presets, {});
+  const imported = parseBackupJson(JSON.stringify(backup));
+  assert.equal(imported.folders.find((f) => f.id === 'gg1')?.parentId, 'g1');
+  assert.equal(imported.folders.find((f) => f.id === 'c1')?.icon, 'shield');
+  assert.equal(imported.folders.find((f) => f.id === 'c1')?.color, 'crimson');
+  assert.equal(imported.folders.find((f) => f.id === 'g1')?.isExpanded, false);
+
+  // Backwards-compatible v1 backup import migrates flat folders without losing presets
+  const v1Json = JSON.stringify({
+    schemaVersion: 1,
+    exportedAt: '2025-12-01T00:00:00Z',
+    folders: [{ id: 'legacy-1', name: 'Old Folder', isExpanded: true, createdAt: '2025-12-01T00:00:00Z' }],
+    presets: [makePreset('p-old', 'Old Gloves', 'legacy-1', 0)],
+    manualMappings: {},
+  });
+  const importedV1 = parseBackupJson(v1Json);
+  assert.equal(importedV1.folders[0].parentId, null);
+  assert.equal(importedV1.folders[0].icon, 'folder');
+  assert.equal(importedV1.folders[0].color, 'slate');
+  assert.equal(importedV1.presets[0].folderId, 'legacy-1');
+});
+
+test('Folder & Preset DnD operations enforce cycle/depth protection, reorder accurately, and support safe folder delete strategies', () => {
+  const initialFolders: PresetFolder[] = normalizeFolders([
+    { id: 'a', name: 'A', parentId: null, order: 0, isExpanded: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'a1', name: 'A1', parentId: 'a', order: 0, isExpanded: true, createdAt: '2026-01-01T00:01:00Z' },
+    { id: 'a2', name: 'A2', parentId: 'a1', order: 0, isExpanded: true, createdAt: '2026-01-01T00:02:00Z' },
+    { id: 'b', name: 'B', parentId: null, order: 1, isExpanded: false, createdAt: '2026-01-01T00:03:00Z' },
+    { id: 'b1', name: 'B1', parentId: 'b', order: 0, isExpanded: true, createdAt: '2026-01-01T00:04:00Z' },
+  ]);
+
+  // Cycle protection: cannot drop 'a' into itself or descendants 'a1' / 'a2'
+  assert.equal(canDropFolder(initialFolders, 'a', { type: 'inside', targetId: 'a' }), false);
+  assert.equal(canDropFolder(initialFolders, 'a', { type: 'inside', targetId: 'a1' }), false);
+  assert.equal(canDropFolder(initialFolders, 'a', { type: 'inside', targetId: 'a2' }), false);
+
+  // Depth protection: 'b' has subtree height 2 ('b' -> 'b1'), 'a2' is at depth 3 -> 3 + 2 = 5 > 4 -> BLOCKED!
+  assert.equal(canDropFolder(initialFolders, 'b', { type: 'inside', targetId: 'a2' }), false);
+  // Leaf 'b1' (height 1) into 'a2' (depth 3) -> 3 + 1 = 4 <= 4 -> ALLOWED!
+  assert.equal(canDropFolder(initialFolders, 'b1', { type: 'inside', targetId: 'a2' }), true);
+  // 'b' (height 2) into 'a1' (depth 2) -> 2 + 2 = 4 <= 4 -> ALLOWED!
+  assert.equal(canDropFolder(initialFolders, 'b', { type: 'inside', targetId: 'a1' }), true);
+
+  // Nesting 'a2' inside collapsed 'b' auto-expands 'b'
+  const nestedInB = moveFolder(initialFolders, 'a2', { type: 'inside', targetId: 'b' });
+  assert.equal(nestedInB.find((f) => f.id === 'a2')?.parentId, 'b');
+  assert.equal(nestedInB.find((f) => f.id === 'b')?.isExpanded, true);
+
+  // Un-nesting 'a2' back to Root (top)
+  const backToRoot = moveFolder(nestedInB, 'a2', { type: 'root-top' });
+  assert.equal(backToRoot.find((f) => f.id === 'a2')?.parentId, null);
+  assert.deepEqual(
+    getChildFolders(null, backToRoot).map((f) => f.id),
+    ['a2', 'a', 'b']
+  );
+
+  // Reordering sibling root folders: move 'a2' after 'b'
+  const reorderedRoots = moveFolder(backToRoot, 'a2', { type: 'after', targetId: 'b' });
+  assert.deepEqual(
+    getChildFolders(null, reorderedRoots).map((f) => f.id),
+    ['a', 'b', 'a2']
+  );
+
+  // Preset DnD: reorder within same folder and move across folders
+  const makePreset = (id: string, folderId: string | null, order: number): SavedPreset => ({
+    id,
+    name: id,
+    folderId,
+    order,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    maxIlvl: 82,
+    selectedMods: [],
+    threshold: { targetMatchedMods: 4, targetPerfectionPct: 85, manualMinOverride: '', isMinCleared: false },
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%7D',
+  });
+
+  const initialPresets = [
+    makePreset('p1', 'a', 0),
+    makePreset('p2', 'a', 1),
+    makePreset('p3', 'a', 2),
+    makePreset('p4', 'b1', 0),
+  ];
+
+  const reorderedPresets = movePreset(initialPresets, initialFolders, 'p3', {
+    type: 'before',
+    targetPresetId: 'p1',
+  });
+  assert.deepEqual(
+    getPresetsInFolder('a', reorderedPresets, initialFolders).map((p) => p.id),
+    ['p3', 'p1', 'p2']
+  );
+
+  const movedCrossFolder = movePreset(reorderedPresets, initialFolders, 'p1', {
+    type: 'folder',
+    folderId: 'b1',
+  });
+  assert.deepEqual(
+    getPresetsInFolder('b1', movedCrossFolder, initialFolders).map((p) => p.id),
+    ['p4', 'p1']
+  );
+  assert.deepEqual(
+    getPresetsInFolder('a', movedCrossFolder, initialFolders).map((p) => p.id),
+    ['p3', 'p2']
+  );
+
+  // Delete folder strategy A: 'move-to-parent' preserves child folder & presets
+  const movedUp = deleteFolderWithStrategy(initialFolders, initialPresets, 'b', 'move-to-parent');
+  assert.equal(movedUp.folders.some((f) => f.id === 'b'), false);
+  assert.equal(movedUp.folders.find((f) => f.id === 'b1')?.parentId, null);
+  assert.equal(movedUp.presets.find((p) => p.id === 'p4')?.folderId, 'b1');
+
+  const movedRootPresets = deleteFolderWithStrategy(initialFolders, initialPresets, 'a', 'move-to-parent');
+  assert.equal(movedRootPresets.folders.find((f) => f.id === 'a1')?.parentId, null);
+  assert.equal(movedRootPresets.presets.find((p) => p.id === 'p1')?.folderId, null);
+
+  // Delete folder strategy B: 'delete-all' removes folder, all descendants, and contained presets
+  const wiped = deleteFolderWithStrategy(initialFolders, initialPresets, 'b', 'delete-all');
+  assert.equal(wiped.folders.some((f) => f.id === 'b' || f.id === 'b1'), false);
+  assert.equal(wiped.presets.some((p) => p.id === 'p4'), false);
+  assert.equal(wiped.presets.length, 3);
+});
+
+test('36. Initial editor defaults (ilvl 85, N=6, 80%, Online, Non-Unique, active challenge league) & legacy preset preservation', () => {
+  assert.equal(DEFAULT_MAX_ILVL, 85);
+  assert.equal(DEFAULT_THRESHOLD_SETTINGS.targetMatchedMods, 6);
+  assert.equal(DEFAULT_THRESHOLD_SETTINGS.targetPerfectionPct, 80);
+  assert.equal(DEFAULT_QUICK_FILTERS.status, 'online');
+  assert.equal(DEFAULT_QUICK_FILTERS.rarity, 'nonunique');
+  assert.equal(DEFAULT_QUICK_FILTERS.league, DEFAULT_FALLBACK_LEAGUES[0]);
+
+  // Existing saved presets retain their own saved status & rarity (including legacy presets with omitted rarity)
+  const legacyNormalized = normalizeQuickTradeFilters({
+    league: 'Standard',
+    status: 'securable',
+    maxPrice: '10',
+    currency: 'divine',
+  });
+  assert.equal(legacyNormalized.status, 'securable');
+  assert.equal(legacyNormalized.rarity, 'any');
+  assert.equal(legacyNormalized.league, 'Standard');
+
+  const explicitRareNormalized = normalizeQuickTradeFilters({
+    league: 'Forbidden Rites',
+    status: 'any',
+    rarity: 'rare',
+  });
+  assert.equal(explicitRareNormalized.status, 'any');
+  assert.equal(explicitRareNormalized.rarity, 'rare');
+});
+
+test('37. Duplicate Preset smart naming (lowest unused integer) and deep-clone placement', () => {
+  const folders = normalizeFolders([
+    { id: 'f1', name: 'Endgame', parentId: null, order: 0, isExpanded: true, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'f2', name: 'Crafting', parentId: null, order: 1, isExpanded: true, createdAt: '2026-01-01T00:00:01Z' },
+  ]);
+
+  const makePreset = (id: string, name: string, folderId: string | null, order: number): SavedPreset => ({
+    id,
+    name,
+    folderId,
+    order,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    categoryId: 'armour.boots',
+    defenseSubtype: 'str',
+    maxIlvl: 85,
+    selectedMods: [{ modId: 'm1', multiplier: 1.5, required: true, reqMin: '30' }],
+    threshold: { targetMatchedMods: 6, targetPerfectionPct: 80, manualMinOverride: '', isMinCleared: false },
+    filters: { ...DEFAULT_QUICK_FILTERS, maxPrice: '50' },
+    tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites?q=%7B%7D',
+  });
+
+  const pBoots = makePreset('p-boots', 'Boots', 'f1', 0);
+  const pOther = makePreset('p-other', 'Gloves', 'f1', 1);
+
+  // "Boots" -> "Boots 1"
+  assert.equal(suggestDuplicatePresetName('Boots', 'f1', [pBoots, pOther], folders), 'Boots 1');
+
+  // Duplicate into same folder places clone directly after original ("Boots", "Boots 1", "Gloves")
+  const dup1 = duplicatePresetInList([pBoots, pOther], folders, 'p-boots', 'Boots 1', 'f1', 'p-boots-1');
+  assert.ok(dup1.duplicated);
+  assert.equal(dup1.duplicated!.id, 'p-boots-1');
+  assert.deepEqual(
+    getPresetsInFolder('f1', dup1.presets, folders).map((p) => p.name),
+    ['Boots', 'Boots 1', 'Gloves']
+  );
+
+  // Deep clone isolation: mutating duplicate's nested arrays/objects must not mutate original
+  dup1.duplicated!.selectedMods[0].multiplier = 9.9;
+  dup1.duplicated!.filters.maxPrice = '999';
+  assert.equal(pBoots.selectedMods[0].multiplier, 1.5);
+  assert.equal(pBoots.filters.maxPrice, '50');
+
+  // When "Boots 1" exists (or when duplicating "Boots 1"), proposes "Boots 2"
+  assert.equal(suggestDuplicatePresetName('Boots', 'f1', dup1.presets, folders), 'Boots 2');
+  assert.equal(suggestDuplicatePresetName('Boots 1', 'f1', dup1.presets, folders), 'Boots 2');
+
+  // Gap-filling: if "Boots 2" exists but "Boots 1" does not, lowest unused integer is "Boots 1"
+  const pBoots2 = makePreset('p-boots-2', 'Boots 2', 'f1', 1);
+  assert.equal(suggestDuplicatePresetName('Boots 2', 'f1', [pBoots, pBoots2], folders), 'Boots 1');
+
+  // Duplicate across folders appends to destination folder cleanly
+  const dupCross = duplicatePresetInList(dup1.presets, folders, 'p-boots-1', 'Boots 2', 'f2', 'p-boots-2');
+  assert.deepEqual(
+    getPresetsInFolder('f2', dupCross.presets, folders).map((p) => p.name),
+    ['Boots 2']
+  );
+  assert.equal(getPresetsInFolder('f1', dupCross.presets, folders).length, 3);
+});
+
+test('38. Dynamic PoE 2 trade league parsing, SSF filtering, sorting, custom leagues, and Trade URL league substitution', () => {
+  // 1. Official PoE API format with SSF + out-of-order entries + startAt timestamps
+  const officialApiSample = [
+    { id: 'Standard', realm: 'poe2' },
+    { id: 'Hardcore', realm: 'poe2' },
+    { id: 'SSF Standard', realm: 'poe2', rules: [{ id: 'NoParty', name: 'Solo Self-Found' }] },
+    { id: 'HC Dawn of the Hunt', realm: 'poe2', startAt: '2025-04-04T19:00:00Z' },
+    { id: 'Dawn of the Hunt', realm: 'poe2', startAt: '2025-04-04T19:00:00Z' },
+    { id: 'SSF Forbidden Rites', realm: 'poe2' },
+    { id: 'HC Forbidden Rites', realm: 'poe2', startAt: '2026-08-29T19:00:00Z' },
+    { id: 'Forbidden Rites', realm: 'poe2', startAt: '2026-08-29T19:00:00Z' },
+  ];
+  const parsedOfficial = parseLeaguesPayload(officialApiSample);
+  assert.deepEqual(parsedOfficial, [
+    'Forbidden Rites',
+    'Dawn of the Hunt',
+    'HC Forbidden Rites',
+    'HC Dawn of the Hunt',
+    'Standard',
+    'Hardcore',
+  ]);
+  assert.equal(pickDefaultLeague(parsedOfficial), 'Forbidden Rites');
+
+  // 2. Official Trade API /api/trade2/data/leagues format (filters to realm === 'poe2' and strips SSF)
+  const tradeApiSample = JSON.stringify({
+    result: [
+      { id: 'Standard', realm: 'pc', text: 'Standard' },
+      { id: 'Standard', realm: 'poe2', text: 'Standard' },
+      { id: 'Hardcore', realm: 'poe2', text: 'Hardcore' },
+      { id: 'Rise of the Abyssal', realm: 'poe2', text: 'Rise of the Abyssal' },
+      { id: 'HC Rise of the Abyssal', realm: 'poe2', text: 'HC Rise of the Abyssal' },
+      { id: 'SSF Rise of the Abyssal', realm: 'poe2', text: 'SSF Rise of the Abyssal' },
+    ],
+  });
+  const parsedTradeApi = parseLeaguesPayload(tradeApiSample);
+  assert.deepEqual(parsedTradeApi, [
+    'Rise of the Abyssal',
+    'HC Rise of the Abyssal',
+    'Standard',
+    'Hardcore',
+  ]);
+
+  // 3. poe2scout format (array of objects with `value` or plain strings)
+  const scoutParsed = parseLeaguesPayload([
+    { value: 'Standard' },
+    { value: 'Fate of the Vaal' },
+    { value: 'HC Fate of the Vaal' },
+    { value: 'SSF Fate of the Vaal' },
+    { value: 'Hardcore' },
+  ]);
+  assert.deepEqual(scoutParsed, [
+    'Fate of the Vaal',
+    'HC Fate of the Vaal',
+    'Standard',
+    'Hardcore',
+  ]);
+
+  // 4. Fallback to Standard when no challenge league exists
+  assert.equal(pickDefaultLeague(sortTradeLeagues([{ name: 'Hardcore' }, { name: 'Standard' }])), 'Standard');
+
+  // 5. Custom league adds to top & newer challenge league auto-switches on fetch update
+  let state = {
+    fetchedLeagues: ['Dawn of the Hunt', 'HC Dawn of the Hunt', 'Standard', 'Hardcore'],
+    customLeagues: [] as string[],
+    lastDetectedChallenge: 'Dawn of the Hunt' as string | null,
+    updatedAt: null as string | null,
+  };
+  state = addCustomLeagueToState(state, 'Private Guild League');
+  const dropdownWithCustom = buildLeagueDropdownOptions(state.fetchedLeagues, state.customLeagues);
+  assert.equal(dropdownWithCustom[0], 'Private Guild League');
+
+  // Same challenge league fetched -> preserves user's manual selection ('Standard')
+  const sameRes = applyFetchedLeagues(state, 'Standard', [
+    'Dawn of the Hunt',
+    'HC Dawn of the Hunt',
+    'Standard',
+    'Hardcore',
+  ]);
+  assert.equal(sameRes.nextSelectedLeague, 'Standard');
+  assert.equal(sameRes.switchedToNewChallenge, false);
+
+  // Newer challenge league detected -> automatically switches to newest active challenge league
+  const newerRes = applyFetchedLeagues(state, 'Standard', [
+    'Forbidden Rites',
+    'HC Forbidden Rites',
+    'Standard',
+    'Hardcore',
+  ]);
+  assert.equal(newerRes.nextSelectedLeague, 'Forbidden Rites');
+  assert.equal(newerRes.switchedToNewChallenge, true);
+
+  // 6. Dynamic Trade URL league substitution preserves ?q=... payload cleanly
+  const savedUrl =
+    'https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%22query%22%3A%7B%22status%22%3A%7B%22option%22%3A%22online%22%7D%7D%7D';
+  const updatedUrl = replaceTradeUrlLeague(savedUrl, 'Forbidden Rites');
+  assert.equal(
+    updatedUrl,
+    'https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites?q=%7B%22query%22%3A%7B%22status%22%3A%7B%22option%22%3A%22online%22%7D%7D%7D'
+  );
+});
+
+
+
+

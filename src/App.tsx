@@ -1,0 +1,1353 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Database,
+  PanelLeft,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import {
+  CATEGORY_GROUP_LABELS,
+  DEFENSE_SUBTYPES,
+  POE2_CATEGORIES,
+} from './data/categories';
+import { createStarterDatabase } from './data/starterDataset';
+import {
+  CustomEssenceMod,
+  DefenseSubtype,
+  FolderColorId,
+  FolderIconId,
+  ItemCategoryMeta,
+  ManualStatMappings,
+  ModDatabase,
+  ModDefinition,
+  PresetFolder,
+  QuickTradeFilters,
+  SavedPreset,
+  SelectedModConfig,
+  ThresholdSettings,
+  TradeStatEntry,
+  TradeStatGroup,
+  VmaxOverrides,
+} from './types/poe2';
+import {
+  canCreateSubfolder,
+  deleteFolderWithStrategy,
+  duplicatePresetInList,
+  expandFolderAndAncestors,
+  FolderDropTarget,
+  getChildFolders,
+  getPresetsInFolder,
+  moveFolder,
+  movePreset,
+  PresetDropTarget,
+} from './utils/folderTree';
+import {
+  clearDatabaseFromIndexedDB,
+  loadDatabaseFromIndexedDB,
+  saveDatabaseToIndexedDB,
+} from './utils/indexedDb';
+import {
+  StoredLeagueState,
+  addCustomLeagueToState,
+  applyFetchedLeagues,
+  buildLeagueDropdownOptions,
+  fetchActivePoe2Leagues,
+  loadInitialSelectedLeague,
+  loadLeagueState,
+  saveLeagueState,
+} from './utils/leagues';
+import {
+  DEFAULT_MAX_ILVL,
+  DEFAULT_QUICK_FILTERS,
+  DEFAULT_THRESHOLD_SETTINGS,
+  createBackupPayload,
+  loadCustomMods,
+  loadFolders,
+  loadManualMappings,
+  loadPresets,
+  loadVmaxOverrides,
+  mergeCategoryModsWithCustom,
+  normalizeQuickTradeFilters,
+  normalizeSavedSelectedMods,
+  parseBackupJson,
+  saveCustomMods,
+  saveFolders,
+  saveLeague,
+  saveManualMappings,
+  savePresets,
+  saveVmaxOverrides,
+} from './utils/presetsStorage';
+import {
+  buildPseudoResistanceMods,
+  buildPseudoResistanceRequiredConstraint,
+  detectResistanceDoubleCounting,
+  expandPseudoResistanceFilters,
+} from './utils/pseudoResistances';
+import { buildStatLookupIndex, findMatchingTradeCandidates } from './utils/statMatcher';
+import {
+  RequiredFilterEntry,
+  WeightedFilterEntry,
+  buildTradePayload,
+  buildTradeUrl,
+} from './utils/tradeUrlBuilder';
+import {
+  calculateFinalWeight,
+  calculateWeightedSumThreshold,
+  computeModRollSummary,
+  isModEligibleForDefense,
+} from './utils/weightCalculator';
+import { AddCustomModModal } from './components/AddCustomModModal';
+import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
+import { ModListSections } from './components/ModListSections';
+import { PresetsSidebar } from './components/PresetsSidebar';
+import { SavePresetModal } from './components/SavePresetModal';
+import { ResolvedSelectedMod, SelectedModsStrip } from './components/SelectedModsStrip';
+import { StatIdMapperModal } from './components/StatIdMapperModal';
+import { TradeFiltersPanel } from './components/TradeFiltersPanel';
+import { UpdateDatabaseModal } from './components/UpdateDatabaseModal';
+
+function formatUpdatedTimestamp(iso: string | null): string {
+  if (!iso) return 'Built-in sample';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+export default function App() {
+  // Core Database State (IndexedDB backed, defaults immediately to Starter Demo)
+  const [database, setDatabase] = useState<ModDatabase>(() => createStarterDatabase());
+  const [manualMappings, setManualMappings] = useState<ManualStatMappings>(() =>
+    loadManualMappings()
+  );
+  const [customMods, setCustomMods] = useState<CustomEssenceMod[]>(() => loadCustomMods());
+  const [vmaxOverrides, setVmaxOverrides] = useState<VmaxOverrides>(() => loadVmaxOverrides());
+
+  // Active PoE 2 Trade Leagues State (cached + custom leagues persisted in localStorage)
+  const [leagueState, setLeagueState] = useState<StoredLeagueState>(() => loadLeagueState());
+  const [isRefreshingLeagues, setIsRefreshingLeagues] = useState(false);
+  const [leagueFeedback, setLeagueFeedback] = useState<{
+    type: 'success' | 'warning';
+    message: string;
+  } | null>(null);
+
+  // Item & Mod Selection State
+  const [categoryId, setCategoryId] = useState<string>('armour.gloves');
+  const [defenseSubtype, setDefenseSubtype] = useState<DefenseSubtype>('str');
+  const [maxIlvl, setMaxIlvl] = useState<number>(DEFAULT_MAX_ILVL);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedMods, setSelectedMods] = useState<SelectedModConfig[]>([]);
+  const [thresholdSettings, setThresholdSettings] = useState<ThresholdSettings>(
+    DEFAULT_THRESHOLD_SETTINGS
+  );
+  const [quickFilters, setQuickFilters] = useState<QuickTradeFilters>(() => ({
+    ...DEFAULT_QUICK_FILTERS,
+    league: loadInitialSelectedLeague(loadLeagueState()),
+  }));
+
+  // Presets & Folders State
+  const [folders, setFolders] = useState<PresetFolder[]>(() => loadFolders());
+  const [presets, setPresets] = useState<SavedPreset[]>(() => loadPresets());
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [backupStatus, setBackupStatus] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  // Modals State
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [savePresetModalOpen, setSavePresetModalOpen] = useState(false);
+  const [addCustomModModalOpen, setAddCustomModModalOpen] = useState(false);
+  const [bulkPasteModalOpen, setBulkPasteModalOpen] = useState(false);
+  const [mappingMod, setMappingMod] = useState<ModDefinition | null>(null);
+
+  // Hydrate database from IndexedDB on mount
+  useEffect(() => {
+    let active = true;
+    loadDatabaseFromIndexedDB().then((storedDb) => {
+      if (active && storedDb) {
+        setDatabase(storedDb);
+        if (!storedDb.modsByCategory[categoryId] && storedDb.categories[0]) {
+          setCategoryId(storedDb.categories[0].id);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist folders, presets, mappings, and league in localStorage
+  useEffect(() => {
+    saveFolders(folders);
+  }, [folders]);
+
+  useEffect(() => {
+    savePresets(presets);
+  }, [presets]);
+
+  useEffect(() => {
+    saveManualMappings(manualMappings);
+  }, [manualMappings]);
+
+  useEffect(() => {
+    saveCustomMods(customMods);
+  }, [customMods]);
+
+  useEffect(() => {
+    saveVmaxOverrides(vmaxOverrides);
+  }, [vmaxOverrides]);
+
+  useEffect(() => {
+    saveLeague(quickFilters.league);
+  }, [quickFilters.league]);
+
+  useEffect(() => {
+    saveLeagueState(leagueState);
+  }, [leagueState]);
+
+  const availableLeagues = useMemo(
+    () =>
+      buildLeagueDropdownOptions(
+        leagueState.fetchedLeagues,
+        leagueState.customLeagues,
+        quickFilters.league
+      ),
+    [leagueState, quickFilters.league]
+  );
+
+  // Active category metadata
+  const activeCategory: ItemCategoryMeta = useMemo(() => {
+    return (
+      database.categories.find((c) => c.id === categoryId) ??
+      POE2_CATEGORIES.find((c) => c.id === categoryId) ??
+      database.categories[0] ??
+      POE2_CATEGORIES[0]
+    );
+  }, [database.categories, categoryId]);
+
+  // Count of non-duplicate saved custom/essence mods per category for dropdown counts
+  const customModCountByCategory = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const byCat = new Map<string, CustomEssenceMod[]>();
+    for (const cm of customMods) {
+      const list = byCat.get(cm.categoryId);
+      if (list) list.push(cm);
+      else byCat.set(cm.categoryId, [cm]);
+    }
+    for (const [catId, list] of byCat.entries()) {
+      const dbMods = database.modsByCategory[catId] ?? [];
+      const merged = mergeCategoryModsWithCustom(dbMods, list);
+      counts[catId] = merged.length - dbMods.length;
+    }
+    return counts;
+  }, [customMods, database.modsByCategory]);
+
+  // Mods in current category filtered by defense subtype + persisted Custom/Essence mods + virtual Pseudo Total Resistance rows
+  const categoryMods = useMemo(() => {
+    const raw = database.modsByCategory[activeCategory.id] ?? [];
+    const filteredDbMods = activeCategory.hasDefenseSubtypes
+      ? raw.filter((m) => isModEligibleForDefense(m, defenseSubtype))
+      : raw;
+    const pseudoMods = buildPseudoResistanceMods({
+      categoryId: activeCategory.id,
+      categoryMods: filteredDbMods,
+      maxIlvl,
+      tradeStats: database.tradeStats,
+    });
+    const baseWithPseudo = pseudoMods.length > 0 ? [...pseudoMods, ...filteredDbMods] : filteredDbMods;
+    const categoryCustomList = customMods.filter((cm) => cm.categoryId === activeCategory.id);
+    if (categoryCustomList.length === 0) return baseWithPseudo;
+    const selectedIdSet = new Set(selectedMods.map((s) => s.modId));
+    return mergeCategoryModsWithCustom(baseWithPseudo, categoryCustomList, selectedIdSet);
+  }, [
+    database.modsByCategory,
+    database.tradeStats,
+    activeCategory,
+    defenseSubtype,
+    maxIlvl,
+    customMods,
+    selectedMods,
+  ]);
+
+  // Mods filtered by search input
+  const visibleMods = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return categoryMods;
+    return categoryMods.filter(
+      (m) =>
+        m.text.toLowerCase().includes(q) ||
+        (m.poolLabel && m.poolLabel.toLowerCase().includes(q)) ||
+        m.affixType.includes(q)
+    );
+  }, [categoryMods, searchQuery]);
+
+  // O(1) lookup index over imported Trade stats (preserves duplicate identical-label candidates)
+  const statLookupIndex = useMemo(
+    () => buildStatLookupIndex(database.tradeStats),
+    [database.tradeStats]
+  );
+
+  // Lookup maps for O(1) rendering
+  const selectedMap = useMemo(() => {
+    const map = new Map<string, SelectedModConfig>();
+    for (const item of selectedMods) {
+      map.set(item.modId, item);
+    }
+    return map;
+  }, [selectedMods]);
+
+  const categoryModById = useMemo(() => {
+    const map = new Map<string, ModDefinition>();
+    for (const mod of categoryMods) {
+      map.set(mod.id, mod);
+    }
+    return map;
+  }, [categoryMods]);
+
+  // Resolved selected mods for current category & defense base
+  const resolvedSelectedMods: ResolvedSelectedMod[] = useMemo(() => {
+    const result: ResolvedSelectedMod[] = [];
+    for (const sel of selectedMods) {
+      const mod = categoryModById.get(sel.modId);
+      if (!mod) continue;
+      const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
+      if (summary.availableTiers.length === 0) continue;
+      const manual = manualMappings[mod.id];
+      const resolvedStatId = manual?.statId ?? mod.tradeStatId;
+      const duplicateCandidateCount = resolvedStatId
+        ? findMatchingTradeCandidates(mod, statLookupIndex, resolvedStatId).samePoolCandidates.length
+        : 0;
+      result.push({
+        mod,
+        multiplier: sel.multiplier,
+        rawMultiplier: sel.rawMultiplier,
+        required: Boolean(sel.required),
+        reqMin: sel.reqMin ?? '',
+        resolvedStatId,
+        duplicateCandidateCount,
+      });
+    }
+    return result;
+  }, [selectedMods, categoryModById, maxIlvl, manualMappings, vmaxOverrides, statLookupIndex]);
+
+  // Double-counting conflict check for Pseudo Total Resistance vs individual resistance mods
+  const resistanceConflict = useMemo(
+    () => detectResistanceDoubleCounting(resolvedSelectedMods),
+    [resolvedSelectedMods]
+  );
+
+  // Mapped selected mods with Mult > 0 that contribute to Weighted Sum & Top-N Theoretical Max
+  const mappedSelectedEntries = useMemo(() => {
+    return resolvedSelectedMods
+      .map((item) => {
+        if (item.multiplier <= 0) return null;
+        if (item.mod.isPseudo && item.mod.pseudoKind && item.mod.pseudoMeta) {
+          const expanded = expandPseudoResistanceFilters({
+            pseudoKind: item.mod.pseudoKind,
+            vMaxEle: item.mod.pseudoMeta.vMaxEle,
+            vMaxChaos: item.mod.pseudoMeta.vMaxChaos,
+            multiplier: item.multiplier,
+            tradeStats: database.tradeStats,
+          });
+          return {
+            item,
+            isPseudo: true,
+            expandedFilters: expanded,
+            normalFilter: null as null | { statId: string; vMax: number; weight: number; multiplier: number },
+          };
+        }
+        if (!item.resolvedStatId) return null;
+        const summary = computeModRollSummary(item.mod, maxIlvl, vmaxOverrides[item.mod.id]);
+        const weight = calculateFinalWeight(summary.vMax, item.multiplier);
+        if (weight <= 0) return null;
+        return {
+          item,
+          isPseudo: false,
+          expandedFilters: [] as WeightedFilterEntry[],
+          normalFilter: {
+            statId: item.resolvedStatId,
+            vMax: summary.vMax,
+            weight,
+            multiplier: item.multiplier,
+          },
+        };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => {
+        if (!entry) return false;
+        return entry.isPseudo ? entry.expandedFilters.length > 0 : Boolean(entry.normalFilter);
+      });
+  }, [resolvedSelectedMods, database.tradeStats, maxIlvl, vmaxOverrides]);
+
+  // Hard Required (`REQ`) constraints: regular/native-pseudo -> AND group; fallback Pseudo Res -> separate sum weight group
+  const requiredConstraintData = useMemo(() => {
+    const requiredFilters: RequiredFilterEntry[] = [];
+    const extraStatGroups: TradeStatGroup[] = [];
+    let requiredModCount = 0;
+    const requiredOnlyModIds = new Set<string>();
+
+    for (const item of resolvedSelectedMods) {
+      if (!item.required) continue;
+      const trimmedMin = item.reqMin.trim();
+      const parsedMin = trimmedMin !== '' ? Number(trimmedMin) : undefined;
+      const validMin =
+        parsedMin !== undefined && Number.isFinite(parsedMin) && parsedMin >= 0
+          ? parsedMin
+          : undefined;
+
+      if (item.mod.isPseudo && item.mod.pseudoKind) {
+        const constraint = buildPseudoResistanceRequiredConstraint({
+          pseudoKind: item.mod.pseudoKind,
+          reqMin: validMin,
+          tradeStats: database.tradeStats,
+        });
+        if (!constraint) continue;
+        requiredModCount += 1;
+        if (item.multiplier <= 0) requiredOnlyModIds.add(item.mod.id);
+        if (constraint.kind === 'and') {
+          requiredFilters.push(constraint.filter);
+        } else {
+          extraStatGroups.push(constraint.group);
+        }
+      } else if (item.resolvedStatId) {
+        requiredModCount += 1;
+        if (item.multiplier <= 0) requiredOnlyModIds.add(item.mod.id);
+        requiredFilters.push({
+          statId: item.resolvedStatId,
+          ...(validMin !== undefined ? { min: validMin } : {}),
+        });
+      }
+    }
+
+    return {
+      requiredFilters,
+      extraStatGroups,
+      requiredModCount,
+      requiredOnlyCount: requiredOnlyModIds.size,
+    };
+  }, [resolvedSelectedMods, database.tradeStats]);
+
+  // Deduplicate Trade filters cleanly:
+  // - Non-pseudo mods sharing a stat_id (e.g. pure % Phys + hybrid % Phys/Accuracy) combine V_max
+  //   so T1 pure + T1 hybrid contributes sum(multipliers) * 100 points.
+  // - Pseudo Resistance expanded filters emit their exact T1-normalized weights (w_ele, 3*w_ele, w_chaos)
+  //   without duplicating any stat_id.
+  const deduplicatedTradeFilters = useMemo(() => {
+    const normalGrouped = new Map<
+      string,
+      { sumVMax: number; sumMult: number; singleWeight: number; count: number }
+    >();
+    const pseudoMap = new Map<string, number>();
+
+    for (const entry of mappedSelectedEntries) {
+      if (entry.isPseudo) {
+        for (const wf of entry.expandedFilters) {
+          const prev = pseudoMap.get(wf.statId);
+          if (prev === undefined || wf.weight > prev) {
+            pseudoMap.set(wf.statId, wf.weight);
+          }
+        }
+      } else if (entry.normalFilter) {
+        const f = entry.normalFilter;
+        const existing = normalGrouped.get(f.statId);
+        if (existing) {
+          existing.sumVMax += f.vMax;
+          existing.sumMult += f.multiplier;
+          existing.count += 1;
+        } else {
+          normalGrouped.set(f.statId, {
+            sumVMax: f.vMax,
+            sumMult: f.multiplier,
+            singleWeight: f.weight,
+            count: 1,
+          });
+        }
+      }
+    }
+
+    const finalMap = new Map<string, number>();
+    for (const [statId, info] of normalGrouped.entries()) {
+      finalMap.set(
+        statId,
+        info.count === 1 ? info.singleWeight : calculateFinalWeight(info.sumVMax, info.sumMult)
+      );
+    }
+    for (const [statId, weight] of pseudoMap.entries()) {
+      const prev = finalMap.get(statId);
+      if (prev === undefined) {
+        finalMap.set(statId, weight);
+      } else {
+        // Keep combined weight cleanly deduplicated if user intentionally kept both checked
+        finalMap.set(statId, Math.round((prev + weight) * 1000) / 1000);
+      }
+    }
+
+    return Array.from(finalMap.entries()).map(([statId, weight]) => ({ statId, weight }));
+  }, [mappedSelectedEntries]);
+
+  // Weighted Sum threshold calculation (ONLY includes mods with Mult > 0; uncapped up to N=6 when Pseudo Res is weighted)
+  const thresholdCalc = useMemo(() => {
+    const pseudoResistanceMultipliers = mappedSelectedEntries
+      .filter((entry) => entry.isPseudo)
+      .map((entry) => entry.item.multiplier);
+    return calculateWeightedSumThreshold(
+      mappedSelectedEntries.map((entry) => entry.item.multiplier),
+      thresholdSettings,
+      { pseudoResistanceMultipliers }
+    );
+  }, [mappedSelectedEntries, thresholdSettings]);
+
+  // PoE 2 Trade Payload & Direct URL
+  const tradePayload = useMemo(() => {
+    return buildTradePayload({
+      category: activeCategory,
+      weightedFilters: deduplicatedTradeFilters,
+      requiredFilters: requiredConstraintData.requiredFilters,
+      extraStatGroups: requiredConstraintData.extraStatGroups,
+      minWeightSum: thresholdCalc.effectiveMin,
+      filters: quickFilters,
+      emptyPrefixStatId: database.emptyPrefixStatId,
+      emptySuffixStatId: database.emptySuffixStatId,
+    });
+  }, [
+    activeCategory,
+    deduplicatedTradeFilters,
+    requiredConstraintData,
+    thresholdCalc.effectiveMin,
+    quickFilters,
+    database.emptyPrefixStatId,
+    database.emptySuffixStatId,
+  ]);
+
+  const tradeUrl = useMemo(() => {
+    return buildTradeUrl(quickFilters.league, tradePayload);
+  }, [quickFilters.league, tradePayload]);
+
+  const activeMappedCount = mappedSelectedEntries.length + requiredConstraintData.requiredOnlyCount;
+
+  // Matching same-text candidates for the currently open Stat ID Mapper modal
+  const mappingModCandidates = useMemo(() => {
+    if (!mappingMod) return [];
+    const currentId = manualMappings[mappingMod.id]?.statId ?? mappingMod.tradeStatId;
+    return findMatchingTradeCandidates(mappingMod, statLookupIndex, currentId).allSameTextCandidates;
+  }, [mappingMod, manualMappings, statLookupIndex]);
+
+  // Handlers
+  const handleCategoryChange = (newCategoryId: string) => {
+    setCategoryId(newCategoryId);
+    setSelectedMods([]);
+    setSearchQuery('');
+  };
+
+  const handleToggleMod = (modId: string) => {
+    setSelectedMods((prev) => {
+      if (prev.some((m) => m.modId === modId)) {
+        return prev.filter((m) => m.modId !== modId);
+      }
+      return [...prev, { modId, multiplier: 1.0, required: false, reqMin: '' }];
+    });
+  };
+
+  const handleMultiplierChange = (modId: string, rawValue: string) => {
+    const parsed = Number(rawValue);
+    const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+
+    setSelectedMods((prev) => {
+      const exists = prev.some((m) => m.modId === modId);
+      if (exists) {
+        return prev.map((m) =>
+          m.modId === modId ? { ...m, multiplier: numeric, rawMultiplier: rawValue } : m
+        );
+      }
+      // Typing a multiplier on an unselected mod automatically selects it for smooth workflow
+      return [...prev, { modId, multiplier: numeric, rawMultiplier: rawValue, required: false, reqMin: '' }];
+    });
+  };
+
+  const handleToggleRequired = (modId: string) => {
+    setSelectedMods((prev) =>
+      prev.map((m) =>
+        m.modId === modId
+          ? {
+              ...m,
+              required: !m.required,
+            }
+          : m
+      )
+    );
+  };
+
+  const handleReqMinChange = (modId: string, rawValue: string) => {
+    setSelectedMods((prev) =>
+      prev.map((m) =>
+        m.modId === modId
+          ? {
+              ...m,
+              required: true,
+              reqMin: rawValue,
+            }
+          : m
+      )
+    );
+  };
+
+  const handleDatabaseUpdated = async (newDb: ModDatabase) => {
+    await saveDatabaseToIndexedDB(newDb);
+    setDatabase(newDb);
+    if (!newDb.modsByCategory[categoryId] && newDb.categories[0]) {
+      setCategoryId(newDb.categories[0].id);
+      setSelectedMods([]);
+    }
+  };
+
+  const handleResetToStarter = async () => {
+    await clearDatabaseFromIndexedDB();
+    const starter = createStarterDatabase();
+    setDatabase(starter);
+    setCategoryId('armour.gloves');
+    setDefenseSubtype('str');
+    setMaxIlvl(DEFAULT_MAX_ILVL);
+    setSelectedMods([]);
+    setThresholdSettings(DEFAULT_THRESHOLD_SETTINGS);
+    setQuickFilters((prev) => ({
+      ...DEFAULT_QUICK_FILTERS,
+      league: prev.league,
+    }));
+  };
+
+  const showLeagueToast = (type: 'success' | 'warning', message: string, durationMs = 4500) => {
+    setLeagueFeedback({ type, message });
+    window.setTimeout(() => {
+      setLeagueFeedback((current) => (current?.message === message ? null : current));
+    }, durationMs);
+  };
+
+  const handleLeaguesUpdated = (fetchedLeagues: string[], sourceLabel: string) => {
+    const result = applyFetchedLeagues(leagueState, quickFilters.league, fetchedLeagues);
+    setLeagueState(result.nextState);
+    if (result.nextSelectedLeague !== quickFilters.league) {
+      setQuickFilters((prev) => ({ ...prev, league: result.nextSelectedLeague }));
+    }
+    showLeagueToast(
+      'success',
+      result.switchedToNewChallenge
+        ? `Updated ${fetchedLeagues.length} leagues (${sourceLabel}) · switched to ${result.nextSelectedLeague}.`
+        : `Updated ${fetchedLeagues.length} leagues from ${sourceLabel}.`
+    );
+  };
+
+  const handleRefreshLeagues = async () => {
+    setIsRefreshingLeagues(true);
+    try {
+      const res = await fetchActivePoe2Leagues();
+      if (res.leagues && res.leagues.length > 0) {
+        handleLeaguesUpdated(res.leagues, res.sourceLabel ?? 'PoE 2 API');
+      } else {
+        showLeagueToast(
+          'warning',
+          'Auto-refresh blocked by CORS — using cached list. Use "+ Custom league..." or Update Database paste fallback.'
+        );
+      }
+    } finally {
+      setIsRefreshingLeagues(false);
+    }
+  };
+
+  const handleAddCustomLeague = (leagueName: string) => {
+    const clean = leagueName.trim();
+    if (!clean) return;
+    setLeagueState((prev) => addCustomLeagueToState(prev, clean));
+    setQuickFilters((prev) => ({ ...prev, league: clean }));
+    showLeagueToast('success', `Added and selected custom league "${clean}".`, 3000);
+  };
+
+  const handleAssignManualStat = (modId: string, stat: TradeStatEntry) => {
+    setManualMappings((prev) => ({
+      ...prev,
+      [modId]: { statId: stat.id, statText: stat.text },
+    }));
+  };
+
+  const handleClearManualMapping = (modId: string) => {
+    setManualMappings((prev) => {
+      const next = { ...prev };
+      delete next[modId];
+      return next;
+    });
+  };
+
+  // Custom / Essence Mod & Inline Vmax Override Handlers
+  const handleAddCustomMod = (mod: CustomEssenceMod) => {
+    setCustomMods((prev) => [...prev, mod]);
+  };
+
+  const handleBulkImportCustomMods = (importedMods: CustomEssenceMod[]) => {
+    if (importedMods.length === 0) return;
+    setCustomMods((prev) => {
+      const next = [...prev];
+      for (const mod of importedMods) {
+        const existingIdx = next.findIndex(
+          (item) =>
+            item.categoryId === mod.categoryId &&
+            item.affixType === mod.affixType &&
+            item.tradeStatId === mod.tradeStatId
+        );
+        if (existingIdx >= 0) {
+          // Preserve existing ID so any active selections/presets stay linked while updating roll values
+          next[existingIdx] = {
+            ...mod,
+            id: next[existingIdx].id,
+          };
+        } else {
+          next.push(mod);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleDeleteCustomMod = (modId: string) => {
+    setCustomMods((prev) => prev.filter((m) => m.id !== modId));
+    setSelectedMods((prev) => prev.filter((m) => m.modId !== modId));
+    setVmaxOverrides((prev) => {
+      if (!(modId in prev)) return prev;
+      const next = { ...prev };
+      delete next[modId];
+      return next;
+    });
+  };
+
+  const handleSetVmaxOverride = (modId: string, value: number) => {
+    if (!Number.isFinite(value) || value <= 0) return;
+    setVmaxOverrides((prev) => ({
+      ...prev,
+      [modId]: Math.round(value * 1000) / 1000,
+    }));
+  };
+
+  const handleClearVmaxOverride = (modId: string) => {
+    setVmaxOverrides((prev) => {
+      if (!(modId in prev)) return prev;
+      const next = { ...prev };
+      delete next[modId];
+      return next;
+    });
+  };
+
+  // Folder & Preset Handlers
+  const showSidebarToast = (type: 'success' | 'error', message: string, durationMs = 3000) => {
+    setBackupStatus({ type, message });
+    window.setTimeout(() => {
+      setBackupStatus((current) => (current?.message === message ? null : current));
+    }, durationMs);
+  };
+
+  const handleCreateFolder = (name: string, parentId: string | null = null): string => {
+    const id = `folder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const now = new Date().toISOString();
+    setFolders((prev) => {
+      const safeParentId =
+        parentId && prev.some((f) => f.id === parentId) && canCreateSubfolder(parentId, prev)
+          ? parentId
+          : null;
+      const siblingCount = getChildFolders(safeParentId, prev).length;
+      const newFolder: PresetFolder = {
+        id,
+        name,
+        parentId: safeParentId,
+        order: siblingCount,
+        icon: 'folder',
+        color: 'slate',
+        isExpanded: true,
+        createdAt: now,
+      };
+      const withParentExpanded = safeParentId
+        ? expandFolderAndAncestors(prev, safeParentId)
+        : prev;
+      return [...withParentExpanded, newFolder];
+    });
+    return id;
+  };
+
+  const handleUpdateFolder = (
+    folderId: string,
+    patch: { name?: string; icon?: FolderIconId; color?: FolderColorId }
+  ) => {
+    setFolders((prev) =>
+      prev.map((f) =>
+        f.id === folderId
+          ? {
+              ...f,
+              ...(patch.name !== undefined ? { name: patch.name.trim() || f.name } : {}),
+              ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+              ...(patch.color !== undefined ? { color: patch.color } : {}),
+            }
+          : f
+      )
+    );
+  };
+
+  const handleToggleFolder = (folderId: string) => {
+    setFolders((prev) =>
+      prev.map((f) => (f.id === folderId ? { ...f, isExpanded: !f.isExpanded } : f))
+    );
+  };
+
+  const handleDeleteFolder = (
+    folderId: string,
+    strategy: 'move-to-parent' | 'delete-all'
+  ) => {
+    const result = deleteFolderWithStrategy(folders, presets, folderId, strategy);
+    setFolders(result.folders);
+    setPresets(result.presets);
+  };
+
+  const handleMoveFolder = (sourceId: string, target: FolderDropTarget) => {
+    setFolders((prev) => moveFolder(prev, sourceId, target));
+  };
+
+  const handleMovePreset = (presetId: string, target: PresetDropTarget) => {
+    setPresets((prev) => movePreset(prev, folders, presetId, target));
+    if (target.type === 'folder' && target.folderId) {
+      setFolders((prev) => expandFolderAndAncestors(prev, target.folderId!));
+    }
+  };
+
+  const handleSavePreset = (name: string, folderId: string | null) => {
+    const now = new Date().toISOString();
+    const newPreset: SavedPreset = {
+      id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      folderId,
+      order: 0,
+      createdAt: now,
+      updatedAt: now,
+      categoryId: activeCategory.id,
+      defenseSubtype,
+      maxIlvl,
+      selectedMods: normalizeSavedSelectedMods(selectedMods),
+      threshold: { ...thresholdSettings },
+      filters: { ...quickFilters },
+      tradeUrl,
+    };
+    setPresets((prev) => {
+      const existingInFolder = getPresetsInFolder(folderId, prev, folders);
+      const shiftedOrderMap = new Map<string, number>();
+      existingInFolder.forEach((p, idx) => shiftedOrderMap.set(p.id, idx + 1));
+      const updatedPrev = prev.map((p) =>
+        shiftedOrderMap.has(p.id) ? { ...p, order: shiftedOrderMap.get(p.id)! } : p
+      );
+      return [newPreset, ...updatedPrev];
+    });
+    if (folderId) {
+      setFolders((prev) => expandFolderAndAncestors(prev, folderId));
+    }
+  };
+
+  const handleLoadPreset = (preset: SavedPreset) => {
+    setCategoryId(preset.categoryId);
+    setDefenseSubtype(preset.defenseSubtype);
+    setMaxIlvl(preset.maxIlvl);
+    setSelectedMods(
+      normalizeSavedSelectedMods(preset.selectedMods).map((m) => ({
+        modId: m.modId,
+        multiplier: m.multiplier,
+        required: Boolean(m.required),
+        reqMin: m.reqMin ?? '',
+      }))
+    );
+    setThresholdSettings({ ...preset.threshold });
+    setQuickFilters(normalizeQuickTradeFilters(preset.filters));
+    setSearchQuery('');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
+  };
+
+  const handleRenamePreset = (presetId: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    setPresets((prev) =>
+      prev.map((p) =>
+        p.id === presetId ? { ...p, name: trimmed, updatedAt: new Date().toISOString() } : p
+      )
+    );
+  };
+
+  const handleOverwritePreset = (presetId: string) => {
+    const target = presets.find((p) => p.id === presetId);
+    if (!target) return;
+    const now = new Date().toISOString();
+    setPresets((prev) =>
+      prev.map((p) =>
+        p.id === presetId
+          ? {
+              ...p,
+              updatedAt: now,
+              categoryId: activeCategory.id,
+              defenseSubtype,
+              maxIlvl,
+              selectedMods: normalizeSavedSelectedMods(selectedMods),
+              threshold: { ...thresholdSettings },
+              filters: { ...quickFilters },
+              tradeUrl,
+            }
+          : p
+      )
+    );
+    showSidebarToast('success', `Updated "${target.name}" with current setup.`);
+  };
+
+  const handleDuplicatePreset = (
+    sourcePresetId: string,
+    newName: string,
+    targetFolderId: string | null
+  ) => {
+    const result = duplicatePresetInList(
+      presets,
+      folders,
+      sourcePresetId,
+      newName,
+      targetFolderId
+    );
+    if (!result.duplicated) return;
+    setPresets(result.presets);
+    if (result.duplicated.folderId) {
+      setFolders((prev) => expandFolderAndAncestors(prev, result.duplicated!.folderId!));
+    }
+    showSidebarToast('success', `Duplicated preset as "${result.duplicated.name}".`);
+  };
+
+  const handleDeletePreset = (presetId: string) => {
+    setPresets((prev) => prev.filter((p) => p.id !== presetId));
+  };
+
+  const handleExportBackup = () => {
+    const payload = createBackupPayload(
+      folders,
+      presets,
+      manualMappings,
+      customMods,
+      vmaxOverrides
+    );
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `exileweight-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setBackupStatus({ type: 'success', message: 'Backup exported (.json).' });
+    setTimeout(() => setBackupStatus(null), 3000);
+  };
+
+  const handleImportBackup = (rawJson: string) => {
+    try {
+      const imported = parseBackupJson(rawJson);
+      setFolders(imported.folders);
+      setPresets(imported.presets);
+      setManualMappings(imported.manualMappings);
+      if (imported.customMods) {
+        setCustomMods(imported.customMods);
+      }
+      if (imported.vmaxOverrides) {
+        setVmaxOverrides(imported.vmaxOverrides);
+      }
+      const customCount = imported.customMods?.length ?? 0;
+      const overrideCount = Object.keys(imported.vmaxOverrides ?? {}).length;
+      const extras = [
+        customCount > 0 ? `${customCount} custom mods` : '',
+        overrideCount > 0 ? `${overrideCount} Vmax overrides` : '',
+      ].filter(Boolean);
+      setBackupStatus({
+        type: 'success',
+        message: `Imported ${imported.presets.length} presets & ${imported.folders.length} folders${
+          extras.length > 0 ? ` (${extras.join(', ')})` : ''
+        }.`,
+      });
+      setTimeout(() => setBackupStatus(null), 4000);
+    } catch (err) {
+      setBackupStatus({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to import backup file.',
+      });
+    }
+  };
+
+  // Group categories for clean <optgroup> selector
+  const groupedCategories = useMemo(() => {
+    const groups: Array<{ group: ItemCategoryMeta['group']; label: string; items: ItemCategoryMeta[] }> = [
+      { group: 'armour', label: CATEGORY_GROUP_LABELS.armour, items: [] },
+      { group: 'offhand', label: CATEGORY_GROUP_LABELS.offhand, items: [] },
+      { group: 'jewellery', label: CATEGORY_GROUP_LABELS.jewellery, items: [] },
+      { group: 'weapon', label: CATEGORY_GROUP_LABELS.weapon, items: [] },
+    ];
+    for (const cat of database.categories) {
+      const target = groups.find((g) => g.group === cat.group);
+      if (target) target.items.push(cat);
+    }
+    return groups.filter((g) => g.items.length > 0);
+  }, [database.categories]);
+
+  const totalDbMods = useMemo(
+    () => Object.values(database.modsByCategory).reduce((sum, arr) => sum + arr.length, 0),
+    [database.modsByCategory]
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#0c0c0e] text-[#ecebe6]">
+      {/* Top Bar (3-zone contract) */}
+      <header className="sticky top-0 z-30 h-[57px] flex items-center justify-between gap-4 px-4 sm:px-6 bg-[#111116]/95 backdrop-blur-xs border-b border-[#24242f]">
+        {/* Zone 1: Brand + Sidebar Toggle */}
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((prev) => !prev)}
+            aria-label={sidebarOpen ? 'Hide Saved Presets sidebar' : 'Show Saved Presets sidebar'}
+            aria-expanded={sidebarOpen}
+            className="p-1.5 rounded text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] transition-colors cursor-pointer"
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+          <span className="font-display text-lg font-bold tracking-wide text-[#f0e6cc] whitespace-nowrap">
+            ExileWeight
+          </span>
+        </div>
+
+        {/* Zone 2: Quiet Database Status Metadata */}
+        <div className="hidden md:flex items-center gap-2 text-xs text-[#9c9990] truncate">
+          <span className={database.source === 'starter' ? 'text-[#e0b455]' : 'text-[#34d399]'}>
+            {database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">{totalDbMods.toLocaleString()} mods</span>
+          <span aria-hidden="true">·</span>
+          <span>Updated: {formatUpdatedTimestamp(database.updatedAt)}</span>
+        </div>
+
+        {/* Zone 3: Primary Database Action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setUpdateModalOpen(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/50 text-[#f0e6cc] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>Update Database</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Starter Mode Banner */}
+      {database.source === 'starter' && (
+        <div className="px-4 sm:px-6 py-2.5 bg-[#1b170f] border-b border-[#4a3918] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <p className="text-[#e8d6ad]">
+            Starter mode (sample data) — click &lsquo;Update Database&rsquo; to fetch all item types and latest PoE 2 mods.
+          </p>
+          <button
+            type="button"
+            onClick={() => setUpdateModalOpen(true)}
+            className="font-semibold text-[#e0b455] hover:underline cursor-pointer whitespace-nowrap"
+          >
+            Open Update Module
+          </button>
+        </div>
+      )}
+
+      {/* Main Workspace: Collapsible Presets Sidebar + Scrollable Center + Sticky Right Trade Panel */}
+      <div className="flex-1 flex min-w-0">
+        <PresetsSidebar
+          isOpen={sidebarOpen}
+          folders={folders}
+          presets={presets}
+          categories={database.categories}
+          activeLeague={quickFilters.league}
+          backupStatus={backupStatus}
+          onCloseMobile={() => setSidebarOpen(false)}
+          onCreateFolder={handleCreateFolder}
+          onUpdateFolder={handleUpdateFolder}
+          onToggleFolder={handleToggleFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onMoveFolder={handleMoveFolder}
+          onMovePreset={handleMovePreset}
+          onLoadPreset={handleLoadPreset}
+          onRenamePreset={handleRenamePreset}
+          onOverwritePreset={handleOverwritePreset}
+          onDuplicatePreset={handleDuplicatePreset}
+          onDeletePreset={handleDeletePreset}
+          onOpenSavePreset={() => setSavePresetModalOpen(true)}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
+        />
+
+        <main className="flex-1 min-w-0 px-4 sm:px-6 py-5">
+          <div className="max-w-[1380px] mx-auto grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_348px] gap-6 items-start">
+            {/* Left/Center Scrollable Mod Builder */}
+            <div className="min-w-0 space-y-4">
+              {/* Top Item Selection Bar */}
+              <section
+                aria-label="Item Selection Controls"
+                className="rounded-lg border border-[#272731] bg-[#131318] p-4 space-y-3.5"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                  {/* Item Category */}
+                  <div className="lg:col-span-4">
+                    <label htmlFor="item-category-select" className="block text-xs text-[#b7b4aa] mb-1">
+                      Item Category
+                    </label>
+                    <select
+                      id="item-category-select"
+                      value={activeCategory.id}
+                      onChange={(e) => handleCategoryChange(e.target.value)}
+                      className="w-full px-3 py-2 text-sm rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+                    >
+                      {groupedCategories.map((grp) => (
+                        <optgroup key={grp.group} label={grp.label}>
+                          {grp.items.map((cat) => {
+                            const count =
+                              (database.modsByCategory[cat.id] ?? []).length +
+                              (customModCountByCategory[cat.id] ?? 0);
+                            return (
+                              <option key={cat.id} value={cat.id}>
+                                {cat.label} ({count})
+                              </option>
+                            );
+                          })}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Max ilvl Slider + Numeric Input */}
+                  <div className="lg:col-span-4">
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="max-ilvl-number" className="text-xs text-[#b7b4aa] inline-flex items-center gap-1.5">
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-[#c89b3c]" />
+                        <span>Max ilvl</span>
+                      </label>
+                      <input
+                        id="max-ilvl-number"
+                        type="number"
+                        min="1"
+                        max="85"
+                        value={maxIlvl}
+                        onChange={(e) => {
+                          const v = Math.max(1, Math.min(85, Number(e.target.value) || 1));
+                          setMaxIlvl(v);
+                        }}
+                        className="w-14 px-2 py-0.5 text-right text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#e0b455] focus:border-[#c89b3c] focus:outline-none"
+                      />
+                    </div>
+                    <input
+                      aria-label="Max item level slider"
+                      type="range"
+                      min="1"
+                      max="85"
+                      value={maxIlvl}
+                      onChange={(e) => setMaxIlvl(Number(e.target.value))}
+                      className="w-full h-2 rounded-lg appearance-none bg-[#23232e] accent-[#c89b3c] cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Quick Mod Search */}
+                  <div className="sm:col-span-2 lg:col-span-4">
+                    <label htmlFor="mod-search-input" className="block text-xs text-[#b7b4aa] mb-1">
+                      Filter Mods
+                    </label>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-[#7a7870] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="mod-search-input"
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Search life, resistance, attack speed..."
+                        className="w-full pl-8 pr-7 py-2 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          aria-label="Clear mod search"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[#85827a] hover:text-[#ecebe6] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Defense / Base Subtype Selector (Armour & Shields) */}
+                {activeCategory.hasDefenseSubtypes && (
+                  <div className="pt-2.5 border-t border-[#22222c] flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-[#9c9990] mr-1">Defense Base:</span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {DEFENSE_SUBTYPES.map((def) => {
+                        const active = defenseSubtype === def.id;
+                        return (
+                          <button
+                            key={def.id}
+                            type="button"
+                            onClick={() => setDefenseSubtype(def.id)}
+                            aria-pressed={active}
+                            title={def.label}
+                            className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                              active
+                                ? 'bg-[#c89b3c]/20 border-[#c89b3c] text-[#f2e8cf] font-semibold'
+                                : 'bg-[#0e0e13] border-[#262632] text-[#9c9990] hover:text-[#ecebe6] hover:border-[#38384a]'
+                            }`}
+                          >
+                            {def.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Compact Selected Mods Strip */}
+              <SelectedModsStrip
+                selectedItems={resolvedSelectedMods}
+                maxIlvl={maxIlvl}
+                vmaxOverrides={vmaxOverrides}
+                resistanceConflict={resistanceConflict}
+                onUncheckOverlappingResists={() => {
+                  const toRemove = new Set(resistanceConflict.overlappingModIds);
+                  setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
+                }}
+                onMultiplierChange={handleMultiplierChange}
+                onToggleRequired={handleToggleRequired}
+                onReqMinChange={handleReqMinChange}
+                onRemove={handleToggleMod}
+                onClearAll={() => setSelectedMods([])}
+                onOpenMapper={(mod) => setMappingMod(mod)}
+              />
+
+              {/* Vertically Grouped Mod List */}
+              <ModListSections
+                mods={visibleMods}
+                maxIlvl={maxIlvl}
+                categoryLabel={activeCategory.label}
+                essenceSource={database.essenceSource}
+                statIndex={statLookupIndex}
+                selectedMap={selectedMap}
+                manualMappings={manualMappings}
+                vmaxOverrides={vmaxOverrides}
+                onToggleMod={handleToggleMod}
+                onMultiplierChange={handleMultiplierChange}
+                onToggleRequired={handleToggleRequired}
+                onReqMinChange={handleReqMinChange}
+                onOpenMapper={(mod) => setMappingMod(mod)}
+                onOpenAddCustomMod={() => setAddCustomModModalOpen(true)}
+                onOpenBulkPasteModal={() => setBulkPasteModalOpen(true)}
+                onSetVmaxOverride={handleSetVmaxOverride}
+                onClearVmaxOverride={handleClearVmaxOverride}
+                onDeleteCustomMod={handleDeleteCustomMod}
+              />
+            </div>
+
+            {/* Right Sticky Trade Filters & Weighted Sum Column */}
+            <div className="xl:sticky xl:top-[73px] xl:max-h-[calc(100vh-89px)] xl:overflow-y-auto xl:pr-1">
+              <TradeFiltersPanel
+                category={activeCategory}
+                mappedSelectedCount={activeMappedCount}
+                weightedModCount={mappedSelectedEntries.length}
+                requiredModCount={requiredConstraintData.requiredModCount}
+                totalSelectedCount={resolvedSelectedMods.length}
+                thresholdSettings={thresholdSettings}
+                thresholdCalc={thresholdCalc}
+                filters={quickFilters}
+                availableLeagues={availableLeagues}
+                isRefreshingLeagues={isRefreshingLeagues}
+                leagueFeedback={leagueFeedback}
+                hasEmptyPrefixStat={Boolean(database.emptyPrefixStatId)}
+                hasEmptySuffixStat={Boolean(database.emptySuffixStatId)}
+                payload={tradePayload}
+                tradeUrl={tradeUrl}
+                onThresholdChange={(patch) =>
+                  setThresholdSettings((prev) => ({ ...prev, ...patch }))
+                }
+                onFiltersChange={(patch) =>
+                  setQuickFilters((prev) => ({ ...prev, ...patch }))
+                }
+                onRefreshLeagues={handleRefreshLeagues}
+                onAddCustomLeague={handleAddCustomLeague}
+                onOpenSavePreset={() => setSavePresetModalOpen(true)}
+              />
+            </div>
+          </div>
+        </main>
+      </div>
+
+      {/* Modals */}
+      <UpdateDatabaseModal
+        isOpen={updateModalOpen}
+        database={database}
+        manualMappings={manualMappings}
+        onClose={() => setUpdateModalOpen(false)}
+        onDatabaseUpdated={handleDatabaseUpdated}
+        onLeaguesUpdated={handleLeaguesUpdated}
+        onResetToStarter={handleResetToStarter}
+      />
+
+      <StatIdMapperModal
+        mod={mappingMod}
+        currentStatId={
+          mappingMod
+            ? manualMappings[mappingMod.id]?.statId ?? mappingMod.tradeStatId
+            : undefined
+        }
+        isManual={Boolean(mappingMod && manualMappings[mappingMod.id]?.statId)}
+        tradeStats={database.tradeStats}
+        matchingCandidates={mappingModCandidates}
+        onClose={() => setMappingMod(null)}
+        onSelectStat={handleAssignManualStat}
+        onClearManualMapping={handleClearManualMapping}
+      />
+
+      <SavePresetModal
+        isOpen={savePresetModalOpen}
+        folders={folders}
+        category={activeCategory}
+        defenseSubtype={defenseSubtype}
+        maxIlvl={maxIlvl}
+        selectedCount={resolvedSelectedMods.length}
+        onClose={() => setSavePresetModalOpen(false)}
+        onSave={handleSavePreset}
+        onCreateFolder={handleCreateFolder}
+      />
+
+      <AddCustomModModal
+        isOpen={addCustomModModalOpen}
+        category={activeCategory}
+        tradeStats={database.tradeStats}
+        onClose={() => setAddCustomModModalOpen(false)}
+        onAddCustomMod={handleAddCustomMod}
+      />
+
+      <BulkPasteEssenceModal
+        isOpen={bulkPasteModalOpen}
+        category={activeCategory}
+        tradeStats={database.tradeStats}
+        onClose={() => setBulkPasteModalOpen(false)}
+        onImportCustomMods={handleBulkImportCustomMods}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,1089 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpToLine,
+  BookmarkPlus,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderPlus,
+  GripVertical,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  FolderColorId,
+  FolderIconId,
+  ItemCategoryMeta,
+  PresetFolder,
+  SavedPreset,
+} from '../types/poe2';
+import {
+  canCreateSubfolder,
+  canDropFolder,
+  FolderDropTarget,
+  getChildFolders,
+  getDescendantFolderIds,
+  getFolderPresetCounts,
+  getPresetsInFolder,
+  PresetDropTarget,
+} from '../utils/folderTree';
+import { getFolderColorTheme, getFolderIconComponent } from '../utils/folderTheme';
+import { replaceTradeUrlLeague } from '../utils/tradeUrlBuilder';
+import { FolderCustomizeModal } from './FolderCustomizeModal';
+import { DeleteFolderModal } from './DeleteFolderModal';
+import { DuplicatePresetModal } from './DuplicatePresetModal';
+
+const DND_MIME = 'application/x-exileweight-dnd';
+
+type DragItem =
+  | { kind: 'preset'; id: string }
+  | { kind: 'folder'; id: string };
+
+type ActiveDropIndicator =
+  | { kind: 'folder-before'; targetId: string }
+  | { kind: 'folder-after'; targetId: string }
+  | { kind: 'folder-inside'; targetId: string }
+  | { kind: 'folder-root-top' }
+  | { kind: 'folder-root-bottom' }
+  | { kind: 'preset-before'; targetId: string }
+  | { kind: 'preset-after'; targetId: string }
+  | { kind: 'preset-folder'; folderId: string | null };
+
+interface PresetsSidebarProps {
+  isOpen: boolean;
+  folders: PresetFolder[];
+  presets: SavedPreset[];
+  categories: ItemCategoryMeta[];
+  activeLeague: string;
+  backupStatus: { type: 'success' | 'error'; message: string } | null;
+  onCloseMobile: () => void;
+  onCreateFolder: (name: string, parentId?: string | null) => string;
+  onUpdateFolder: (
+    folderId: string,
+    patch: { name?: string; icon?: FolderIconId; color?: FolderColorId }
+  ) => void;
+  onToggleFolder: (folderId: string) => void;
+  onDeleteFolder: (folderId: string, strategy: 'move-to-parent' | 'delete-all') => void;
+  onMoveFolder: (sourceId: string, target: FolderDropTarget) => void;
+  onMovePreset: (presetId: string, target: PresetDropTarget) => void;
+  onLoadPreset: (preset: SavedPreset) => void;
+  onRenamePreset: (presetId: string, newName: string) => void;
+  onOverwritePreset: (presetId: string) => void;
+  onDuplicatePreset: (
+    sourcePresetId: string,
+    newName: string,
+    targetFolderId: string | null
+  ) => void;
+  onDeletePreset: (presetId: string) => void;
+  onOpenSavePreset: () => void;
+  onExportBackup: () => void;
+  onImportBackup: (rawJson: string) => void;
+}
+
+export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
+  isOpen,
+  folders,
+  presets,
+  categories,
+  activeLeague,
+  backupStatus,
+  onCloseMobile,
+  onCreateFolder,
+  onUpdateFolder,
+  onToggleFolder,
+  onDeleteFolder,
+  onMoveFolder,
+  onMovePreset,
+  onLoadPreset,
+  onRenamePreset,
+  onOverwritePreset,
+  onDuplicatePreset,
+  onDeletePreset,
+  onOpenSavePreset,
+  onExportBackup,
+  onImportBackup,
+}) => {
+  const [isCreatingRootFolder, setIsCreatingRootFolder] = useState(false);
+  const [newRootFolderName, setNewRootFolderName] = useState('');
+
+  const [creatingSubfolderParentId, setCreatingSubfolderParentId] = useState<string | null>(null);
+  const [newSubfolderName, setNewSubfolderName] = useState('');
+
+  const [customizingFolderId, setCustomizingFolderId] = useState<string | null>(null);
+  const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
+  const [duplicatingPresetId, setDuplicatingPresetId] = useState<string | null>(null);
+
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [editingPresetName, setEditingPresetName] = useState('');
+
+  const [dragItem, setDragItem] = useState<DragItem | null>(null);
+  const dragItemRef = useRef<DragItem | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<ActiveDropIndicator | null>(null);
+
+  const importInputRef = useRef<HTMLInputElement>(null);
+
+  const folderCounts = useMemo(
+    () => getFolderPresetCounts(folders, presets),
+    [folders, presets]
+  );
+
+  const rootFolders = useMemo(() => getChildFolders(null, folders), [folders]);
+
+  const unfiledPresets = useMemo(
+    () => getPresetsInFolder(null, presets, folders),
+    [presets, folders]
+  );
+
+  const customizingFolder = useMemo(
+    () => folders.find((f) => f.id === customizingFolderId) ?? null,
+    [folders, customizingFolderId]
+  );
+
+  const deletingFolder = useMemo(
+    () => folders.find((f) => f.id === deletingFolderId) ?? null,
+    [folders, deletingFolderId]
+  );
+
+  const duplicatingPreset = useMemo(
+    () => presets.find((p) => p.id === duplicatingPresetId) ?? null,
+    [presets, duplicatingPresetId]
+  );
+
+  const deletingFolderStats = useMemo(() => {
+    if (!deletingFolder) return { parentName: null, subfolderCount: 0, totalPresetCount: 0 };
+    const parent = deletingFolder.parentId
+      ? folders.find((f) => f.id === deletingFolder.parentId) ?? null
+      : null;
+    const descendants = getDescendantFolderIds(deletingFolder.id, folders);
+    const totalPresets = folderCounts.get(deletingFolder.id)?.total ?? 0;
+    return {
+      parentName: parent?.name ?? null,
+      subfolderCount: descendants.size,
+      totalPresetCount: totalPresets,
+    };
+  }, [deletingFolder, folders, folderCounts]);
+
+  const draggedFolder = useMemo(
+    () => (dragItem?.kind === 'folder' ? folders.find((f) => f.id === dragItem.id) ?? null : null),
+    [dragItem, folders]
+  );
+
+  const isDraggingNestedFolder = Boolean(draggedFolder && draggedFolder.parentId !== null);
+
+  const getCategoryLabel = (catId: string) =>
+    categories.find((c) => c.id === catId)?.label ?? catId;
+
+  const parseDraggedItem = (e: React.DragEvent): DragItem | null => {
+    if (dragItemRef.current) return dragItemRef.current;
+    try {
+      const raw = e.dataTransfer.getData(DND_MIME) || e.dataTransfer.getData('text/plain');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<DragItem>;
+      if ((parsed.kind === 'folder' || parsed.kind === 'preset') && typeof parsed.id === 'string') {
+        return { kind: parsed.kind, id: parsed.id };
+      }
+    } catch {
+      // Ignore unparseable external drags
+    }
+    return null;
+  };
+
+  const clearDragState = () => {
+    dragItemRef.current = null;
+    setDragItem(null);
+    setDropIndicator(null);
+  };
+
+  const handleStartDrag = (e: React.DragEvent, item: DragItem) => {
+    e.stopPropagation();
+    dragItemRef.current = item;
+    setDragItem(item);
+    setDropIndicator(null);
+    e.dataTransfer.effectAllowed = 'move';
+    const serialized = JSON.stringify(item);
+    try {
+      e.dataTransfer.setData(DND_MIME, serialized);
+      e.dataTransfer.setData('text/plain', serialized);
+    } catch {
+      // Some environments disallow custom MIME types
+    }
+  };
+
+  const handleCreateRootSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newRootFolderName.trim();
+    if (!trimmed) return;
+    onCreateFolder(trimmed, null);
+    setNewRootFolderName('');
+    setIsCreatingRootFolder(false);
+  };
+
+  const handleCreateSubfolderSubmit = (e: React.FormEvent, parentId: string) => {
+    e.preventDefault();
+    const trimmed = newSubfolderName.trim();
+    if (!trimmed) return;
+    onCreateFolder(trimmed, parentId);
+    setNewSubfolderName('');
+    setCreatingSubfolderParentId(null);
+  };
+
+  const handlePresetRenameSubmit = (e: React.FormEvent, presetId: string) => {
+    e.preventDefault();
+    const trimmed = editingPresetName.trim();
+    if (!trimmed) return;
+    onRenamePreset(presetId, trimmed);
+    setEditingPresetId(null);
+    setEditingPresetName('');
+  };
+
+  const handleDeleteFolderClick = (folder: PresetFolder) => {
+    const descendants = getDescendantFolderIds(folder.id, folders);
+    const totalPresets = folderCounts.get(folder.id)?.total ?? 0;
+    if (descendants.size === 0 && totalPresets === 0) {
+      onDeleteFolder(folder.id, 'delete-all');
+      return;
+    }
+    setDeletingFolderId(folder.id);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onImportBackup(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // Drag handlers for Folder Header
+  const computeFolderHeaderDrop = (
+    e: React.DragEvent,
+    targetFolder: PresetFolder,
+    activeDrag: DragItem
+  ): ActiveDropIndicator | null => {
+    if (activeDrag.kind === 'preset') {
+      return { kind: 'preset-folder', folderId: targetFolder.id };
+    }
+
+    if (activeDrag.id === targetFolder.id) return null;
+
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+
+    const tryInside = (): ActiveDropIndicator | null =>
+      canDropFolder(folders, activeDrag.id, { type: 'inside', targetId: targetFolder.id })
+        ? { kind: 'folder-inside', targetId: targetFolder.id }
+        : null;
+
+    const tryBefore = (): ActiveDropIndicator | null =>
+      canDropFolder(folders, activeDrag.id, { type: 'before', targetId: targetFolder.id })
+        ? { kind: 'folder-before', targetId: targetFolder.id }
+        : null;
+
+    const tryAfter = (): ActiveDropIndicator | null =>
+      canDropFolder(folders, activeDrag.id, { type: 'after', targetId: targetFolder.id })
+        ? { kind: 'folder-after', targetId: targetFolder.id }
+        : null;
+
+    if (relY < 0.25) {
+      return tryBefore() ?? tryInside();
+    }
+    if (relY > 0.75) {
+      return tryAfter() ?? tryInside();
+    }
+    return tryInside() ?? (relY < 0.5 ? tryBefore() : tryAfter());
+  };
+
+  const handleFolderHeaderDragOver = (e: React.DragEvent, targetFolder: PresetFolder) => {
+    const activeDrag = parseDraggedItem(e);
+    if (!activeDrag) return;
+    e.stopPropagation();
+
+    const nextIndicator = computeFolderHeaderDrop(e, targetFolder, activeDrag);
+    if (!nextIndicator) {
+      e.dataTransfer.dropEffect = 'none';
+      if (
+        dropIndicator &&
+        'targetId' in dropIndicator &&
+        dropIndicator.targetId === targetFolder.id
+      ) {
+        setDropIndicator(null);
+      }
+      return;
+    }
+
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDropIndicator(nextIndicator);
+  };
+
+  const handleFolderHeaderDrop = (e: React.DragEvent, targetFolder: PresetFolder) => {
+    const activeDrag = parseDraggedItem(e);
+    if (!activeDrag) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const computed = computeFolderHeaderDrop(e, targetFolder, activeDrag);
+    if (!computed) {
+      clearDragState();
+      return;
+    }
+
+    if (activeDrag.kind === 'preset') {
+      onMovePreset(activeDrag.id, { type: 'folder', folderId: targetFolder.id });
+    } else if (computed.kind === 'folder-inside') {
+      onMoveFolder(activeDrag.id, { type: 'inside', targetId: targetFolder.id });
+    } else if (computed.kind === 'folder-before') {
+      onMoveFolder(activeDrag.id, { type: 'before', targetId: targetFolder.id });
+    } else if (computed.kind === 'folder-after') {
+      onMoveFolder(activeDrag.id, { type: 'after', targetId: targetFolder.id });
+    }
+
+    clearDragState();
+  };
+
+  // Drag handlers for Preset Card
+  const handlePresetDragOver = (e: React.DragEvent, targetPreset: SavedPreset) => {
+    const activeDrag = parseDraggedItem(e);
+    if (!activeDrag || activeDrag.kind !== 'preset') return;
+    if (activeDrag.id === targetPreset.id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+    setDropIndicator({
+      kind: relY < 0.5 ? 'preset-before' : 'preset-after',
+      targetId: targetPreset.id,
+    });
+  };
+
+  const handlePresetDrop = (e: React.DragEvent, targetPreset: SavedPreset) => {
+    const activeDrag = parseDraggedItem(e);
+    if (!activeDrag || activeDrag.kind !== 'preset') return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (activeDrag.id !== targetPreset.id) {
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      onMovePreset(activeDrag.id, {
+        type: relY < 0.5 ? 'before' : 'after',
+        targetPresetId: targetPreset.id,
+      });
+    }
+    clearDragState();
+  };
+
+  // Root Drop Zone handlers (for un-nesting folders back to top level)
+  const handleRootZoneDragOver = (e: React.DragEvent, position: 'top' | 'bottom') => {
+    const activeDrag = parseDraggedItem(e);
+    if (!activeDrag || activeDrag.kind !== 'folder') return;
+    const dropType = position === 'top' ? 'root-top' : 'root-bottom';
+    if (!canDropFolder(folders, activeDrag.id, { type: dropType })) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    setDropIndicator({
+      kind: position === 'top' ? 'folder-root-top' : 'folder-root-bottom',
+    });
+  };
+
+  const handleRootZoneDrop = (e: React.DragEvent, position: 'top' | 'bottom') => {
+    const activeDrag = parseDraggedItem(e);
+    if (!activeDrag || activeDrag.kind !== 'folder') return;
+    e.preventDefault();
+    e.stopPropagation();
+    onMoveFolder(activeDrag.id, {
+      type: position === 'top' ? 'root-top' : 'root-bottom',
+    });
+    clearDragState();
+  };
+
+  // Unfiled Drop Zone handlers (for presets)
+  const handleUnfiledDragOver = (e: React.DragEvent) => {
+    const activeDrag = parseDraggedItem(e);
+    if (!activeDrag || activeDrag.kind !== 'preset') return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    setDropIndicator({ kind: 'preset-folder', folderId: null });
+  };
+
+  const handleUnfiledDrop = (e: React.DragEvent) => {
+    const activeDrag = parseDraggedItem(e);
+    if (!activeDrag || activeDrag.kind !== 'preset') return;
+    e.preventDefault();
+    e.stopPropagation();
+    onMovePreset(activeDrag.id, { type: 'folder', folderId: null });
+    clearDragState();
+  };
+
+  const renderPresetItem = (preset: SavedPreset) => {
+    const isEditing = editingPresetId === preset.id;
+    const isDraggingThis = dragItem?.kind === 'preset' && dragItem.id === preset.id;
+    const isDropBefore =
+      dropIndicator?.kind === 'preset-before' && dropIndicator.targetId === preset.id;
+    const isDropAfter =
+      dropIndicator?.kind === 'preset-after' && dropIndicator.targetId === preset.id;
+
+    return (
+      <div
+        key={preset.id}
+        data-preset-id={preset.id}
+        draggable={!isEditing}
+        onDragStart={(e) => handleStartDrag(e, { kind: 'preset', id: preset.id })}
+        onDragEnd={clearDragState}
+        onDragOver={(e) => handlePresetDragOver(e, preset)}
+        onDrop={(e) => handlePresetDrop(e, preset)}
+        className={`relative group/preset rounded-md border border-[#24242f] bg-[#16161d] p-2 space-y-1.5 hover:border-[#343445] transition-colors ${
+          isDraggingThis ? 'opacity-45 border-dashed border-[#c89b3c]/60' : ''
+        }`}
+      >
+        {isDropBefore && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-[3px] left-1 right-1 h-[2px] rounded-full bg-[#e0b455] shadow-[0_0_6px_rgba(224,180,85,0.8)] z-10"
+          />
+        )}
+        {isDropAfter && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-[3px] left-1 right-1 h-[2px] rounded-full bg-[#e0b455] shadow-[0_0_6px_rgba(224,180,85,0.8)] z-10"
+          />
+        )}
+
+        {isEditing ? (
+          <form
+            onSubmit={(e) => handlePresetRenameSubmit(e, preset.id)}
+            className="flex items-center gap-1"
+          >
+            <input
+              type="text"
+              autoFocus
+              value={editingPresetName}
+              onChange={(e) => setEditingPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setEditingPresetId(null);
+                  setEditingPresetName('');
+                }
+              }}
+              aria-label={`Rename preset ${preset.name}`}
+              className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-[#0c0c10] border border-[#c89b3c] text-[#ecebe6] focus:outline-none"
+            />
+            <button
+              type="submit"
+              aria-label="Save preset name"
+              className="p-1 text-[#34d399] hover:text-[#6ee7b7] cursor-pointer shrink-0"
+            >
+              <Check className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingPresetId(null);
+                setEditingPresetName('');
+              }}
+              aria-label="Cancel preset rename"
+              className="p-1 text-[#9c9990] hover:text-[#ecebe6] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        ) : (
+          <div className="relative flex items-start gap-1">
+            <div className="flex items-start gap-1 min-w-0 flex-1">
+              <span
+                title="Drag to reorder or move to another folder"
+                aria-hidden="true"
+                className="mt-0.5 text-[#5c5a54] opacity-40 group-hover/preset:opacity-100 group-hover/preset:text-[#9c9990] cursor-grab active:cursor-grabbing shrink-0 transition-opacity"
+              >
+                <GripVertical className="w-3 h-3" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div
+                  className="text-xs font-medium text-[#ecebe6] truncate leading-snug"
+                  title={preset.name}
+                >
+                  {preset.name}
+                </div>
+                <div className="text-[10.5px] text-[#8f8c83] truncate mt-0.5">
+                  {getCategoryLabel(preset.categoryId)} · iLvl {preset.maxIlvl} ·{' '}
+                  {preset.selectedMods.length} {preset.selectedMods.length === 1 ? 'mod' : 'mods'}
+                </div>
+              </div>
+            </div>
+
+            <div className="absolute -right-0.5 -top-0.5 flex items-center gap-0.5 rounded bg-[#14141b]/95 pl-1.5 shadow-[-8px_0_10px_#14141b] opacity-0 group-hover/preset:opacity-100 focus-within:opacity-100 transition-opacity">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPresetId(preset.id);
+                  setEditingPresetName(preset.name);
+                }}
+                aria-label={`Rename preset ${preset.name}`}
+                title="Rename preset"
+                className="p-1 text-[#8f8c83] hover:text-[#e0b455] transition-colors cursor-pointer"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onOverwritePreset(preset.id)}
+                aria-label={`Update preset ${preset.name} with current setup`}
+                title="Update preset with current editor setup"
+                className="p-1 text-[#8f8c83] hover:text-[#34d399] transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDuplicatingPresetId(preset.id)}
+                aria-label={`Duplicate preset ${preset.name}`}
+                title="Duplicate preset"
+                className="p-1 text-[#8f8c83] hover:text-[#60a5fa] transition-colors cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onDeletePreset(preset.id)}
+                aria-label={`Delete preset ${preset.name}`}
+                title="Delete preset"
+                className="p-1 text-[#8f8c83] hover:text-[#f87171] transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => onLoadPreset(preset)}
+            aria-label={`Load preset ${preset.name}`}
+            className="inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded text-[11px] font-medium bg-[#1f1f29] border border-[#2f2f3d] text-[#dcd9d0] hover:border-[#c89b3c]/60 hover:text-[#f5e6c4] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            <span>Load</span>
+          </button>
+
+          <a
+            href={replaceTradeUrlLeague(preset.tradeUrl, activeLeague)}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open Trade for preset ${preset.name}`}
+            title={`Open in PoE 2 Trade (${activeLeague})`}
+            className="inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded text-[11px] font-medium bg-[#c89b3c]/15 border border-[#c89b3c]/40 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors whitespace-nowrap"
+          >
+            <ExternalLink className="w-3 h-3 shrink-0" />
+            <span>Open Trade</span>
+          </a>
+        </div>
+      </div>
+    );
+  };
+
+  const renderFolderNode = (folder: PresetFolder, depth: number) => {
+    const childFolders = getChildFolders(folder.id, folders);
+    const directPresets = getPresetsInFolder(folder.id, presets, folders);
+    const counts = folderCounts.get(folder.id) ?? { direct: 0, nested: 0, total: 0 };
+    const allowSubfolder = canCreateSubfolder(folder.id, folders);
+
+    const theme = getFolderColorTheme(folder.color);
+    const FolderIcon = getFolderIconComponent(folder.icon, folder.isExpanded);
+    const hasAccentColor = Boolean(folder.color && folder.color !== 'slate');
+
+    const isDraggingThis = dragItem?.kind === 'folder' && dragItem.id === folder.id;
+    const isDropBefore =
+      dropIndicator?.kind === 'folder-before' && dropIndicator.targetId === folder.id;
+    const isDropAfter =
+      dropIndicator?.kind === 'folder-after' && dropIndicator.targetId === folder.id;
+    const isDropInsideFolder =
+      dropIndicator?.kind === 'folder-inside' && dropIndicator.targetId === folder.id;
+    const isDropPresetIntoFolder =
+      dropIndicator?.kind === 'preset-folder' && dropIndicator.folderId === folder.id;
+    const isHighlightedTarget = isDropInsideFolder || isDropPresetIntoFolder;
+
+    const countTooltip =
+      counts.nested > 0
+        ? `${counts.direct} direct · ${counts.nested} in subfolders (${counts.total} total)`
+        : `${counts.total} ${counts.total === 1 ? 'preset' : 'presets'}`;
+
+    const isAddingSubfolderHere = creatingSubfolderParentId === folder.id;
+
+    return (
+      <div
+        key={folder.id}
+        data-folder-id={folder.id}
+        data-folder-depth={depth}
+        className="space-y-1"
+      >
+        {/* Folder Row */}
+        <div
+          draggable
+          onDragStart={(e) => handleStartDrag(e, { kind: 'folder', id: folder.id })}
+          onDragEnd={clearDragState}
+          onDragOver={(e) => handleFolderHeaderDragOver(e, folder)}
+          onDrop={(e) => handleFolderHeaderDrop(e, folder)}
+          className={`relative group/folder flex items-center justify-between gap-1 rounded-md px-1.5 py-1 border transition-colors ${
+            isHighlightedTarget
+              ? 'border-[#c89b3c] bg-[#c89b3c]/15'
+              : `border-transparent ${theme.hoverBgClass}`
+          } ${isDraggingThis ? 'opacity-40 border-dashed border-[#c89b3c]/60' : ''}`}
+        >
+          {/* Left Color Accent Bar */}
+          {hasAccentColor && (
+            <span
+              aria-hidden="true"
+              className={`absolute left-0 top-1 bottom-1 w-[2.5px] rounded-full ${theme.accentBarClass}`}
+            />
+          )}
+
+          {/* Horizontal Insertion Indicators for Sibling Reorder */}
+          {isDropBefore && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-[2px] left-1 right-1 h-[2px] rounded-full bg-[#e0b455] shadow-[0_0_6px_rgba(224,180,85,0.8)] z-10"
+            />
+          )}
+          {isDropAfter && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -bottom-[2px] left-1 right-1 h-[2px] rounded-full bg-[#e0b455] shadow-[0_0_6px_rgba(224,180,85,0.8)] z-10"
+            />
+          )}
+
+          <div className="flex items-center gap-1 flex-1 min-w-0">
+            {/* Subtle Drag Handle */}
+            <span
+              title="Drag to reorder or nest folder"
+              aria-hidden="true"
+              className="text-[#5c5a54] opacity-35 group-hover/folder:opacity-100 group-hover/folder:text-[#9c9990] cursor-grab active:cursor-grabbing shrink-0 transition-opacity"
+            >
+              <GripVertical className="w-3 h-3" />
+            </span>
+
+            {/* Collapse/Expand Chevron */}
+            <button
+              type="button"
+              onClick={() => onToggleFolder(folder.id)}
+              aria-expanded={folder.isExpanded}
+              aria-label={`${folder.isExpanded ? 'Collapse' : 'Expand'} folder ${folder.name}`}
+              className="p-0.5 text-[#7a7870] hover:text-[#ecebe6] cursor-pointer shrink-0"
+            >
+              {folder.isExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {/* Clickable Folder Icon -> Opens Customize (Icon & Color) */}
+            <button
+              type="button"
+              onClick={() => setCustomizingFolderId(folder.id)}
+              aria-label={`Customize icon and color for folder ${folder.name}`}
+              title="Customize icon & color"
+              className="p-0.5 rounded hover:bg-[#242432] cursor-pointer shrink-0 transition-colors"
+            >
+              <FolderIcon
+                className={`w-3.5 h-3.5 ${
+                  folder.isExpanded && (!folder.color || folder.color === 'slate')
+                    ? theme.openIconClass
+                    : theme.iconClass
+                }`}
+              />
+            </button>
+
+            {/* Folder Name + Recursive Count */}
+            <button
+              type="button"
+              onClick={() => onToggleFolder(folder.id)}
+              aria-expanded={folder.isExpanded}
+              className="flex items-center gap-1 flex-1 min-w-0 text-left text-xs font-medium text-[#d4d1c8] hover:text-[#f0e6cc] cursor-pointer"
+            >
+              <span className="truncate" title={folder.name}>
+                {folder.name}
+              </span>
+              <span
+                className="text-[10.5px] font-mono text-[#7a7870] shrink-0"
+                title={countTooltip}
+              >
+                ({counts.total})
+              </span>
+            </button>
+          </div>
+
+          {/* Drop Inside hint OR Floating Hover Actions */}
+          {isDropInsideFolder ? (
+            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold bg-[#c89b3c]/25 text-[#f5d07a] border border-[#c89b3c]/60 shrink-0 whitespace-nowrap">
+              Drop inside
+            </span>
+          ) : (
+            <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded bg-[#15151c]/95 pl-2 pr-0.5 py-0.5 shadow-[-8px_0_12px_#15151c] opacity-0 pointer-events-none group-hover/folder:opacity-100 group-hover/folder:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity">
+              {allowSubfolder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingSubfolderParentId(folder.id);
+                    setNewSubfolderName('');
+                    if (!folder.isExpanded) {
+                      onToggleFolder(folder.id);
+                    }
+                  }}
+                  aria-label={`Add subfolder inside ${folder.name}`}
+                  title="Add Subfolder"
+                  className="p-1 rounded text-[#8f8c83] hover:text-[#34d399] hover:bg-[#22222f] cursor-pointer"
+                >
+                  <FolderPlus className="w-3 h-3" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCustomizingFolderId(folder.id)}
+                aria-label={`Edit folder ${folder.name}`}
+                title="Rename & Customize Icon/Color"
+                className="p-1 rounded text-[#8f8c83] hover:text-[#e0b455] hover:bg-[#22222f] cursor-pointer"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteFolderClick(folder)}
+                aria-label={`Delete folder ${folder.name}`}
+                title="Delete folder"
+                className="p-1 rounded text-[#8f8c83] hover:text-[#f87171] hover:bg-[#22222f] cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Inline Subfolder Creation Input */}
+        {isAddingSubfolderHere && (
+          <div className="ml-3 pl-2.5 border-l border-[#262633]">
+            <form
+              onSubmit={(e) => handleCreateSubfolderSubmit(e, folder.id)}
+              className="flex items-center gap-1 py-1"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={newSubfolderName}
+                onChange={(e) => setNewSubfolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setCreatingSubfolderParentId(null);
+                    setNewSubfolderName('');
+                  }
+                }}
+                placeholder="Subfolder name..."
+                aria-label={`New subfolder name inside ${folder.name}`}
+                className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-[#0c0c10] border border-[#c89b3c] text-[#ecebe6] placeholder:text-[#66645e] focus:outline-none"
+              />
+              <button
+                type="submit"
+                aria-label="Confirm create subfolder"
+                className="p-1 rounded bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer shrink-0"
+              >
+                <Check className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingSubfolderParentId(null);
+                  setNewSubfolderName('');
+                }}
+                aria-label="Cancel create subfolder"
+                className="p-1 text-[#9c9990] hover:text-[#ecebe6] cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* Expanded Children (Nested Subfolders + Direct Presets) */}
+        {folder.isExpanded && (
+          <div
+            className="ml-2 pl-2.5 border-l border-[#232330] space-y-1.5"
+            style={{ marginLeft: '10px', paddingLeft: '10px' }}
+          >
+            {childFolders.map((child) => renderFolderNode(child, depth + 1))}
+
+            {directPresets.length > 0 && (
+              <div className="space-y-1.5 pt-0.5">
+                {directPresets.map(renderPresetItem)}
+              </div>
+            )}
+
+            {childFolders.length === 0 && directPresets.length === 0 && !isAddingSubfolderHere && (
+              <p className="text-[11px] text-[#6d6a63] py-0.5 pl-1">Empty folder</p>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const sidebarContent = (
+    <div className="h-full flex flex-col bg-[#111116] border-r border-[#24242f]">
+      {/* Sidebar Header */}
+      <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#22222c]">
+        <h2 className="font-display text-xs font-semibold tracking-wider text-[#e5d8b8] uppercase">
+          Saved Presets
+        </h2>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setIsCreatingRootFolder((prev) => !prev)}
+            aria-label="Create new folder"
+            title="New Root Folder"
+            className="p-1.5 rounded text-[#a8a49a] hover:text-[#e0b455] hover:bg-[#1c1c25] transition-colors cursor-pointer"
+          >
+            <FolderPlus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Close Saved Presets sidebar"
+            className="lg:hidden p-1.5 rounded text-[#a8a49a] hover:text-[#ecebe6] hover:bg-[#1c1c25] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Save Current Button + New Root Folder Input */}
+      <div className="p-3 space-y-2.5 border-b border-[#22222c]">
+        <button
+          type="button"
+          onClick={onOpenSavePreset}
+          className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/45 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <BookmarkPlus className="w-3.5 h-3.5" />
+          <span>Save Current Setup</span>
+        </button>
+
+        {isCreatingRootFolder && (
+          <form onSubmit={handleCreateRootSubmit} className="flex items-center gap-1.5">
+            <input
+              type="text"
+              autoFocus
+              value={newRootFolderName}
+              onChange={(e) => setNewRootFolderName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setIsCreatingRootFolder(false);
+                  setNewRootFolderName('');
+                }
+              }}
+              placeholder="Folder name..."
+              aria-label="New folder name"
+              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded bg-[#0c0c10] border border-[#343444] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
+            />
+            <button
+              type="submit"
+              aria-label="Confirm create folder"
+              className="p-1.5 rounded bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer shrink-0"
+            >
+              <Check className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Folders & Presets Tree */}
+      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-2">
+        {/* Top Root Drop Zone (visible only when dragging a nested subfolder) */}
+        {isDraggingNestedFolder && (
+          <div
+            data-testid="root-drop-zone-top"
+            onDragOver={(e) => handleRootZoneDragOver(e, 'top')}
+            onDragLeave={() => {
+              if (dropIndicator?.kind === 'folder-root-top') setDropIndicator(null);
+            }}
+            onDrop={(e) => handleRootZoneDrop(e, 'top')}
+            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border border-dashed text-[11px] font-medium transition-colors ${
+              dropIndicator?.kind === 'folder-root-top'
+                ? 'border-[#e0b455] bg-[#c89b3c]/20 text-[#f5e6c4]'
+                : 'border-[#3a3a4a] bg-[#16161e] text-[#9c9990]'
+            }`}
+          >
+            <ArrowUpToLine className="w-3 h-3 shrink-0" />
+            <span>Move folder to Root (top)</span>
+          </div>
+        )}
+
+        {/* Recursive Folder Tree */}
+        <div className="space-y-1.5">
+          {rootFolders.map((folder) => renderFolderNode(folder, 0))}
+        </div>
+
+        {/* Bottom Root Drop Zone (visible only when dragging a nested subfolder) */}
+        {isDraggingNestedFolder && (
+          <div
+            data-testid="root-drop-zone-bottom"
+            onDragOver={(e) => handleRootZoneDragOver(e, 'bottom')}
+            onDragLeave={() => {
+              if (dropIndicator?.kind === 'folder-root-bottom') setDropIndicator(null);
+            }}
+            onDrop={(e) => handleRootZoneDrop(e, 'bottom')}
+            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border border-dashed text-[11px] font-medium transition-colors ${
+              dropIndicator?.kind === 'folder-root-bottom'
+                ? 'border-[#e0b455] bg-[#c89b3c]/20 text-[#f5e6c4]'
+                : 'border-[#3a3a4a] bg-[#16161e] text-[#9c9990]'
+            }`}
+          >
+            <ArrowUpToLine className="w-3 h-3 shrink-0" />
+            <span>Move folder to Root</span>
+          </div>
+        )}
+
+        {/* Unfiled Presets (also serves as drop target while dragging any preset) */}
+        {(unfiledPresets.length > 0 || dragItem?.kind === 'preset') && (
+          <div
+            data-testid="unfiled-drop-zone"
+            onDragOver={handleUnfiledDragOver}
+            onDragLeave={() => {
+              if (dropIndicator?.kind === 'preset-folder' && dropIndicator.folderId === null) {
+                setDropIndicator(null);
+              }
+            }}
+            onDrop={handleUnfiledDrop}
+            className={`space-y-1.5 pt-2 border-t border-[#22222c] rounded-md transition-colors ${
+              dropIndicator?.kind === 'preset-folder' && dropIndicator.folderId === null
+                ? 'bg-[#c89b3c]/12 ring-1 ring-[#c89b3c] p-1.5'
+                : ''
+            }`}
+          >
+            <div className="text-[11px] font-medium text-[#8f8c83] px-1 flex items-center justify-between">
+              <span>Unfiled ({unfiledPresets.length})</span>
+              {dragItem?.kind === 'preset' && (
+                <span className="text-[10px] font-mono text-[#c89b3c]">Drop to unfile</span>
+              )}
+            </div>
+            {unfiledPresets.length > 0 && (
+              <div className="space-y-1.5">{unfiledPresets.map(renderPresetItem)}</div>
+            )}
+          </div>
+        )}
+
+        {presets.length === 0 && folders.length === 0 && (
+          <p className="text-xs text-[#7a7870] text-center py-6">
+            Create a folder or click &ldquo;Save Current Setup&rdquo; to store weighted trade searches.
+          </p>
+        )}
+      </div>
+
+      {/* Backup Export / Import Footer */}
+      <div className="p-3 border-t border-[#22222c] space-y-2 bg-[#0e0e13]">
+        {backupStatus && (
+          <div
+            role="status"
+            className={`text-[11px] px-2.5 py-1.5 rounded border ${
+              backupStatus.type === 'success'
+                ? 'bg-[#11261e] border-[#245943] text-[#bbf7d0]'
+                : 'bg-[#2a1414] border-[#6e2b2b] text-[#fecaca]'
+            }`}
+          >
+            {backupStatus.message}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={onExportBackup}
+            className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[11px] font-medium bg-[#181820] border border-[#2a2a36] text-[#c9c6bc] hover:text-[#ecebe6] hover:border-[#3b3b4c] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3 h-3" />
+            <span>Export .json</span>
+          </button>
+
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[11px] font-medium bg-[#181820] border border-[#2a2a36] text-[#c9c6bc] hover:text-[#ecebe6] hover:border-[#3b3b4c] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3 h-3" />
+            <span>Import .json</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (!isOpen) return null;
+
+  return (
+    <>
+      {/* Mobile / Tablet Drawer Backdrop */}
+      <div
+        className="lg:hidden fixed inset-0 z-40 bg-black/70"
+        onClick={onCloseMobile}
+        aria-hidden="true"
+      />
+
+      {/* Single Mounted Responsive Sidebar / Drawer */}
+      <aside
+        aria-label="Saved Presets and Folders"
+        className="fixed inset-y-0 left-0 z-50 w-[288px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-20 lg:sticky lg:top-[57px] lg:h-[calc(100vh-57px)] lg:w-[276px] shrink-0"
+      >
+        {sidebarContent}
+      </aside>
+
+      {/* Customize Folder Modal (Rename + Icon + Color) */}
+      <FolderCustomizeModal
+        folder={customizingFolder}
+        onClose={() => setCustomizingFolderId(null)}
+        onSave={(folderId, patch) => onUpdateFolder(folderId, patch)}
+      />
+
+      {/* Safe Delete Folder Confirmation Modal */}
+      <DeleteFolderModal
+        folder={deletingFolder}
+        parentFolderName={deletingFolderStats.parentName}
+        subfolderCount={deletingFolderStats.subfolderCount}
+        totalPresetCount={deletingFolderStats.totalPresetCount}
+        onClose={() => setDeletingFolderId(null)}
+        onConfirm={(folderId, strategy) => onDeleteFolder(folderId, strategy)}
+      />
+
+      {/* Duplicate Preset Modal */}
+      <DuplicatePresetModal
+        preset={duplicatingPreset}
+        folders={folders}
+        presets={presets}
+        categoryLabel={duplicatingPreset ? getCategoryLabel(duplicatingPreset.categoryId) : ''}
+        onClose={() => setDuplicatingPresetId(null)}
+        onConfirm={(sourceId, newName, targetFolderId) =>
+          onDuplicatePreset(sourceId, newName, targetFolderId)
+        }
+      />
+    </>
+  );
+};

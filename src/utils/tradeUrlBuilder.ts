@@ -1,0 +1,261 @@
+import {
+  hasEquipmentSpiritFilter,
+  isArmourDefenseCategory,
+  isAttackWeaponCategory,
+} from '../data/categories';
+import {
+  ItemCategoryMeta,
+  Poe2TradePayload,
+  QuickTradeFilters,
+  TradeStatGroup,
+} from '../types/poe2';
+
+export interface WeightedFilterEntry {
+  statId: string;
+  weight: number;
+}
+
+export interface RequiredFilterEntry {
+  statId: string;
+  min?: number;
+}
+
+export interface BuildTradePayloadInput {
+  category: ItemCategoryMeta;
+  weightedFilters: WeightedFilterEntry[];
+  requiredFilters?: RequiredFilterEntry[];
+  extraStatGroups?: TradeStatGroup[];
+  minWeightSum: number | undefined;
+  filters: QuickTradeFilters;
+  emptyPrefixStatId?: string;
+  emptySuffixStatId?: string;
+}
+
+/**
+ * Constructs the official PoE 2 Trade API search payload.
+ */
+export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePayload {
+  const {
+    category,
+    weightedFilters,
+    requiredFilters = [],
+    extraStatGroups = [],
+    minWeightSum,
+    filters,
+    emptyPrefixStatId,
+    emptySuffixStatId,
+  } = input;
+
+  // Deduplicate by stat_id so the same Trade stat is never sent twice in Weighted Sum
+  const deduplicatedFilters = new Map<string, number>();
+  for (const wf of weightedFilters) {
+    if (!wf.statId || !Number.isFinite(wf.weight) || wf.weight <= 0) continue;
+    const prev = deduplicatedFilters.get(wf.statId);
+    if (prev !== undefined) {
+      deduplicatedFilters.set(wf.statId, Math.round((prev + wf.weight) * 1000) / 1000);
+    } else {
+      deduplicatedFilters.set(wf.statId, wf.weight);
+    }
+  }
+
+  const hasWeightedFilters = deduplicatedFilters.size > 0;
+  const stats: TradeStatGroup[] = [];
+
+  if (hasWeightedFilters) {
+    const weightGroup: TradeStatGroup = {
+      type: 'weight',
+      ...(minWeightSum !== undefined && Number.isFinite(minWeightSum)
+        ? { value: { min: minWeightSum } }
+        : {}),
+      filters: Array.from(deduplicatedFilters.entries()).map(([statId, weight]) => ({
+        id: statId,
+        value: {
+          weight,
+        },
+      })),
+    };
+    stats.push(weightGroup);
+  }
+
+  // Hard Required (AND) filters + Open Prefix / Open Suffix crafting filters
+  const deduplicatedAnd = new Map<string, number | undefined>();
+  const upsertAndFilter = (statId: string, min?: number) => {
+    if (!statId) return;
+    const validMin = min !== undefined && Number.isFinite(min) ? min : undefined;
+    if (!deduplicatedAnd.has(statId)) {
+      deduplicatedAnd.set(statId, validMin);
+      return;
+    }
+    const existing = deduplicatedAnd.get(statId);
+    if (validMin !== undefined && (existing === undefined || validMin > existing)) {
+      deduplicatedAnd.set(statId, validMin);
+    }
+  };
+
+  for (const rf of requiredFilters) {
+    upsertAndFilter(rf.statId, rf.min);
+  }
+  if (filters.openPrefix && emptyPrefixStatId) {
+    upsertAndFilter(emptyPrefixStatId, 1);
+  }
+  if (filters.openSuffix && emptySuffixStatId) {
+    upsertAndFilter(emptySuffixStatId, 1);
+  }
+
+  if (deduplicatedAnd.size > 0) {
+    stats.push({
+      type: 'and',
+      filters: Array.from(deduplicatedAnd.entries()).map(([statId, min]) =>
+        min !== undefined ? { id: statId, value: { min } } : { id: statId }
+      ),
+    });
+  }
+
+  // Extra stat groups (e.g., fallback Pseudo Total Resistance required minimum sum constraints)
+  for (const group of extraStatGroups) {
+    if (group && Array.isArray(group.filters) && group.filters.length > 0) {
+      stats.push(group);
+    }
+  }
+
+  const queryFilters: Poe2TradePayload['query']['filters'] = {
+    type_filters: {
+      filters: {
+        category: {
+          option: category.id,
+        },
+        ...(filters.rarity && filters.rarity !== 'any'
+          ? {
+              rarity: {
+                option: filters.rarity,
+              },
+            }
+          : {}),
+      },
+    },
+  };
+
+  // Max price filter
+  const parsedMaxPrice = Number(filters.maxPrice.trim());
+  if (filters.maxPrice.trim() !== '' && Number.isFinite(parsedMaxPrice) && parsedMaxPrice > 0) {
+    queryFilters.trade_filters = {
+      filters: {
+        price: {
+          max: parsedMaxPrice,
+          option: filters.currency,
+        },
+      },
+    };
+  }
+
+  // Corrupted filter
+  if (filters.corrupted === 'true' || filters.corrupted === 'false') {
+    queryFilters.misc_filters = {
+      filters: {
+        corrupted: {
+          option: filters.corrupted,
+        },
+      },
+    };
+  }
+
+  // Equipment filters:
+  // - Attack weapons only -> dps, pdps, edps
+  // - Armour & Defensive Offhands -> ar, ev, es (+ spirit)
+  // - Sceptres -> spirit
+  // - Wands, Staves, Quivers, Jewellery -> none
+  const equipFilters: NonNullable<Poe2TradePayload['query']['filters']['equipment_filters']>['filters'] = {};
+
+  if (isAttackWeaponCategory(category)) {
+    const rawDps = (filters.minDps ?? '').trim();
+    const rawPdps = (filters.minPdps ?? '').trim();
+    const rawEdps = (filters.minEdps ?? '').trim();
+    const dps = Number(rawDps);
+    const pdps = Number(rawPdps);
+    const edps = Number(rawEdps);
+
+    if (rawDps !== '' && Number.isFinite(dps) && dps > 0) {
+      equipFilters.dps = { min: dps };
+    }
+    if (rawPdps !== '' && Number.isFinite(pdps) && pdps > 0) {
+      equipFilters.pdps = { min: pdps };
+    }
+    if (rawEdps !== '' && Number.isFinite(edps) && edps > 0) {
+      equipFilters.edps = { min: edps };
+    }
+  } else if (isArmourDefenseCategory(category)) {
+    const rawAr = (filters.minArmour ?? '').trim();
+    const rawEv = (filters.minEvasion ?? '').trim();
+    const rawEs = (filters.minEnergyShield ?? '').trim();
+    const ar = Number(rawAr);
+    const ev = Number(rawEv);
+    const es = Number(rawEs);
+
+    if (rawAr !== '' && Number.isFinite(ar) && ar > 0) {
+      equipFilters.ar = { min: ar };
+    }
+    if (rawEv !== '' && Number.isFinite(ev) && ev > 0) {
+      equipFilters.ev = { min: ev };
+    }
+    if (rawEs !== '' && Number.isFinite(es) && es > 0) {
+      equipFilters.es = { min: es };
+    }
+  }
+
+  if (hasEquipmentSpiritFilter(category)) {
+    const rawSpirit = (filters.minSpirit ?? '').trim();
+    const spirit = Number(rawSpirit);
+    if (rawSpirit !== '' && Number.isFinite(spirit) && spirit > 0) {
+      equipFilters.spirit = { min: spirit };
+    }
+  }
+
+  if (Object.keys(equipFilters).length > 0) {
+    queryFilters.equipment_filters = {
+      filters: equipFilters,
+    };
+  }
+
+  // Only sort by statgroup.0 when Weighted Sum group is present at stats[0]; otherwise fall back to price
+  const sort: Poe2TradePayload['sort'] =
+    !hasWeightedFilters || filters.sort === 'price_asc'
+      ? { price: 'asc' }
+      : { 'statgroup.0': 'desc' };
+
+  return {
+    query: {
+      status: {
+        option: filters.status,
+      },
+      stats,
+      filters: queryFilters,
+    },
+    sort,
+  };
+}
+
+/**
+ * Generates the official PoE 2 Trade direct search URL.
+ */
+export function buildTradeUrl(league: string, payload: Poe2TradePayload): string {
+  const cleanLeague = league.trim() || 'Standard';
+  const encodedLeague = encodeURIComponent(cleanLeague);
+  const encodedPayload = encodeURIComponent(JSON.stringify(payload));
+  return `https://www.pathofexile.com/trade2/search/poe2/${encodedLeague}?q=${encodedPayload}`;
+}
+
+/**
+ * Dynamically substitutes the currently selected league into any saved PoE 2 Trade search URL
+ * while preserving the encoded `?q=...` query payload intact.
+ */
+export function replaceTradeUrlLeague(tradeUrl: string, activeLeague: string): string {
+  const cleanLeague = activeLeague.trim() || 'Standard';
+  const encodedLeague = encodeURIComponent(cleanLeague);
+  if (!tradeUrl) {
+    return `https://www.pathofexile.com/trade2/search/poe2/${encodedLeague}`;
+  }
+  return tradeUrl.replace(
+    /(\/trade2\/search\/poe2\/)([^?/#]+)/i,
+    `$1${encodedLeague}`
+  );
+}

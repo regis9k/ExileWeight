@@ -1,0 +1,6 @@
+{
+  "name": "ExileWeight — PoE 2 Weighted Trade Builder",
+  "description": "Path of Exile 2 item mod weight normalizer and official Trade API weighted sum query builder with RePoE database updates and preset folders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
