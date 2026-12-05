@@ -59,7 +59,7 @@ import {
 } from './presetsStorage';
 import {
   DEFAULT_FALLBACK_LEAGUES,
-  POE2SCOUT_LEAGUES_URL,
+  LEAGUE_REFRESH_UNAVAILABLE_MESSAGE,
   VERCEL_LEAGUES_PROXY_URL,
   addCustomLeagueToState,
   applyFetchedLeagues,
@@ -74,6 +74,7 @@ import {
   sortTradeLeagues,
 } from './leagues';
 import leaguesProxyHandler, {
+  extractPoe2LeaguesFromPoeNinjaPayload,
   extractPoe2LeaguesFromTradePayload,
 } from '../../api/leagues.js';
 import { APP_VERSION, formatVersionTooltip } from '../version';
@@ -3658,6 +3659,26 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
   };
 
   try {
+    // 1. Primary: poe.ninja PoE 2 index-state (appends Standard & Hardcore when omitted)
+    const samplePoeNinjaPayload = {
+      economyLeagues: [
+        { name: 'Forbidden Rites', displayName: 'PoE2 - Forbidden Rites' },
+        { name: 'HC Forbidden Rites', displayName: 'HC Forbidden Rites' },
+        { name: 'SSF Forbidden Rites', displayName: 'SSF Forbidden Rites' },
+        { name: 'Runes of Aldur', displayName: 'Runes of Aldur' },
+        { name: 'HC Runes of Aldur', displayName: 'HC Runes of Aldur' },
+      ],
+    };
+
+    assert.deepEqual(extractPoe2LeaguesFromPoeNinjaPayload(samplePoeNinjaPayload), [
+      'Forbidden Rites',
+      'HC Forbidden Rites',
+      'Runes of Aldur',
+      'HC Runes of Aldur',
+      'Standard',
+      'Hardcore',
+    ]);
+
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       capturedUrl = String(input);
       const hdrs = init?.headers as Record<string, string> | undefined;
@@ -3666,7 +3687,7 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
         ok: true,
         status: 200,
         headers: new Headers({ 'content-type': 'application/json; charset=utf-8' }),
-        json: async () => sampleTradePayload,
+        json: async () => samplePoeNinjaPayload,
       } as unknown as Response;
     }) as typeof fetch;
 
@@ -3677,7 +3698,7 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
     const getRes = makeMockRes();
     await leaguesProxyHandler({ method: 'GET' }, getRes);
     assert.equal(getRes.statusCode, 200);
-    assert.equal(capturedUrl, 'https://www.pathofexile.com/api/trade2/data/leagues');
+    assert.equal(capturedUrl, 'https://poe.ninja/poe2/api/data/index-state');
     assert.equal(capturedUserAgent, 'ExileWeight/1.0 (+https://exileweight.vercel.app)');
     assert.equal(
       getRes.headers['cache-control'],
@@ -3692,35 +3713,29 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
         'Standard',
         'Hardcore',
       ],
-      source: 'official',
+      source: 'poe.ninja',
     });
 
-    // Server-side fallback: Official returns 403 HTML (Cloudflare) -> falls back to poe2scout
+    // 2. Secondary fallback: poe.ninja down -> falls back to official PoE 2 Trade API with OAuth UA
     const proxyUrls: string[] = [];
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
+    let officialUa = '';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       proxyUrls.push(url);
-      if (url.includes('pathofexile.com')) {
+      if (url.includes('poe.ninja')) {
         return {
           ok: false,
-          status: 403,
-          headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
-          json: async () => {
-            throw new SyntaxError('HTML');
-          },
+          status: 503,
+          headers: new Headers({ 'content-type': 'application/json' }),
         } as unknown as Response;
       }
+      const hdrs = init?.headers as Record<string, string> | undefined;
+      officialUa = hdrs?.['User-Agent'] ?? '';
       return {
         ok: true,
         status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => [
-          { value: 'Standard' },
-          { value: 'Forbidden Rites' },
-          { value: 'HC Forbidden Rites' },
-          { value: 'SSF Forbidden Rites' },
-          { value: 'Hardcore' },
-        ],
+        json: async () => sampleTradePayload,
       } as unknown as Response;
     }) as typeof fetch;
 
@@ -3728,28 +3743,36 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
     await leaguesProxyHandler({ method: 'GET' }, fallbackRes);
     assert.equal(fallbackRes.statusCode, 200);
     assert.deepEqual(proxyUrls, [
+      'https://poe.ninja/poe2/api/data/index-state',
       'https://www.pathofexile.com/api/trade2/data/leagues',
-      'https://poe2scout.com/api/leagues',
     ]);
+    assert.equal(officialUa, 'OAuth exileweight/1.0 (contact: github.com/regis9k/ExileWeight)');
     assert.deepEqual(fallbackRes.body, {
-      leagues: ['Forbidden Rites', 'HC Forbidden Rites', 'Standard', 'Hardcore'],
-      source: 'poe2scout',
+      leagues: [
+        'Forbidden Rites',
+        'HC Forbidden Rites',
+        'Runes of Aldur',
+        'HC Runes of Aldur',
+        'Standard',
+        'Hardcore',
+      ],
+      source: 'official',
     });
 
-    // All upstreams fail -> 502 with structured diagnostic details
+    // 3. All upstreams fail -> 502 with structured diagnostic details (no poe2scout called)
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes('pathofexile.com')) {
+      if (url.includes('poe.ninja')) {
         return {
           ok: false,
-          status: 403,
-          headers: new Headers({ 'content-type': 'text/html' }),
+          status: 503,
+          headers: new Headers({ 'content-type': 'application/json' }),
         } as unknown as Response;
       }
       return {
         ok: false,
-        status: 503,
-        headers: new Headers({ 'content-type': 'application/json' }),
+        status: 403,
+        headers: new Headers({ 'content-type': 'text/html' }),
       } as unknown as Response;
     }) as typeof fetch;
 
@@ -3758,14 +3781,14 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
     assert.equal(failRes.statusCode, 502);
     assert.deepEqual(failRes.body, {
       error: 'Upstream league sources unavailable',
-      details: ['official: HTTP 403 (HTML/blocked)', 'poe2scout: HTTP 503'],
+      details: ['poe.ninja: HTTP 503', 'official: HTTP 403 (HTML/blocked)'],
     });
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('PoE 2 Leagues Fix: fetch order (/api/leagues -> poe2scout), PoE 1 poison rejection, Softcore default, and localStorage auto-purge', async () => {
+test('PoE 2 Leagues Fix: fetch order (/api/leagues -> poe.ninja), PoE 1 poison rejection, Softcore default, and localStorage auto-purge', async () => {
   // 1. Default fallback list matches exact required order
   assert.deepEqual(DEFAULT_FALLBACK_LEAGUES, [
     'Forbidden Rites',
@@ -3789,48 +3812,59 @@ test('PoE 2 Leagues Fix: fetch order (/api/leagues -> poe2scout), PoE 1 poison r
   assert.equal(containsPoe1Poison([{ id: 'Covens' }, { id: 'Ruthless' }, { id: 'Standard' }]), true);
   assert.equal(containsPoe1Poison({ leagues: ['Forbidden Rites', 'Standard'] }), false);
 
-  // 4. fetchActivePoe2Leagues tries /api/leagues first, handles Vite HTML SPA fallback cleanly,
-  //    rejects PoE 1 payloads, and falls back to poe2scout.com
+  // 4. fetchActivePoe2Leagues calls /api/leagues cleanly, handles Vite non-JSON preview response
+  //    without triggering browser CORS errors, and rejects PoE 1 payloads
   const originalFetch = globalThis.fetch;
   try {
     const calledUrls: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
       calledUrls.push(url);
-      if (url === VERCEL_LEAGUES_PROXY_URL) {
-        // Simulate Vite dev server returning SPA index.html for /api/leagues
-        return {
-          ok: true,
-          status: 200,
-          headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
-          json: async () => {
-            throw new SyntaxError('Unexpected token <');
-          },
-        } as unknown as Response;
-      }
-      if (url === POE2SCOUT_LEAGUES_URL) {
-        return {
-          ok: true,
-          status: 200,
-          headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => [
-            { value: 'PoE2 - Forbidden Rites' },
-            { value: 'HC Forbidden Rites' },
-            { value: 'Runes of Aldur' },
-            { value: 'HC Runes of Aldur' },
-            { value: 'SSF Forbidden Rites' },
-            { value: 'Standard' },
-            { value: 'Hardcore' },
-          ],
-        } as unknown as Response;
-      }
-      throw new Error(`Unexpected URL called: ${url}`);
+      // Simulate Vite dev server returning JS/HTML for /api/leagues
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/javascript; charset=utf-8' }),
+        json: async () => {
+          throw new SyntaxError('Unexpected token c');
+        },
+      } as unknown as Response;
     }) as typeof fetch;
 
-    const scoutFallbackRes = await fetchActivePoe2Leagues();
-    assert.deepEqual(calledUrls, [VERCEL_LEAGUES_PROXY_URL, POE2SCOUT_LEAGUES_URL]);
-    assert.equal(scoutFallbackRes.sourceLabel, 'poe2scout');
-    assert.deepEqual(scoutFallbackRes.leagues, [
+    const previewRes = await fetchActivePoe2Leagues();
+    assert.deepEqual(calledUrls, [VERCEL_LEAGUES_PROXY_URL]);
+    assert.equal(previewRes.leagues, null);
+    assert.equal(previewRes.proxyUnavailable, true);
+    assert.equal(previewRes.warning, LEAGUE_REFRESH_UNAVAILABLE_MESSAGE);
+
+    // Poisoned response on /api/leagues containing Ruthless/Covens is rejected
+    calledUrls.length = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      calledUrls.push(String(input));
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ leagues: ['Covens', 'Ruthless', 'Standard'] }),
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const poisonRejectedRes = await fetchActivePoe2Leagues();
+    assert.deepEqual(calledUrls, [VERCEL_LEAGUES_PROXY_URL]);
+    assert.equal(poisonRejectedRes.leagues, null);
+    assert.ok(poisonRejectedRes.diagnosticDetail?.includes('non-PoE 2'));
+
+    // Also verify parseLeaguesPayload supports poe.ninja economyLeagues format directly
+    const parsedNinja = parseLeaguesPayload({
+      economyLeagues: [
+        { displayName: 'PoE2 - Forbidden Rites' },
+        { displayName: 'HC Forbidden Rites' },
+        { displayName: 'Runes of Aldur' },
+        { displayName: 'HC Runes of Aldur' },
+        { displayName: 'SSF Forbidden Rites' },
+      ],
+    });
+    assert.deepEqual(parsedNinja, [
       'Forbidden Rites',
       'HC Forbidden Rites',
       'Runes of Aldur',
@@ -3838,31 +3872,6 @@ test('PoE 2 Leagues Fix: fetch order (/api/leagues -> poe2scout), PoE 1 poison r
       'Standard',
       'Hardcore',
     ]);
-
-    // Poisoned response on /api/leagues containing Ruthless/Covens is rejected
-    calledUrls.length = 0;
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      calledUrls.push(url);
-      if (url === VERCEL_LEAGUES_PROXY_URL) {
-        return {
-          ok: true,
-          status: 200,
-          headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => ({ leagues: ['Covens', 'Ruthless', 'Standard'] }),
-        } as unknown as Response;
-      }
-      return {
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => ({ leagues: ['Forbidden Rites', 'Standard'] }),
-      } as unknown as Response;
-    }) as typeof fetch;
-
-    const poisonRejectedRes = await fetchActivePoe2Leagues();
-    assert.deepEqual(calledUrls, [VERCEL_LEAGUES_PROXY_URL, POE2SCOUT_LEAGUES_URL]);
-    assert.deepEqual(poisonRejectedRes.leagues, ['Forbidden Rites', 'Standard']);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -3927,26 +3936,26 @@ test('PoE 2 Leagues Fix: fetch order (/api/leagues -> poe2scout), PoE 1 poison r
   }
 });
 
-test('Honest Refresh diagnostics (502 JSON error vs 404/HTML CORS fallback) and APP_VERSION tooltip', async () => {
+test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1.001 tooltip', async () => {
   const originalFetch = globalThis.fetch;
   try {
-    // 1. /api/leagues returns 200 with source: "poe2scout" -> sourceLabel is "poe2scout"
+    // 1. /api/leagues returns 200 with source: "poe.ninja" -> sourceLabel is "poe.ninja"
     globalThis.fetch = (async () =>
       ({
         ok: true,
         status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         json: async () => ({
-          leagues: ['Forbidden Rites', 'Standard'],
-          source: 'poe2scout',
+          leagues: ['Forbidden Rites', 'Standard', 'Hardcore'],
+          source: 'poe.ninja',
         }),
       }) as unknown as Response) as typeof fetch;
 
-    const okScout = await fetchActivePoe2Leagues();
-    assert.equal(okScout.sourceLabel, 'poe2scout');
-    assert.equal(okScout.warning, null);
+    const okNinja = await fetchActivePoe2Leagues();
+    assert.equal(okNinja.sourceLabel, 'poe.ninja');
+    assert.equal(okNinja.warning, null);
 
-    // 2. /api/leagues returns 502 JSON error (and direct poe2scout blocked) -> reports real server detail, NOT CORS
+    // 2. /api/leagues returns 502 JSON error -> clean short user-facing warning + technical diagnosticDetail
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       if (String(input) === VERCEL_LEAGUES_PROXY_URL) {
         return {
@@ -3955,7 +3964,7 @@ test('Honest Refresh diagnostics (502 JSON error vs 404/HTML CORS fallback) and 
           headers: new Headers({ 'content-type': 'application/json' }),
           json: async () => ({
             error: 'Upstream league sources unavailable',
-            details: ['official: HTTP 403 (HTML/blocked)', 'poe2scout: HTTP 503'],
+            details: ['poe.ninja: HTTP 503', 'official: HTTP 403 (HTML/blocked)'],
           }),
         } as unknown as Response;
       }
@@ -3964,38 +3973,15 @@ test('Honest Refresh diagnostics (502 JSON error vs 404/HTML CORS fallback) and 
 
     const err502 = await fetchActivePoe2Leagues();
     assert.equal(err502.leagues, null);
-    assert.equal(err502.proxyUnavailable, false);
-    assert.ok(err502.proxyServerError?.includes('Upstream league sources unavailable'));
-    assert.ok(err502.proxyServerError?.includes('official: HTTP 403'));
-    assert.equal(/CORS/i.test(err502.warning ?? ''), false);
-
-    // 3. /api/leagues returns 404 (AI Studio preview) and poe2scout fails -> reports CORS warning honestly
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      if (String(input) === VERCEL_LEAGUES_PROXY_URL) {
-        return {
-          ok: false,
-          status: 404,
-          headers: new Headers({ 'content-type': 'text/html' }),
-        } as unknown as Response;
-      }
-      throw new TypeError('Failed to fetch');
-    }) as typeof fetch;
-
-    const errPreview = await fetchActivePoe2Leagues();
-    assert.equal(errPreview.leagues, null);
-    assert.equal(errPreview.proxyUnavailable, true);
-    assert.equal(errPreview.proxyServerError, null);
-    assert.ok(/CORS/i.test(errPreview.warning ?? ''));
+    assert.equal(err502.warning, LEAGUE_REFRESH_UNAVAILABLE_MESSAGE);
+    assert.ok(err502.diagnosticDetail?.includes('poe.ninja: HTTP 503'));
+    assert.ok(err502.diagnosticDetail?.includes('official: HTTP 403'));
   } finally {
     globalThis.fetch = originalFetch;
   }
 
-  // 4. APP_VERSION and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.000');
-  assert.equal(
-    formatVersionTooltip('1.000', '2026-12-05T17:52:00.000Z', 'preview'),
-    'ExileWeight v1.000 · Build: 2026-12-05 17:52 UTC · preview'
-  );
+  // 3. APP_VERSION bumped to 1.001 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.001');
   assert.equal(
     formatVersionTooltip('1.001', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.001 · Build: 2026-12-05 18:05 UTC · a1b2c3d'

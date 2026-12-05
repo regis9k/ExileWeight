@@ -1,5 +1,5 @@
 export const VERCEL_LEAGUES_PROXY_URL = '/api/leagues';
-export const POE2SCOUT_LEAGUES_URL = 'https://poe2scout.com/api/leagues';
+export const POE_NINJA_LEAGUES_URL = 'https://poe.ninja/poe2/api/data/index-state';
 export const POE2_TRADE_LEAGUES_URL =
   'https://www.pathofexile.com/api/trade2/data/leagues';
 
@@ -33,6 +33,7 @@ export interface LeagueFetchResult {
   leagues: string[] | null;
   sourceLabel: string | null;
   warning: string | null;
+  diagnosticDetail?: string | null;
   proxyUnavailable?: boolean;
   proxyServerError?: string | null;
 }
@@ -210,14 +211,17 @@ function hasExcludedRule(obj: Record<string, unknown>): boolean {
   });
 }
 
-function extractLeagueArray(parsed: unknown): unknown[] {
-  if (Array.isArray(parsed)) return parsed;
-  if (!parsed || typeof parsed !== 'object') return [];
+function extractLeagueArray(parsed: unknown): { items: unknown[]; isEconomyLeagues: boolean } {
+  if (Array.isArray(parsed)) return { items: parsed, isEconomyLeagues: false };
+  if (!parsed || typeof parsed !== 'object') return { items: [], isEconomyLeagues: false };
   const obj = parsed as Record<string, unknown>;
-  if (Array.isArray(obj.result)) return obj.result;
-  if (Array.isArray(obj.leagues)) return obj.leagues;
-  if (Array.isArray(obj.data)) return obj.data;
-  return [];
+  if (Array.isArray(obj.economyLeagues)) {
+    return { items: obj.economyLeagues, isEconomyLeagues: true };
+  }
+  if (Array.isArray(obj.result)) return { items: obj.result, isEconomyLeagues: false };
+  if (Array.isArray(obj.leagues)) return { items: obj.leagues, isEconomyLeagues: false };
+  if (Array.isArray(obj.data)) return { items: obj.data, isEconomyLeagues: false };
+  return { items: [], isEconomyLeagues: false };
 }
 
 function extractCandidateName(item: unknown): string {
@@ -225,6 +229,7 @@ function extractCandidateName(item: unknown): string {
   if (!item || typeof item !== 'object') return '';
   const rec = item as Record<string, unknown>;
   return (
+    (typeof rec.displayName === 'string' && rec.displayName.trim()) ||
     (typeof rec.id === 'string' && rec.id.trim()) ||
     (typeof rec.value === 'string' && rec.value.trim()) ||
     (typeof rec.name === 'string' && rec.name.trim()) ||
@@ -242,7 +247,7 @@ function extractCandidateName(item: unknown): string {
  * realm-less entry contains PoE 1 league markers.
  */
 export function containsPoe1Poison(raw: unknown): boolean {
-  const rawItems = extractLeagueArray(raw);
+  const { items: rawItems } = extractLeagueArray(raw);
   if (rawItems.length === 0) return false;
 
   for (const item of rawItems) {
@@ -262,7 +267,7 @@ export function containsPoe1Poison(raw: unknown): boolean {
       continue;
     }
 
-    const fields = [rec.id, rec.value, rec.name, rec.league, rec.text];
+    const fields = [rec.displayName, rec.id, rec.value, rec.name, rec.league, rec.text];
     for (const field of fields) {
       if (typeof field === 'string' && isPoisonedPoe1LeagueName(field)) {
         return true;
@@ -275,9 +280,9 @@ export function containsPoe1Poison(raw: unknown): boolean {
 
 /**
  * Parses JSON from any of:
- * 1. Vercel Serverless Proxy (/api/leagues -> { leagues: [...] })
- * 2. Official Trade API (/api/trade2/data/leagues -> { result: [{ id, realm, text }] })
- * 3. poe2scout.com/api/leagues (array of strings or objects with id/value/name/league/text)
+ * 1. Vercel Serverless Proxy (/api/leagues -> { leagues: [...], source })
+ * 2. poe.ninja PoE 2 index-state ({ economyLeagues: [{ displayName, name }] })
+ * 3. Official Trade API (/api/trade2/data/leagues -> { result: [{ id, realm, text }] })
  */
 export function parseLeaguesPayload(raw: unknown): string[] {
   let parsed: unknown = raw;
@@ -295,7 +300,7 @@ export function parseLeaguesPayload(raw: unknown): string[] {
     }
   }
 
-  const rawItems = extractLeagueArray(parsed);
+  const { items: rawItems, isEconomyLeagues } = extractLeagueArray(parsed);
   if (rawItems.length === 0) {
     return [];
   }
@@ -332,7 +337,13 @@ export function parseLeaguesPayload(raw: unknown): string[] {
     entries.push({ name: candidate, startAt });
   }
 
-  return sortTradeLeagues(entries);
+  const sorted = sortTradeLeagues(entries);
+  if (isEconomyLeagues && sorted.length > 0) {
+    const lowerSet = new Set(sorted.map((l) => l.toLowerCase()));
+    if (!lowerSet.has('standard')) sorted.push('Standard');
+    if (!lowerSet.has('hardcore')) sorted.push('Hardcore');
+  }
+  return sorted;
 }
 
 /**
@@ -503,110 +514,101 @@ function formatProxyErrorDetail(status: number, json: unknown): string {
 function resolveProxySourceLabel(json: unknown): string {
   if (json && typeof json === 'object') {
     const src = (json as Record<string, unknown>).source;
-    if (src === 'poe2scout') return 'poe2scout';
+    if (src === 'poe.ninja') return 'poe.ninja';
     if (src === 'official') return 'PoE 2 API';
   }
-  return 'PoE 2 API';
+  return 'poe.ninja';
 }
 
+export const LEAGUE_REFRESH_UNAVAILABLE_MESSAGE =
+  'Could not reach league API — using cached list or "+ Custom league..."';
+
 /**
- * Fetches active PoE 2 trade leagues in strict order:
- * 1. /api/leagues (Vercel Serverless Proxy: official PoE 2 Trade API -> poe2scout server-side)
- * 2. https://poe2scout.com/api/leagues (direct browser fallback when /api/leagues is unavailable)
+ * Fetches active PoE 2 trade leagues from the Vercel Serverless Proxy (/api/leagues),
+ * which resolves server-side via poe.ninja PoE 2 index-state -> official PoE 2 Trade API.
  *
  * Rejects any response that looks like PoE 1 (e.g. contains "Ruthless" or "Covens").
- * Never blames CORS if /api/leagues returned an actual 500/502 JSON error. Never throws.
+ * Keeps technical diagnostics in `diagnosticDetail` for console logging while exposing a clean
+ * short user-facing `warning`. Never throws.
  */
 export async function fetchActivePoe2Leagues(): Promise<LeagueFetchResult> {
-  let proxyUnavailable = false;
-  let proxyServerError: string | null = null;
-
-  // 1. Try /api/leagues serverless proxy
   try {
     const res = await fetchResponseWithTimeout(VERCEL_LEAGUES_PROXY_URL);
     const contentType = res.headers?.get?.('content-type') ?? '';
-    const isHtml = Boolean(contentType && /text\/html/i.test(contentType));
+    const isNonJson = Boolean(contentType && !/json/i.test(contentType));
 
-    if (res.status === 404 || isHtml) {
-      // Dev preview / static host without Vercel serverless route
-      proxyUnavailable = true;
-    } else if (res.ok) {
+    if (res.status === 404 || isNonJson) {
+      return {
+        leagues: null,
+        sourceLabel: null,
+        warning: LEAGUE_REFRESH_UNAVAILABLE_MESSAGE,
+        diagnosticDetail: `/api/leagues unavailable in preview (HTTP ${res.status}, ${contentType ? contentType.split(';')[0].trim() : '404'})`,
+        proxyUnavailable: true,
+        proxyServerError: null,
+      };
+    }
+
+    if (res.ok) {
       const json = await res.json();
-      if (!containsPoe1Poison(json)) {
-        const leagues = parseLeaguesPayload(json);
-        if (leagues.length > 0) {
-          return {
-            leagues,
-            sourceLabel: resolveProxySourceLabel(json),
-            warning: null,
-            proxyUnavailable: false,
-            proxyServerError: null,
-          };
-        }
-        proxyServerError = 'League proxy returned 0 PoE 2 trade leagues.';
-      } else {
-        proxyServerError = 'League proxy returned a non-PoE 2 league payload.';
+      if (containsPoe1Poison(json)) {
+        const detail = 'League proxy returned a non-PoE 2 league payload.';
+        return {
+          leagues: null,
+          sourceLabel: null,
+          warning: LEAGUE_REFRESH_UNAVAILABLE_MESSAGE,
+          diagnosticDetail: detail,
+          proxyUnavailable: false,
+          proxyServerError: detail,
+        };
       }
-    } else if (res.status >= 500) {
-      let parsedErrorJson: unknown = null;
-      try {
-        parsedErrorJson = await res.json();
-      } catch {
-        // Non-JSON 5xx body
+      const leagues = parseLeaguesPayload(json);
+      if (leagues.length > 0) {
+        return {
+          leagues,
+          sourceLabel: resolveProxySourceLabel(json),
+          warning: null,
+          diagnosticDetail: null,
+          proxyUnavailable: false,
+          proxyServerError: null,
+        };
       }
-      proxyServerError = formatProxyErrorDetail(res.status, parsedErrorJson);
-    } else {
-      proxyServerError = `League proxy returned HTTP ${res.status}.`;
+      const emptyDetail = 'League proxy returned 0 PoE 2 trade leagues.';
+      return {
+        leagues: null,
+        sourceLabel: null,
+        warning: LEAGUE_REFRESH_UNAVAILABLE_MESSAGE,
+        diagnosticDetail: emptyDetail,
+        proxyUnavailable: false,
+        proxyServerError: emptyDetail,
+      };
     }
-  } catch (err) {
-    proxyUnavailable = true;
-    const reason = err instanceof Error ? err.message : 'network error';
-    if (!/abort|fetch|network/i.test(reason)) {
-      proxyServerError = reason;
-    }
-  }
 
-  // 2. Fallback to browser-side poe2scout.com (especially useful in AI Studio preview)
-  try {
-    const res = await fetchResponseWithTimeout(POE2SCOUT_LEAGUES_URL);
-    const contentType = res.headers?.get?.('content-type') ?? '';
-    if (res.ok && !(contentType && /text\/html/i.test(contentType))) {
-      const json = await res.json();
-      if (!containsPoe1Poison(json)) {
-        const leagues = parseLeaguesPayload(json);
-        if (leagues.length > 0) {
-          return {
-            leagues,
-            sourceLabel: 'poe2scout',
-            warning: null,
-            proxyUnavailable,
-            proxyServerError: null,
-          };
-        }
-      }
+    let parsedErrorJson: unknown = null;
+    try {
+      parsedErrorJson = await res.json();
+    } catch {
+      // Non-JSON error body
     }
-  } catch {
-    // Browser CORS or network error — handled cleanly below
-  }
-
-  if (proxyServerError) {
+    const serverError = formatProxyErrorDetail(res.status, parsedErrorJson);
     return {
       leagues: null,
       sourceLabel: null,
-      warning: proxyServerError,
+      warning: LEAGUE_REFRESH_UNAVAILABLE_MESSAGE,
+      diagnosticDetail: serverError,
       proxyUnavailable: false,
-      proxyServerError,
+      proxyServerError: serverError,
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'network error';
+    return {
+      leagues: null,
+      sourceLabel: null,
+      warning: LEAGUE_REFRESH_UNAVAILABLE_MESSAGE,
+      diagnosticDetail: `/api/leagues: ${reason}`,
+      proxyUnavailable: true,
+      proxyServerError: null,
     };
   }
-
-  return {
-    leagues: null,
-    sourceLabel: null,
-    warning:
-      'Auto-refresh blocked by CORS — using cached list. Use "+ Custom league..." or Update Database paste fallback.',
-    proxyUnavailable: true,
-    proxyServerError: null,
-  };
 }
 
 function listHasPoisonedPoe1League(items: readonly string[]): boolean {

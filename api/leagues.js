@@ -1,8 +1,13 @@
+const POE_NINJA_INDEX_STATE_URL =
+  'https://poe.ninja/poe2/api/data/index-state';
 const OFFICIAL_POE2_TRADE_LEAGUES_URL =
   'https://www.pathofexile.com/api/trade2/data/leagues';
-const POE2SCOUT_LEAGUES_URL = 'https://poe2scout.com/api/leagues';
 
-const USER_AGENT = 'ExileWeight/1.0 (+https://exileweight.vercel.app)';
+const POE_NINJA_USER_AGENT =
+  'ExileWeight/1.0 (+https://exileweight.vercel.app)';
+const OFFICIAL_POE_USER_AGENT =
+  'OAuth exileweight/1.0 (contact: github.com/regis9k/ExileWeight)';
+
 const EXCLUDED_LEAGUE_RE = /\bssf\b|solo\s*self[\s-]*found|\bruthless\b/i;
 const POISONED_POE1_RE = /\bruthless\b|\bcovens\b/i;
 const POE2_PREFIX_RE = /^poe2(?:\s*-\s*|\s+)(?=\S)/i;
@@ -131,6 +136,48 @@ export function sortPoe2LeaguesServerSide(rawEntries) {
 }
 
 /**
+ * Extracts active PoE 2 trade leagues from https://poe.ninja/poe2/api/data/index-state
+ * (`data.economyLeagues`), strips any "PoE2 - " prefix, excludes SSF/Ruthless,
+ * sorts newest Softcore challenge league first, and ensures Standard + Hardcore
+ * appear at the end if not already listed.
+ */
+export function extractPoe2LeaguesFromPoeNinjaPayload(payload) {
+  const economyLeagues = Array.isArray(payload?.economyLeagues)
+    ? payload.economyLeagues
+    : [];
+  if (economyLeagues.length === 0) return [];
+
+  const entries = [];
+  for (const item of economyLeagues) {
+    if (typeof item === 'string') {
+      if (POISONED_POE1_RE.test(item)) return [];
+      entries.push({ name: item });
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+
+    const rawName =
+      (typeof item.displayName === 'string' && item.displayName.trim()) ||
+      (typeof item.name === 'string' && item.name.trim()) ||
+      '';
+
+    if (!rawName) continue;
+    if (POISONED_POE1_RE.test(rawName)) return [];
+
+    entries.push({ name: rawName });
+  }
+
+  const sorted = sortPoe2LeaguesServerSide(entries);
+  if (sorted.length === 0) return [];
+
+  const lowerSet = new Set(sorted.map((l) => l.toLowerCase()));
+  if (!lowerSet.has('standard')) sorted.push('Standard');
+  if (!lowerSet.has('hardcore')) sorted.push('Hardcore');
+
+  return sorted;
+}
+
+/**
  * Extracts and sorts clean PoE 2 trade league IDs from the official
  * https://www.pathofexile.com/api/trade2/data/leagues JSON payload.
  */
@@ -167,63 +214,7 @@ export function extractPoe2LeaguesFromTradePayload(payload) {
   return sortPoe2LeaguesServerSide(entries);
 }
 
-/**
- * Extracts and sorts clean PoE 2 trade league names from https://poe2scout.com/api/leagues
- * (handles plain strings or objects with value / name / id / text / league).
- */
-export function extractPoe2LeaguesFromScoutPayload(payload) {
-  const items = Array.isArray(payload)
-    ? payload
-    : Array.isArray(payload?.leagues)
-      ? payload.leagues
-      : Array.isArray(payload?.result)
-        ? payload.result
-        : Array.isArray(payload?.data)
-          ? payload.data
-          : [];
-
-  const entries = [];
-  for (const item of items) {
-    if (typeof item === 'string') {
-      if (POISONED_POE1_RE.test(item)) return [];
-      entries.push({ name: item });
-      continue;
-    }
-    if (!item || typeof item !== 'object') continue;
-    if (
-      typeof item.realm === 'string' &&
-      item.realm.trim() !== '' &&
-      item.realm.trim().toLowerCase() !== 'poe2'
-    ) {
-      continue;
-    }
-
-    const candidate =
-      (typeof item.value === 'string' && item.value.trim()) ||
-      (typeof item.name === 'string' && item.name.trim()) ||
-      (typeof item.id === 'string' && item.id.trim()) ||
-      (typeof item.text === 'string' && item.text.trim()) ||
-      (typeof item.league === 'string' && item.league.trim()) ||
-      '';
-
-    if (!candidate) continue;
-    if (POISONED_POE1_RE.test(candidate)) return [];
-
-    entries.push({
-      name: candidate,
-      startAt:
-        typeof item.startAt === 'string'
-          ? item.startAt
-          : typeof item.start_at === 'string'
-            ? item.start_at
-            : null,
-    });
-  }
-
-  return sortPoe2LeaguesServerSide(entries);
-}
-
-async function fetchJsonStrict(url, timeoutMs = 7000) {
+async function fetchJsonStrict(url, userAgent, timeoutMs = 7000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -231,7 +222,7 @@ async function fetchJsonStrict(url, timeoutMs = 7000) {
     const upstream = await fetch(url, {
       method: 'GET',
       headers: {
-        'User-Agent': USER_AGENT,
+        'User-Agent': userAgent,
         Accept: 'application/json',
       },
       signal: controller.signal,
@@ -281,8 +272,31 @@ export default async function handler(req, res) {
 
   const details = [];
 
-  // 1. Official PoE 2 Trade leagues endpoint
-  const officialRes = await fetchJsonStrict(OFFICIAL_POE2_TRADE_LEAGUES_URL);
+  // 1. Primary: poe.ninja PoE 2 index-state
+  const poeNinjaRes = await fetchJsonStrict(
+    POE_NINJA_INDEX_STATE_URL,
+    POE_NINJA_USER_AGENT
+  );
+  if (poeNinjaRes.ok) {
+    const leagues = extractPoe2LeaguesFromPoeNinjaPayload(poeNinjaRes.data);
+    if (leagues.length > 0) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Cache-Control',
+        'public, s-maxage=3600, stale-while-revalidate=86400'
+      );
+      return res.status(200).json({ leagues, source: 'poe.ninja' });
+    }
+    details.push('poe.ninja: returned 0 PoE 2 trade leagues');
+  } else {
+    details.push(`poe.ninja: ${poeNinjaRes.reason}`);
+  }
+
+  // 2. Secondary fallback: Official PoE 2 Trade leagues endpoint
+  const officialRes = await fetchJsonStrict(
+    OFFICIAL_POE2_TRADE_LEAGUES_URL,
+    OFFICIAL_POE_USER_AGENT
+  );
   if (officialRes.ok) {
     const leagues = extractPoe2LeaguesFromTradePayload(officialRes.data);
     if (leagues.length > 0) {
@@ -296,23 +310,6 @@ export default async function handler(req, res) {
     details.push('official: returned 0 PoE 2 trade leagues');
   } else {
     details.push(`official: ${officialRes.reason}`);
-  }
-
-  // 2. Server-side fallback to poe2scout.com (no browser CORS restrictions server-side)
-  const scoutRes = await fetchJsonStrict(POE2SCOUT_LEAGUES_URL);
-  if (scoutRes.ok) {
-    const leagues = extractPoe2LeaguesFromScoutPayload(scoutRes.data);
-    if (leagues.length > 0) {
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader(
-        'Cache-Control',
-        'public, s-maxage=3600, stale-while-revalidate=86400'
-      );
-      return res.status(200).json({ leagues, source: 'poe2scout' });
-    }
-    details.push('poe2scout: returned 0 PoE 2 trade leagues');
-  } else {
-    details.push(`poe2scout: ${scoutRes.reason}`);
   }
 
   res.setHeader('Content-Type', 'application/json; charset=utf-8');

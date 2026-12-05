@@ -939,8 +939,8 @@ export default function App() {
     showLeagueToast(
       'success',
       result.switchedToNewChallenge
-        ? `Synced ${fetchedLeagues.length} leagues via ${sourceLabel} · switched to ${result.nextSelectedLeague}`
-        : `Synced ${fetchedLeagues.length} leagues via ${sourceLabel}`
+        ? `Synced ${fetchedLeagues.length} PoE 2 leagues via ${sourceLabel} · switched to ${result.nextSelectedLeague}`
+        : `Synced ${fetchedLeagues.length} PoE 2 leagues via ${sourceLabel}`
     );
   };
 
@@ -950,14 +950,15 @@ export default function App() {
     try {
       const res = await fetchActivePoe2Leagues();
       if (res.leagues && res.leagues.length > 0) {
-        handleLeaguesUpdated(res.leagues, res.sourceLabel ?? 'PoE 2 API');
-      } else if (res.proxyServerError) {
-        showLeagueToast('warning', res.proxyServerError, 7000);
+        handleLeaguesUpdated(res.leagues, res.sourceLabel ?? 'poe.ninja');
       } else {
+        console.warn(
+          '[ExileWeight] League refresh failed:',
+          res.diagnosticDetail ?? res.proxyServerError ?? res.warning
+        );
         showLeagueToast(
           'warning',
-          res.warning ??
-            'Auto-refresh blocked by CORS — using cached list. Use "+ Custom league..." or Update Database paste fallback.',
+          'Could not reach league API — using cached list or "+ Custom league..."',
           6000
         );
       }
