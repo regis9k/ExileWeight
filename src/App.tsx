@@ -939,21 +939,26 @@ export default function App() {
     showLeagueToast(
       'success',
       result.switchedToNewChallenge
-        ? `Updated ${fetchedLeagues.length} leagues (${sourceLabel}) · switched to ${result.nextSelectedLeague}.`
-        : `Updated ${fetchedLeagues.length} leagues from ${sourceLabel}.`
+        ? `Synced ${fetchedLeagues.length} leagues via ${sourceLabel} · switched to ${result.nextSelectedLeague}`
+        : `Synced ${fetchedLeagues.length} leagues via ${sourceLabel}`
     );
   };
 
   const handleRefreshLeagues = async () => {
     setIsRefreshingLeagues(true);
+    setLeagueFeedback(null);
     try {
       const res = await fetchActivePoe2Leagues();
       if (res.leagues && res.leagues.length > 0) {
         handleLeaguesUpdated(res.leagues, res.sourceLabel ?? 'PoE 2 API');
+      } else if (res.proxyServerError) {
+        showLeagueToast('warning', res.proxyServerError, 7000);
       } else {
         showLeagueToast(
           'warning',
-          'Auto-refresh blocked by CORS — using cached list. Use "+ Custom league..." or Update Database paste fallback.'
+          res.warning ??
+            'Auto-refresh blocked by CORS — using cached list. Use "+ Custom league..." or Update Database paste fallback.',
+          6000
         );
       }
     } finally {

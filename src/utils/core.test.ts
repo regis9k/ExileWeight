@@ -76,6 +76,7 @@ import {
 import leaguesProxyHandler, {
   extractPoe2LeaguesFromTradePayload,
 } from '../../api/leagues.js';
+import { APP_VERSION, formatVersionTooltip } from '../version';
 import {
   buildPseudoResistanceMods,
   buildPseudoResistanceRequiredConstraint,
@@ -3664,6 +3665,7 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
       return {
         ok: true,
         status: 200,
+        headers: new Headers({ 'content-type': 'application/json; charset=utf-8' }),
         json: async () => sampleTradePayload,
       } as unknown as Response;
     }) as typeof fetch;
@@ -3676,7 +3678,7 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
     await leaguesProxyHandler({ method: 'GET' }, getRes);
     assert.equal(getRes.statusCode, 200);
     assert.equal(capturedUrl, 'https://www.pathofexile.com/api/trade2/data/leagues');
-    assert.equal(capturedUserAgent, 'ExileWeight/1.0');
+    assert.equal(capturedUserAgent, 'ExileWeight/1.0 (+https://exileweight.vercel.app)');
     assert.equal(
       getRes.headers['cache-control'],
       'public, s-maxage=3600, stale-while-revalidate=86400'
@@ -3690,6 +3692,73 @@ test('PoE 2 Leagues Fix: /api/leagues.js proxy filtering, prefix stripping, excl
         'Standard',
         'Hardcore',
       ],
+      source: 'official',
+    });
+
+    // Server-side fallback: Official returns 403 HTML (Cloudflare) -> falls back to poe2scout
+    const proxyUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      proxyUrls.push(url);
+      if (url.includes('pathofexile.com')) {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+          json: async () => {
+            throw new SyntaxError('HTML');
+          },
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => [
+          { value: 'Standard' },
+          { value: 'Forbidden Rites' },
+          { value: 'HC Forbidden Rites' },
+          { value: 'SSF Forbidden Rites' },
+          { value: 'Hardcore' },
+        ],
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const fallbackRes = makeMockRes();
+    await leaguesProxyHandler({ method: 'GET' }, fallbackRes);
+    assert.equal(fallbackRes.statusCode, 200);
+    assert.deepEqual(proxyUrls, [
+      'https://www.pathofexile.com/api/trade2/data/leagues',
+      'https://poe2scout.com/api/leagues',
+    ]);
+    assert.deepEqual(fallbackRes.body, {
+      leagues: ['Forbidden Rites', 'HC Forbidden Rites', 'Standard', 'Hardcore'],
+      source: 'poe2scout',
+    });
+
+    // All upstreams fail -> 502 with structured diagnostic details
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('pathofexile.com')) {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ 'content-type': 'text/html' }),
+        } as unknown as Response;
+      }
+      return {
+        ok: false,
+        status: 503,
+        headers: new Headers({ 'content-type': 'application/json' }),
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const failRes = makeMockRes();
+    await leaguesProxyHandler({ method: 'GET' }, failRes);
+    assert.equal(failRes.statusCode, 502);
+    assert.deepEqual(failRes.body, {
+      error: 'Upstream league sources unavailable',
+      details: ['official: HTTP 403 (HTML/blocked)', 'poe2scout: HTTP 503'],
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -3760,7 +3829,7 @@ test('PoE 2 Leagues Fix: fetch order (/api/leagues -> poe2scout), PoE 1 poison r
 
     const scoutFallbackRes = await fetchActivePoe2Leagues();
     assert.deepEqual(calledUrls, [VERCEL_LEAGUES_PROXY_URL, POE2SCOUT_LEAGUES_URL]);
-    assert.equal(scoutFallbackRes.sourceLabel, 'poe2scout.com');
+    assert.equal(scoutFallbackRes.sourceLabel, 'poe2scout');
     assert.deepEqual(scoutFallbackRes.leagues, [
       'Forbidden Rites',
       'HC Forbidden Rites',
@@ -3857,6 +3926,82 @@ test('PoE 2 Leagues Fix: fetch order (/api/leagues -> poe2scout), PoE 1 poison r
     }
   }
 });
+
+test('Honest Refresh diagnostics (502 JSON error vs 404/HTML CORS fallback) and APP_VERSION tooltip', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1. /api/leagues returns 200 with source: "poe2scout" -> sourceLabel is "poe2scout"
+    globalThis.fetch = (async () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({
+          leagues: ['Forbidden Rites', 'Standard'],
+          source: 'poe2scout',
+        }),
+      }) as unknown as Response) as typeof fetch;
+
+    const okScout = await fetchActivePoe2Leagues();
+    assert.equal(okScout.sourceLabel, 'poe2scout');
+    assert.equal(okScout.warning, null);
+
+    // 2. /api/leagues returns 502 JSON error (and direct poe2scout blocked) -> reports real server detail, NOT CORS
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === VERCEL_LEAGUES_PROXY_URL) {
+        return {
+          ok: false,
+          status: 502,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            error: 'Upstream league sources unavailable',
+            details: ['official: HTTP 403 (HTML/blocked)', 'poe2scout: HTTP 503'],
+          }),
+        } as unknown as Response;
+      }
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+
+    const err502 = await fetchActivePoe2Leagues();
+    assert.equal(err502.leagues, null);
+    assert.equal(err502.proxyUnavailable, false);
+    assert.ok(err502.proxyServerError?.includes('Upstream league sources unavailable'));
+    assert.ok(err502.proxyServerError?.includes('official: HTTP 403'));
+    assert.equal(/CORS/i.test(err502.warning ?? ''), false);
+
+    // 3. /api/leagues returns 404 (AI Studio preview) and poe2scout fails -> reports CORS warning honestly
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === VERCEL_LEAGUES_PROXY_URL) {
+        return {
+          ok: false,
+          status: 404,
+          headers: new Headers({ 'content-type': 'text/html' }),
+        } as unknown as Response;
+      }
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+
+    const errPreview = await fetchActivePoe2Leagues();
+    assert.equal(errPreview.leagues, null);
+    assert.equal(errPreview.proxyUnavailable, true);
+    assert.equal(errPreview.proxyServerError, null);
+    assert.ok(/CORS/i.test(errPreview.warning ?? ''));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 4. APP_VERSION and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.000');
+  assert.equal(
+    formatVersionTooltip('1.000', '2026-12-05T17:52:00.000Z', 'preview'),
+    'ExileWeight v1.000 · Build: 2026-12-05 17:52 UTC · preview'
+  );
+  assert.equal(
+    formatVersionTooltip('1.001', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
+    'ExileWeight v1.001 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
+  );
+});
+
 
 
 

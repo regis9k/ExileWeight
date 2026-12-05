@@ -33,6 +33,8 @@ export interface LeagueFetchResult {
   leagues: string[] | null;
   sourceLabel: string | null;
   warning: string | null;
+  proxyUnavailable?: boolean;
+  proxyServerError?: string | null;
 }
 
 export function stripPoe2DisplayPrefix(name: string): string {
@@ -470,69 +472,140 @@ export function applyFetchedLeagues(
   };
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs = 6500): Promise<unknown> {
+async function fetchResponseWithTimeout(url: string, timeoutMs = 7500): Promise<Response> {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    return await fetch(url, {
       headers: { Accept: 'application/json' },
       signal: controller.signal,
     });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    const contentType = res.headers?.get?.('content-type') ?? '';
-    if (contentType && /text\/html/i.test(contentType)) {
-      throw new Error('Non-JSON HTML response');
-    }
-    return await res.json();
   } finally {
     globalThis.clearTimeout(timer);
   }
 }
 
+function formatProxyErrorDetail(status: number, json: unknown): string {
+  if (json && typeof json === 'object') {
+    const rec = json as Record<string, unknown>;
+    const errMsg =
+      typeof rec.error === 'string' && rec.error.trim()
+        ? rec.error.trim()
+        : `League proxy error (HTTP ${status})`;
+    const details = Array.isArray(rec.details)
+      ? rec.details.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+      : [];
+    return details.length > 0 ? `${errMsg} (${details.join('; ')})` : `${errMsg} (HTTP ${status})`;
+  }
+  return `League proxy returned HTTP ${status}`;
+}
+
+function resolveProxySourceLabel(json: unknown): string {
+  if (json && typeof json === 'object') {
+    const src = (json as Record<string, unknown>).source;
+    if (src === 'poe2scout') return 'poe2scout';
+    if (src === 'official') return 'PoE 2 API';
+  }
+  return 'PoE 2 API';
+}
+
 /**
  * Fetches active PoE 2 trade leagues in strict order:
- * 1. /api/leagues (Vercel Serverless Proxy for official PoE 2 Trade API)
- * 2. https://poe2scout.com/api/leagues (PoE 2 community API fallback)
+ * 1. /api/leagues (Vercel Serverless Proxy: official PoE 2 Trade API -> poe2scout server-side)
+ * 2. https://poe2scout.com/api/leagues (direct browser fallback when /api/leagues is unavailable)
  *
  * Rejects any response that looks like PoE 1 (e.g. contains "Ruthless" or "Covens").
- * Never calls the legacy PoE 1 endpoint. Never throws.
+ * Never blames CORS if /api/leagues returned an actual 500/502 JSON error. Never throws.
  */
 export async function fetchActivePoe2Leagues(): Promise<LeagueFetchResult> {
-  const endpoints: Array<{ url: string; label: string }> = [
-    { url: VERCEL_LEAGUES_PROXY_URL, label: 'Official PoE 2 Trade' },
-    { url: POE2SCOUT_LEAGUES_URL, label: 'poe2scout.com' },
-  ];
+  let proxyUnavailable = false;
+  let proxyServerError: string | null = null;
 
-  const errors: string[] = [];
+  // 1. Try /api/leagues serverless proxy
+  try {
+    const res = await fetchResponseWithTimeout(VERCEL_LEAGUES_PROXY_URL);
+    const contentType = res.headers?.get?.('content-type') ?? '';
+    const isHtml = Boolean(contentType && /text\/html/i.test(contentType));
 
-  for (const endpoint of endpoints) {
-    try {
-      const json = await fetchJsonWithTimeout(endpoint.url);
-      if (containsPoe1Poison(json)) {
-        errors.push(`${endpoint.label}: rejected PoE 1 league payload`);
-        continue;
+    if (res.status === 404 || isHtml) {
+      // Dev preview / static host without Vercel serverless route
+      proxyUnavailable = true;
+    } else if (res.ok) {
+      const json = await res.json();
+      if (!containsPoe1Poison(json)) {
+        const leagues = parseLeaguesPayload(json);
+        if (leagues.length > 0) {
+          return {
+            leagues,
+            sourceLabel: resolveProxySourceLabel(json),
+            warning: null,
+            proxyUnavailable: false,
+            proxyServerError: null,
+          };
+        }
+        proxyServerError = 'League proxy returned 0 PoE 2 trade leagues.';
+      } else {
+        proxyServerError = 'League proxy returned a non-PoE 2 league payload.';
       }
-      const leagues = parseLeaguesPayload(json);
-      if (leagues.length > 0) {
-        return {
-          leagues,
-          sourceLabel: endpoint.label,
-          warning: null,
-        };
+    } else if (res.status >= 500) {
+      let parsedErrorJson: unknown = null;
+      try {
+        parsedErrorJson = await res.json();
+      } catch {
+        // Non-JSON 5xx body
       }
-      errors.push(`${endpoint.label}: returned 0 PoE 2 trade leagues`);
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : 'network/CORS error';
-      errors.push(`${endpoint.label}: ${reason}`);
+      proxyServerError = formatProxyErrorDetail(res.status, parsedErrorJson);
+    } else {
+      proxyServerError = `League proxy returned HTTP ${res.status}.`;
     }
+  } catch (err) {
+    proxyUnavailable = true;
+    const reason = err instanceof Error ? err.message : 'network error';
+    if (!/abort|fetch|network/i.test(reason)) {
+      proxyServerError = reason;
+    }
+  }
+
+  // 2. Fallback to browser-side poe2scout.com (especially useful in AI Studio preview)
+  try {
+    const res = await fetchResponseWithTimeout(POE2SCOUT_LEAGUES_URL);
+    const contentType = res.headers?.get?.('content-type') ?? '';
+    if (res.ok && !(contentType && /text\/html/i.test(contentType))) {
+      const json = await res.json();
+      if (!containsPoe1Poison(json)) {
+        const leagues = parseLeaguesPayload(json);
+        if (leagues.length > 0) {
+          return {
+            leagues,
+            sourceLabel: 'poe2scout',
+            warning: null,
+            proxyUnavailable,
+            proxyServerError: null,
+          };
+        }
+      }
+    }
+  } catch {
+    // Browser CORS or network error — handled cleanly below
+  }
+
+  if (proxyServerError) {
+    return {
+      leagues: null,
+      sourceLabel: null,
+      warning: proxyServerError,
+      proxyUnavailable: false,
+      proxyServerError,
+    };
   }
 
   return {
     leagues: null,
     sourceLabel: null,
-    warning: `Could not auto-fetch active PoE 2 leagues (${errors.join('; ')}). Using cached/built-in league list — you can add a custom league or paste leagues JSON anytime.`,
+    warning:
+      'Auto-refresh blocked by CORS — using cached list. Use "+ Custom league..." or Update Database paste fallback.',
+    proxyUnavailable: true,
+    proxyServerError: null,
   };
 }
 

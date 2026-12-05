@@ -6,6 +6,14 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    define: {
+      __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+      __GIT_COMMIT__: JSON.stringify(
+        process.env.VERCEL_GIT_COMMIT_SHA
+          ? process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 7)
+          : 'preview'
+      ),
+    },
     plugins: [
       react(),
       tailwindcss(),
