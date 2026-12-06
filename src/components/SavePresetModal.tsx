@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookmarkPlus, X } from 'lucide-react';
-import { DefenseSubtype, ItemCategoryMeta, PresetFolder } from '../types/poe2';
+import { BookmarkPlus, Pencil, RefreshCw, X } from 'lucide-react';
+import { DefenseSubtype, ItemCategoryMeta, PresetFolder, SavedPreset } from '../types/poe2';
 import { flattenFoldersForSelect } from '../utils/folderTree';
+import { MAX_PRESET_NOTE_LENGTH } from '../utils/presetsStorage';
+
+export type PresetModalMode = 'create' | 'edit' | 'overwrite';
 
 interface SavePresetModalProps {
   isOpen: boolean;
+  mode?: PresetModalMode;
+  targetPreset?: SavedPreset | null;
   folders: PresetFolder[];
   category: ItemCategoryMeta;
   defenseSubtype: DefenseSubtype;
@@ -12,12 +17,14 @@ interface SavePresetModalProps {
   maxIlvl: number;
   selectedCount: number;
   onClose: () => void;
-  onSave: (name: string, folderId: string | null) => void;
+  onSave: (name: string, folderId: string | null, note: string) => void;
   onCreateFolder: (name: string, parentId?: string | null) => string;
 }
 
 export const SavePresetModal: React.FC<SavePresetModalProps> = ({
   isOpen,
+  mode = 'create',
+  targetPreset = null,
   folders,
   category,
   defenseSubtype,
@@ -30,6 +37,7 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
 }) => {
   const flattenedFolders = useMemo(() => flattenFoldersForSelect(folders), [folders]);
   const [name, setName] = useState('');
+  const [note, setNote] = useState('');
   const [folderId, setFolderId] = useState<string>(flattenedFolders[0]?.folder.id ?? '');
   const [inlineFolderName, setInlineFolderName] = useState('');
   const [showNewFolder, setShowNewFolder] = useState(false);
@@ -37,12 +45,37 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    if (folderId && !folders.some((f) => f.id === folderId)) {
-      setFolderId(flattenedFolders[0]?.folder.id ?? '');
-    } else if (!folderId && flattenedFolders.length > 0) {
-      setFolderId(flattenedFolders[0].folder.id);
+    if ((mode === 'edit' || mode === 'overwrite') && targetPreset) {
+      setName(targetPreset.name);
+      setNote(targetPreset.note ?? '');
+      const hasFolder = Boolean(
+        targetPreset.folderId && folders.some((f) => f.id === targetPreset.folderId)
+      );
+      setFolderId(hasFolder ? targetPreset.folderId! : '');
+    } else {
+      setName('');
+      setNote('');
+      setFolderId((prev) => {
+        if (prev && folders.some((f) => f.id === prev)) return prev;
+        return flattenedFolders[0]?.folder.id ?? '';
+      });
     }
-  }, [isOpen, folders, flattenedFolders, folderId]);
+    setInlineFolderName('');
+    setShowNewFolder(false);
+    setError(null);
+  }, [isOpen, mode, targetPreset, folders, flattenedFolders]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -59,13 +92,34 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
       finalFolderId = onCreateFolder(inlineFolderName.trim(), null);
     }
 
-    onSave(cleanName, finalFolderId);
+    const cleanNote = note.trim().slice(0, MAX_PRESET_NOTE_LENGTH);
+    onSave(cleanName, finalFolderId, cleanNote);
     setName('');
+    setNote('');
     setInlineFolderName('');
     setShowNewFolder(false);
     setError(null);
     onClose();
   };
+
+  const modalTitle =
+    mode === 'edit'
+      ? 'Edit Saved Preset'
+      : mode === 'overwrite'
+        ? 'Update Preset with Current Setup'
+        : 'Save Weighted Trade Preset';
+
+  const submitLabel =
+    mode === 'edit'
+      ? 'Save Changes'
+      : mode === 'overwrite'
+        ? 'Update Preset'
+        : 'Save Preset';
+
+  const summaryBase = mode === 'edit' && targetPreset ? targetPreset.baseType : baseType;
+  const summaryIlvl = mode === 'edit' && targetPreset ? targetPreset.maxIlvl : maxIlvl;
+  const summaryModCount =
+    mode === 'edit' && targetPreset ? targetPreset.selectedMods.length : selectedCount;
 
   return (
     <div
@@ -77,9 +131,15 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
       <div className="w-full max-w-md rounded-xl border border-[#2d2d39] bg-[#131318] shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#24242f]">
           <div className="flex items-center gap-2">
-            <BookmarkPlus className="w-4 h-4 text-[#c89b3c]" />
+            {mode === 'edit' ? (
+              <Pencil className="w-4 h-4 text-[#c89b3c]" />
+            ) : mode === 'overwrite' ? (
+              <RefreshCw className="w-4 h-4 text-[#34d399]" />
+            ) : (
+              <BookmarkPlus className="w-4 h-4 text-[#c89b3c]" />
+            )}
             <h2 id="save-preset-title" className="font-display text-sm font-semibold text-[#f0e6cc]">
-              Save Weighted Trade Preset
+              {modalTitle}
             </h2>
           </div>
           <button
@@ -92,12 +152,17 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
           <div className="text-xs text-[#9c9990] px-3 py-2 rounded bg-[#0e0e13] border border-[#22222c]">
+            {mode === 'overwrite' && (
+              <span className="text-[#34d399] font-medium mr-1.5">New setup:</span>
+            )}
             {category.label}
-            {category.hasDefenseSubtypes ? ` (${defenseSubtype.toUpperCase()})` : ''}
-            {baseType?.trim() ? ` · ${baseType.trim()}` : ''} · Max iLvl {maxIlvl} ·{' '}
-            {selectedCount} selected {selectedCount === 1 ? 'mod' : 'mods'}
+            {mode !== 'edit' && category.hasDefenseSubtypes
+              ? ` (${defenseSubtype.toUpperCase()})`
+              : ''}
+            {summaryBase?.trim() ? ` · ${summaryBase.trim()}` : ''} · Max iLvl {summaryIlvl} ·{' '}
+            {summaryModCount} selected {summaryModCount === 1 ? 'mod' : 'mods'}
           </div>
 
           <div>
@@ -159,7 +224,27 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2">
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="preset-note-input" className="text-xs text-[#b7b4aa]">
+                Note (optional)
+              </label>
+              <span className="text-[10.5px] font-mono tabular-nums text-[#7a7870]">
+                {note.length}/{MAX_PRESET_NOTE_LENGTH}
+              </span>
+            </div>
+            <textarea
+              id="preset-note-input"
+              rows={2}
+              maxLength={MAX_PRESET_NOTE_LENGTH}
+              value={note}
+              onChange={(e) => setNote(e.target.value.slice(0, MAX_PRESET_NOTE_LENGTH))}
+              placeholder="e.g. Swap after amulet upgrade, watch Int cap..."
+              className="w-full px-3 py-2 text-xs rounded bg-[#0c0c10] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none resize-none leading-relaxed"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={onClose}
@@ -171,7 +256,7 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
               type="submit"
               className="px-4 py-2 rounded-md text-xs font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer"
             >
-              Save Preset
+              {submitLabel}
             </button>
           </div>
         </form>

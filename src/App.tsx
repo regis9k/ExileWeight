@@ -86,6 +86,7 @@ import {
   loadVmaxOverrides,
   mergeCategoryModsWithCustom,
   mergeImportedBackup,
+  normalizePresetNote,
   normalizeQuickTradeFilters,
   normalizeSavedSelectedMods,
   parseBackupJson,
@@ -146,7 +147,7 @@ import { ImportBackupModal } from './components/ImportBackupModal';
 import { ModListSections } from './components/ModListSections';
 import { PasteItemModal } from './components/PasteItemModal';
 import { PresetsSidebar } from './components/PresetsSidebar';
-import { SavePresetModal } from './components/SavePresetModal';
+import { PresetModalMode, SavePresetModal } from './components/SavePresetModal';
 import { ResolvedSelectedMod, SelectedModsStrip } from './components/SelectedModsStrip';
 import { StatIdMapperModal } from './components/StatIdMapperModal';
 import { TradeFiltersPanel } from './components/TradeFiltersPanel';
@@ -274,7 +275,10 @@ export default function App() {
 
   // Modals State
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
-  const [savePresetModalOpen, setSavePresetModalOpen] = useState(false);
+  const [presetModalState, setPresetModalState] = useState<{
+    mode: PresetModalMode;
+    preset?: SavedPreset;
+  } | null>(null);
   const [addCustomModModalOpen, setAddCustomModModalOpen] = useState(false);
   const [bulkPasteModalOpen, setBulkPasteModalOpen] = useState(false);
   const [pasteItemModalOpen, setPasteItemModalOpen] = useState(false);
@@ -1308,11 +1312,13 @@ export default function App() {
     }
   };
 
-  const handleSavePreset = (name: string, folderId: string | null) => {
+  const handleSavePreset = (name: string, folderId: string | null, note: string = '') => {
+    const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
     const newPreset: SavedPreset = {
       id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name,
+      note: cleanNote,
       folderId,
       order: 0,
       createdAt: now,
@@ -1370,25 +1376,58 @@ export default function App() {
     }
   };
 
-  const handleRenamePreset = (presetId: string, newName: string) => {
-    const trimmed = newName.trim();
+  const handleEditPresetSave = (
+    presetId: string,
+    name: string,
+    folderId: string | null,
+    note: string
+  ) => {
+    const trimmed = name.trim();
     if (!trimmed) return;
-    setPresets((prev) =>
-      prev.map((p) =>
-        p.id === presetId ? { ...p, name: trimmed, updatedAt: new Date().toISOString() } : p
-      )
-    );
-  };
-
-  const handleOverwritePreset = (presetId: string) => {
-    const target = presets.find((p) => p.id === presetId);
-    if (!target) return;
+    const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
-    setPresets((prev) =>
-      prev.map((p) =>
+    setPresets((prev) => {
+      const target = prev.find((p) => p.id === presetId);
+      if (!target) return prev;
+      let next = prev.map((p) =>
         p.id === presetId
           ? {
               ...p,
+              name: trimmed,
+              note: cleanNote,
+              updatedAt: now,
+            }
+          : p
+      );
+      if ((target.folderId ?? null) !== (folderId ?? null)) {
+        next = movePreset(next, folders, presetId, { type: 'folder', folderId });
+      }
+      return next;
+    });
+    if (folderId) {
+      setFolders((prev) => expandFolderAndAncestors(prev, folderId));
+    }
+    showSidebarToast('success', `Saved changes to "${trimmed}".`);
+  };
+
+  const handleOverwritePresetSave = (
+    presetId: string,
+    name: string,
+    folderId: string | null,
+    note: string
+  ) => {
+    const target = presets.find((p) => p.id === presetId);
+    if (!target) return;
+    const trimmed = name.trim() || target.name;
+    const cleanNote = normalizePresetNote(note);
+    const now = new Date().toISOString();
+    setPresets((prev) => {
+      let next = prev.map((p) =>
+        p.id === presetId
+          ? {
+              ...p,
+              name: trimmed,
+              note: cleanNote,
               updatedAt: now,
               categoryId: activeCategory.id,
               defenseSubtype,
@@ -1400,9 +1439,22 @@ export default function App() {
               tradeUrl,
             }
           : p
-      )
-    );
-    showSidebarToast('success', `Updated "${target.name}" with current setup.`);
+      );
+      if ((target.folderId ?? null) !== (folderId ?? null)) {
+        next = movePreset(next, folders, presetId, { type: 'folder', folderId });
+      }
+      return next;
+    });
+    if (folderId) {
+      setFolders((prev) => expandFolderAndAncestors(prev, folderId));
+    }
+    showSidebarToast('success', `Updated "${trimmed}" with current setup.`);
+  };
+
+  const handleOpenOverwritePresetModal = (presetId: string) => {
+    const target = presets.find((p) => p.id === presetId);
+    if (!target) return;
+    setPresetModalState({ mode: 'overwrite', preset: target });
   };
 
   const handleDuplicatePreset = (
@@ -1783,7 +1835,7 @@ export default function App() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setSavePresetModalOpen(true)}
+              onClick={() => setPresetModalState({ mode: 'create' })}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer whitespace-nowrap"
             >
               <BookmarkPlus className="w-3 h-3" />
@@ -1830,11 +1882,11 @@ export default function App() {
           onMoveFolder={handleMoveFolder}
           onMovePreset={handleMovePreset}
           onLoadPreset={handleLoadPreset}
-          onRenamePreset={handleRenamePreset}
-          onOverwritePreset={handleOverwritePreset}
+          onEditPreset={(preset) => setPresetModalState({ mode: 'edit', preset })}
+          onOverwritePreset={handleOpenOverwritePresetModal}
           onDuplicatePreset={handleDuplicatePreset}
           onDeletePreset={handleDeletePreset}
-          onOpenSavePreset={() => setSavePresetModalOpen(true)}
+          onOpenSavePreset={() => setPresetModalState({ mode: 'create' })}
           onExportBackup={handleExportBackup}
           onExportFolder={handleExportFolder}
           onImportBackup={handleImportBackup}
@@ -2082,7 +2134,7 @@ export default function App() {
                 }}
                 onRefreshLeagues={handleRefreshLeagues}
                 onAddCustomLeague={handleAddCustomLeague}
-                onOpenSavePreset={() => setSavePresetModalOpen(true)}
+                onOpenSavePreset={() => setPresetModalState({ mode: 'create' })}
                 onShareSetup={() => void handleShareSetup()}
               />
             </div>
@@ -2134,15 +2186,30 @@ export default function App() {
       />
 
       <SavePresetModal
-        isOpen={savePresetModalOpen}
+        isOpen={Boolean(presetModalState)}
+        mode={presetModalState?.mode ?? 'create'}
+        targetPreset={presetModalState?.preset ?? null}
         folders={folders}
-        category={activeCategory}
+        category={
+          presetModalState?.mode === 'edit' && presetModalState.preset
+            ? database.categories.find((c) => c.id === presetModalState.preset!.categoryId) ??
+              activeCategory
+            : activeCategory
+        }
         defenseSubtype={defenseSubtype}
         baseType={baseType}
         maxIlvl={maxIlvl}
         selectedCount={resolvedSelectedMods.length}
-        onClose={() => setSavePresetModalOpen(false)}
-        onSave={handleSavePreset}
+        onClose={() => setPresetModalState(null)}
+        onSave={(name, folderId, note) => {
+          if (presetModalState?.mode === 'edit' && presetModalState.preset) {
+            handleEditPresetSave(presetModalState.preset.id, name, folderId, note);
+          } else if (presetModalState?.mode === 'overwrite' && presetModalState.preset) {
+            handleOverwritePresetSave(presetModalState.preset.id, name, folderId, note);
+          } else {
+            handleSavePreset(name, folderId, note);
+          }
+        }}
         onCreateFolder={handleCreateFolder}
       />
 

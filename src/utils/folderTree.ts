@@ -732,6 +732,7 @@ export function duplicatePresetInList(
     ...source,
     id: cloneId,
     name: cleanName,
+    note: typeof source.note === 'string' ? source.note : '',
     folderId: normalizedTargetFolderId,
     order: 0,
     createdAt: now,
@@ -816,6 +817,7 @@ export function extractFolderSubtreeForExport(
     .filter((p) => Boolean(p.folderId && includedIds.has(p.folderId)))
     .map((p) => ({
       ...p,
+      note: typeof p.note === 'string' ? p.note : '',
       selectedMods: p.selectedMods.map((m) => ({ ...m })),
       threshold: { ...p.threshold },
       filters: { ...p.filters },

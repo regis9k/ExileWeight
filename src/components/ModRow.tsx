@@ -59,6 +59,25 @@ function renderFormattedModText(text: string): React.ReactNode {
   );
 }
 
+export function shouldToggleModRowClick(
+  target: EventTarget | null,
+  selectionText: string,
+  hasAvailableTiers: boolean
+): boolean {
+  if (!hasAvailableTiers) return false;
+  if (selectionText.trim().length > 0) return false;
+  if (!target || typeof (target as HTMLElement).closest !== 'function') return true;
+  const el = target as HTMLElement;
+  if (
+    el.closest(
+      'input, button, a, select, textarea, label, [data-row-interactive="true"]'
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export const ModRow: React.FC<ModRowProps> = ({
   mod,
   maxIlvl,
@@ -129,13 +148,30 @@ export const ModRow: React.FC<ModRowProps> = ({
     setEditingVmax(false);
   };
 
+  const handleRowClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const selectedText =
+      typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+    if (!shouldToggleModRowClick(e.target, selectedText, hasAvailableTiers)) {
+      return;
+    }
+    onToggle(mod.id);
+  };
+
   return (
     <div
+      data-testid={`mod-row-${mod.id}`}
       className={`group border-b border-[#22222c] last:border-b-0 transition-colors duration-150 ${
-        isSelected ? 'bg-[#c89b3c]/[0.09]' : 'hover:bg-[#1b1b23]'
+        isSelected
+          ? 'bg-[#c89b3c]/[0.09] hover:bg-[#c89b3c]/[0.14]'
+          : 'hover:bg-[#1d1d27]'
       } ${!hasAvailableTiers ? 'opacity-45' : ''}`}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 min-h-[36px]">
+      <div
+        onClick={handleRowClick}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 min-h-[36px] ${
+          hasAvailableTiers ? 'cursor-pointer' : 'cursor-not-allowed'
+        }`}
+      >
         {/* Checkbox + Mod Text + Roll Range + Inline Vmax Override + Map ID */}
         <div className="flex items-start gap-2 min-w-[180px] flex-1">
           <input
@@ -257,7 +293,11 @@ export const ModRow: React.FC<ModRowProps> = ({
             {/* Inline Vmax Override Editor / Badge (hidden for virtual Pseudo rows) */}
             {hasAvailableTiers && !mod.isPseudo && (
               editingVmax ? (
-                <span className="inline-flex items-center gap-1">
+                <span
+                  data-row-interactive="true"
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-1 cursor-default"
+                >
                   <span className="text-[10px] font-mono text-[#c89b3c]">Vmax=</span>
                   <input
                     type="number"
@@ -409,7 +449,11 @@ export const ModRow: React.FC<ModRowProps> = ({
         {/* Right Controls Cluster: Priority Multiplier + Progressive REQ/Min + Calculated Trade Weight */}
         <div className="flex items-center gap-1.5 shrink-0 ml-auto">
           {/* Priority Multiplier Input */}
-          <div className="flex items-center gap-1 shrink-0">
+          <div
+            data-row-interactive="true"
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center gap-1 shrink-0 cursor-default"
+          >
             <label htmlFor={multId} className="sr-only">
               Priority multiplier for {mod.text}
             </label>
@@ -432,7 +476,11 @@ export const ModRow: React.FC<ModRowProps> = ({
 
           {/* Progressive REQ Toggle + Optional Min Roll (only shown when checked) */}
           {isSelected && (
-            <div className="flex items-center gap-1 shrink-0">
+            <div
+              data-row-interactive="true"
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center gap-1 shrink-0 cursor-default"
+            >
               <button
                 type="button"
                 onClick={() => onToggleRequired(mod.id)}
@@ -487,14 +535,14 @@ export const ModRow: React.FC<ModRowProps> = ({
           {/* Calculated Trade Weight */}
           {isRequiredOnly ? (
             <div
-              className="w-[74px] text-right font-mono text-[10.5px] font-semibold text-[#e0b455] shrink-0 whitespace-nowrap"
+              className="w-[74px] text-right font-mono text-[10.5px] font-semibold text-[#e0b455] shrink-0 whitespace-nowrap select-none"
               title="Required only (Mult = 0): omitted from Weighted Sum and Top-N Theoretical Max"
             >
               REQ ONLY
             </div>
           ) : mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos ? (
             <div
-              className="w-[86px] flex flex-col items-end font-mono tabular-nums text-[10.5px] leading-[1.3] shrink-0 whitespace-nowrap"
+              className="w-[86px] flex flex-col items-end font-mono tabular-nums text-[10.5px] leading-[1.3] shrink-0 whitespace-nowrap select-none"
               title={`1 T1 Ele (${formatNumberCompact(mod.pseudoMeta.vMaxEle)}%) = 100 pts -> w=${pseudoEleWeight.toFixed(3)} · 1 T1 Chaos (${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%) = 100 pts -> w=${pseudoChaosWeight.toFixed(3)}`}
             >
               <div>
@@ -512,7 +560,7 @@ export const ModRow: React.FC<ModRowProps> = ({
             </div>
           ) : (
             <div
-              className="w-[74px] text-right font-mono tabular-nums text-xs shrink-0"
+              className="w-[74px] text-right font-mono tabular-nums text-xs shrink-0 select-none"
               title={
                 mod.isPseudo
                   ? `1 T1 Elemental Res (${formatNumberCompact(mod.pseudoMeta?.vMaxEle ?? summary.vMax)}%) = 100 pts · w = 100 / ${formatNumberCompact(mod.pseudoMeta?.vMaxEle ?? summary.vMax)} × ${multiplier} = ${pseudoEleWeight.toFixed(3)}`

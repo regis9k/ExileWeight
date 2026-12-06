@@ -132,6 +132,13 @@ export function normalizeSavedSelectedMods(
     });
 }
 
+export const MAX_PRESET_NOTE_LENGTH = 280;
+
+export function normalizePresetNote(raw?: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, MAX_PRESET_NOTE_LENGTH);
+}
+
 function safeReadJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -299,6 +306,7 @@ export function loadInitialFoldersAndPresets(
     presets: Array.isArray(parsedPresets)
       ? parsedPresets.map((preset, idx) => ({
           ...preset,
+          note: normalizePresetNote(preset.note),
           baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
           order:
             typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
@@ -339,6 +347,7 @@ export function loadPresets(): SavedPreset[] {
   if (!Array.isArray(stored)) return [];
   return stored.map((preset, idx) => ({
     ...preset,
+    note: normalizePresetNote(preset.note),
     baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
     order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
     selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
@@ -598,6 +607,7 @@ export function parseBackupJson(rawText: string): BackupPayload {
     folders: normalizedFolders,
     presets: candidate.presets.map((preset, idx) => ({
       ...preset,
+      note: normalizePresetNote(preset.note),
       baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
       order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
       selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
@@ -709,6 +719,7 @@ export function mergeImportedBackup(
     return {
       ...preset,
       id: nextId,
+      note: normalizePresetNote(preset.note),
       folderId: remappedFolderId,
       baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
       order: nextOrder,

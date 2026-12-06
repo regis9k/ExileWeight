@@ -281,6 +281,7 @@ export interface PresetFolder {
 export interface SavedPreset {
   id: string;
   name: string;
+  note?: string;
   folderId: string | null; // null = Unfiled / Root
   order?: number;
   createdAt: string;

@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUpToLine,
   BookmarkPlus,
@@ -13,6 +14,7 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
+  StickyNote,
   Trash2,
   Upload,
   X,
@@ -74,7 +76,7 @@ interface PresetsSidebarProps {
   onMoveFolder: (sourceId: string, target: FolderDropTarget) => void;
   onMovePreset: (presetId: string, target: PresetDropTarget) => void;
   onLoadPreset: (preset: SavedPreset) => void;
-  onRenamePreset: (presetId: string, newName: string) => void;
+  onEditPreset: (preset: SavedPreset) => void;
   onOverwritePreset: (presetId: string) => void;
   onDuplicatePreset: (
     sourcePresetId: string,
@@ -103,7 +105,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   onMoveFolder,
   onMovePreset,
   onLoadPreset,
-  onRenamePreset,
+  onEditPreset,
   onOverwritePreset,
   onDuplicatePreset,
   onDeletePreset,
@@ -122,14 +124,31 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
   const [duplicatingPresetId, setDuplicatingPresetId] = useState<string | null>(null);
 
-  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
-  const [editingPresetName, setEditingPresetName] = useState('');
+  const [hoveredNoteTooltip, setHoveredNoteTooltip] = useState<{
+    presetId: string;
+    top: number;
+    left: number;
+  } | null>(null);
 
   const [dragItem, setDragItem] = useState<DragItem | null>(null);
   const dragItemRef = useRef<DragItem | null>(null);
   const [dropIndicator, setDropIndicator] = useState<ActiveDropIndicator | null>(null);
 
   const importInputRef = useRef<HTMLInputElement>(null);
+
+  const hoveredNotePreset = useMemo(() => {
+    if (!hoveredNoteTooltip) return null;
+    const found = presets.find((p) => p.id === hoveredNoteTooltip.presetId);
+    if (!found || !found.note?.trim()) return null;
+    return found;
+  }, [hoveredNoteTooltip, presets]);
+
+  useEffect(() => {
+    if (!hoveredNoteTooltip) return;
+    const handleDismiss = () => setHoveredNoteTooltip(null);
+    window.addEventListener('resize', handleDismiss);
+    return () => window.removeEventListener('resize', handleDismiss);
+  }, [hoveredNoteTooltip]);
 
   const folderCounts = useMemo(
     () => getFolderPresetCounts(folders, presets),
@@ -205,6 +224,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
 
   const handleStartDrag = (e: React.DragEvent, item: DragItem) => {
     e.stopPropagation();
+    setHoveredNoteTooltip(null);
     dragItemRef.current = item;
     setDragItem(item);
     setDropIndicator(null);
@@ -234,15 +254,6 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
     onCreateFolder(trimmed, parentId);
     setNewSubfolderName('');
     setCreatingSubfolderParentId(null);
-  };
-
-  const handlePresetRenameSubmit = (e: React.FormEvent, presetId: string) => {
-    e.preventDefault();
-    const trimmed = editingPresetName.trim();
-    if (!trimmed) return;
-    onRenamePreset(presetId, trimmed);
-    setEditingPresetId(null);
-    setEditingPresetName('');
   };
 
   const handleDeleteFolderClick = (folder: PresetFolder) => {
@@ -433,8 +444,36 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
     clearDragState();
   };
 
+  const handlePresetMouseEnter = (
+    e: React.MouseEvent<HTMLDivElement>,
+    preset: SavedPreset
+  ) => {
+    if (dragItemRef.current) return;
+    const cleanNote = preset.note?.trim();
+    if (!cleanNote) {
+      setHoveredNoteTooltip(null);
+      return;
+    }
+    const cardRect = e.currentTarget.getBoundingClientRect();
+    const asideRect = e.currentTarget.closest('aside')?.getBoundingClientRect();
+    const tooltipWidth = 264;
+    const estimatedHeight = 148;
+    const rawLeft = Math.max(cardRect.right, asideRect?.right ?? cardRect.right) + 10;
+    const left = Math.max(12, Math.min(rawLeft, window.innerWidth - tooltipWidth - 12));
+    const top = Math.max(12, Math.min(cardRect.top, window.innerHeight - estimatedHeight - 12));
+    setHoveredNoteTooltip({
+      presetId: preset.id,
+      top,
+      left,
+    });
+  };
+
+  const handlePresetMouseLeave = (presetId: string) => {
+    setHoveredNoteTooltip((curr) => (curr?.presetId === presetId ? null : curr));
+  };
+
   const renderPresetItem = (preset: SavedPreset) => {
-    const isEditing = editingPresetId === preset.id;
+    const hasNote = Boolean(preset.note?.trim());
     const isDraggingThis = dragItem?.kind === 'preset' && dragItem.id === preset.id;
     const isDropBefore =
       dropIndicator?.kind === 'preset-before' && dropIndicator.targetId === preset.id;
@@ -445,11 +484,13 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       <div
         key={preset.id}
         data-preset-id={preset.id}
-        draggable={!isEditing}
+        draggable
         onDragStart={(e) => handleStartDrag(e, { kind: 'preset', id: preset.id })}
         onDragEnd={clearDragState}
         onDragOver={(e) => handlePresetDragOver(e, preset)}
         onDrop={(e) => handlePresetDrop(e, preset)}
+        onMouseEnter={(e) => handlePresetMouseEnter(e, preset)}
+        onMouseLeave={() => handlePresetMouseLeave(preset.id)}
         className={`relative group/preset rounded-md border border-[#24242f] bg-[#16161d] p-2 space-y-1.5 hover:border-[#343445] transition-colors ${
           isDraggingThis ? 'opacity-45 border-dashed border-[#c89b3c]/60' : ''
         }`}
@@ -467,119 +508,97 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
           />
         )}
 
-        {isEditing ? (
-          <form
-            onSubmit={(e) => handlePresetRenameSubmit(e, preset.id)}
-            className="flex items-center gap-1"
-          >
-            <input
-              type="text"
-              autoFocus
-              value={editingPresetName}
-              onChange={(e) => setEditingPresetName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setEditingPresetId(null);
-                  setEditingPresetName('');
-                }
-              }}
-              aria-label={`Rename preset ${preset.name}`}
-              className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-[#0c0c10] border border-[#c89b3c] text-[#ecebe6] focus:outline-none"
-            />
-            <button
-              type="submit"
-              aria-label="Save preset name"
-              className="p-1 text-[#34d399] hover:text-[#6ee7b7] cursor-pointer shrink-0"
+        <div className="relative flex items-start gap-1">
+          <div className="flex items-start gap-1 min-w-0 flex-1">
+            <span
+              title="Drag to reorder or move to another folder"
+              aria-hidden="true"
+              className="mt-0.5 text-[#5c5a54] opacity-40 group-hover/preset:opacity-100 group-hover/preset:text-[#9c9990] cursor-grab active:cursor-grabbing shrink-0 transition-opacity"
             >
-              <Check className="w-3.5 h-3.5" />
+              <GripVertical className="w-3 h-3" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <span
+                  className="text-xs font-medium text-[#ecebe6] truncate leading-snug"
+                  title={hasNote ? undefined : preset.name}
+                >
+                  {preset.name}
+                </span>
+                {hasNote && (
+                  <StickyNote
+                    data-testid={`preset-note-indicator-${preset.id}`}
+                    aria-label="Preset has a note"
+                    className="w-3 h-3 shrink-0 text-[#c89b3c]/75"
+                  />
+                )}
+              </div>
+              <div
+                className="text-[10.5px] text-[#8f8c83] truncate mt-0.5"
+                title={
+                  !hasNote && preset.baseType?.trim()
+                    ? `${getCategoryLabel(preset.categoryId)} · ${preset.baseType.trim()} · iLvl ${preset.maxIlvl} · ${preset.selectedMods.length} ${preset.selectedMods.length === 1 ? 'mod' : 'mods'}`
+                    : undefined
+                }
+              >
+                {getCategoryLabel(preset.categoryId)}
+                {preset.baseType?.trim() ? ` · ${preset.baseType.trim()}` : ''} · iLvl {preset.maxIlvl} ·{' '}
+                {preset.selectedMods.length} {preset.selectedMods.length === 1 ? 'mod' : 'mods'}
+              </div>
+            </div>
+          </div>
+
+          <div className="absolute -right-0.5 -top-0.5 flex items-center gap-0.5 rounded bg-[#14141b]/95 pl-1.5 shadow-[-8px_0_10px_#14141b] opacity-0 group-hover/preset:opacity-100 focus-within:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={() => {
+                setHoveredNoteTooltip(null);
+                onEditPreset(preset);
+              }}
+              aria-label={`Edit preset ${preset.name}`}
+              title="Edit name, folder & note"
+              className="p-1 text-[#8f8c83] hover:text-[#e0b455] transition-colors cursor-pointer"
+            >
+              <Pencil className="w-3 h-3" />
             </button>
             <button
               type="button"
               onClick={() => {
-                setEditingPresetId(null);
-                setEditingPresetName('');
+                setHoveredNoteTooltip(null);
+                onOverwritePreset(preset.id);
               }}
-              aria-label="Cancel preset rename"
-              className="p-1 text-[#9c9990] hover:text-[#ecebe6] cursor-pointer shrink-0"
+              aria-label={`Update preset ${preset.name} with current setup`}
+              title="Update preset with current editor setup"
+              className="p-1 text-[#8f8c83] hover:text-[#34d399] transition-colors cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3 h-3" />
             </button>
-          </form>
-        ) : (
-          <div className="relative flex items-start gap-1">
-            <div className="flex items-start gap-1 min-w-0 flex-1">
-              <span
-                title="Drag to reorder or move to another folder"
-                aria-hidden="true"
-                className="mt-0.5 text-[#5c5a54] opacity-40 group-hover/preset:opacity-100 group-hover/preset:text-[#9c9990] cursor-grab active:cursor-grabbing shrink-0 transition-opacity"
-              >
-                <GripVertical className="w-3 h-3" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div
-                  className="text-xs font-medium text-[#ecebe6] truncate leading-snug"
-                  title={preset.name}
-                >
-                  {preset.name}
-                </div>
-                <div
-                  className="text-[10.5px] text-[#8f8c83] truncate mt-0.5"
-                  title={
-                    preset.baseType?.trim()
-                      ? `${getCategoryLabel(preset.categoryId)} · ${preset.baseType.trim()} · iLvl ${preset.maxIlvl} · ${preset.selectedMods.length} ${preset.selectedMods.length === 1 ? 'mod' : 'mods'}`
-                      : undefined
-                  }
-                >
-                  {getCategoryLabel(preset.categoryId)}
-                  {preset.baseType?.trim() ? ` · ${preset.baseType.trim()}` : ''} · iLvl {preset.maxIlvl} ·{' '}
-                  {preset.selectedMods.length} {preset.selectedMods.length === 1 ? 'mod' : 'mods'}
-                </div>
-              </div>
-            </div>
-
-            <div className="absolute -right-0.5 -top-0.5 flex items-center gap-0.5 rounded bg-[#14141b]/95 pl-1.5 shadow-[-8px_0_10px_#14141b] opacity-0 group-hover/preset:opacity-100 focus-within:opacity-100 transition-opacity">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingPresetId(preset.id);
-                  setEditingPresetName(preset.name);
-                }}
-                aria-label={`Rename preset ${preset.name}`}
-                title="Rename preset"
-                className="p-1 text-[#8f8c83] hover:text-[#e0b455] transition-colors cursor-pointer"
-              >
-                <Pencil className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onOverwritePreset(preset.id)}
-                aria-label={`Update preset ${preset.name} with current setup`}
-                title="Update preset with current editor setup"
-                className="p-1 text-[#8f8c83] hover:text-[#34d399] transition-colors cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setDuplicatingPresetId(preset.id)}
-                aria-label={`Duplicate preset ${preset.name}`}
-                title="Duplicate preset"
-                className="p-1 text-[#8f8c83] hover:text-[#60a5fa] transition-colors cursor-pointer"
-              >
-                <Copy className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onDeletePreset(preset.id)}
-                aria-label={`Delete preset ${preset.name}`}
-                title="Delete preset"
-                className="p-1 text-[#8f8c83] hover:text-[#f87171] transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setHoveredNoteTooltip(null);
+                setDuplicatingPresetId(preset.id);
+              }}
+              aria-label={`Duplicate preset ${preset.name}`}
+              title="Duplicate preset"
+              className="p-1 text-[#8f8c83] hover:text-[#60a5fa] transition-colors cursor-pointer"
+            >
+              <Copy className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHoveredNoteTooltip(null);
+                onDeletePreset(preset.id);
+              }}
+              aria-label={`Delete preset ${preset.name}`}
+              title="Delete preset"
+              className="p-1 text-[#8f8c83] hover:text-[#f87171] transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
           </div>
-        )}
+        </div>
 
         <div className="grid grid-cols-2 gap-1">
           <button
@@ -929,7 +948,10 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       </div>
 
       {/* Folders & Presets Tree */}
-      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5">
+      <div
+        onScroll={() => setHoveredNoteTooltip(null)}
+        className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5"
+      >
         {/* Top Root Drop Zone (visible only when dragging a nested subfolder) */}
         {isDraggingNestedFolder && (
           <div
@@ -1103,6 +1125,34 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
           onDuplicatePreset(sourceId, newName, targetFolderId)
         }
       />
+
+      {/* Portaled Floating Hover Tooltip Card for Preset Note */}
+      {hoveredNoteTooltip &&
+        hoveredNotePreset &&
+        hoveredNotePreset.note?.trim() &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="tooltip"
+            data-testid="preset-note-tooltip"
+            style={{
+              top: hoveredNoteTooltip.top,
+              left: hoveredNoteTooltip.left,
+            }}
+            className="fixed pointer-events-none z-[9999] w-[264px] max-w-[calc(100vw-24px)] rounded-lg border border-[#c89b3c]/45 bg-[#121218]/98 shadow-[0_14px_38px_rgba(0,0,0,0.78)] p-3"
+          >
+            <div className="flex items-center gap-1.5 pb-1.5 border-b border-[#24242f]">
+              <StickyNote className="w-3.5 h-3.5 text-[#c89b3c] shrink-0" />
+              <span className="text-xs font-semibold text-[#f0e6cc] truncate">
+                {hoveredNotePreset.name}
+              </span>
+            </div>
+            <p className="pt-1.5 text-[11.5px] leading-relaxed text-[#d4d1c8] whitespace-pre-wrap break-words">
+              {hoveredNotePreset.note.trim()}
+            </p>
+          </div>,
+          document.body
+        )}
     </>
   );
 };

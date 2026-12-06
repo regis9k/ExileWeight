@@ -75,6 +75,7 @@ import {
   DEFAULT_MAX_ILVL,
   DEFAULT_QUICK_FILTERS,
   DEFAULT_THRESHOLD_SETTINGS,
+  MAX_PRESET_NOTE_LENGTH,
   clearAllManualMappings,
   createBackupPayload,
   createExampleBootsPreset,
@@ -85,6 +86,7 @@ import {
   loadPresets,
   mergeCategoryModsWithCustom,
   mergeImportedBackup,
+  normalizePresetNote,
   normalizeQuickTradeFilters,
   normalizeSavedSelectedMods,
   parseBackupJson,
@@ -94,6 +96,7 @@ import {
   saveManualMappings,
   savePresets,
 } from './presetsStorage';
+import { shouldToggleModRowClick } from '../components/ModRow';
 import {
   DEFAULT_FALLBACK_LEAGUES,
   LEAGUE_REFRESH_UNAVAILABLE_MESSAGE,
@@ -4020,8 +4023,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.010 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.010');
+  // 3. APP_VERSION bumped to 1.011 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.011');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -6028,4 +6031,94 @@ test('v1.010 Full Base Item Properties: requirements, defences (AR/EV/ES/Block/M
   const freshV4Db = { ...createStarterDatabase(), source: 'repoe' as const, version: 4 };
   assert.equal(databaseNeedsBaseTypesMigration(freshV4Db), false);
 });
+
+test('v1.011 Usability: ModRow click-isolation guard and SavedPreset note persistence (backup, merge, duplicate, folder export)', () => {
+  // 1. Click-isolation guard for full clickable affix rows
+  const makeMockTarget = (matchedSelectors: string[]) =>
+    ({
+      closest(selector: string) {
+        const parts = selector.split(',').map((s) => s.trim());
+        return parts.some((p) => matchedSelectors.includes(p)) ? ({} as Element) : null;
+      },
+    }) as unknown as EventTarget;
+
+  // Clicking empty row area, badges, or weight column toggles selection
+  assert.equal(shouldToggleModRowClick(makeMockTarget([]), '', true), true);
+  // Disabled (no available tiers) never toggles
+  assert.equal(shouldToggleModRowClick(makeMockTarget([]), '', false), false);
+  // Active drag text selection skips toggle
+  assert.equal(shouldToggleModRowClick(makeMockTarget([]), 'maximum Life', true), false);
+  // Interactive controls inside row never trigger duplicate/accidental row toggle
+  for (const interactive of ['input', 'button', 'label', 'a', 'select', 'textarea', '[data-row-interactive="true"]']) {
+    assert.equal(
+      shouldToggleModRowClick(makeMockTarget([interactive]), '', true),
+      false,
+      `Expected ${interactive} clicks to be isolated from row toggle`
+    );
+  }
+
+  // 2. normalizePresetNote trimming, clamping to 280 chars, and safe defaults
+  assert.equal(normalizePresetNote(undefined), '');
+  assert.equal(normalizePresetNote(null), '');
+  assert.equal(normalizePresetNote(123), '');
+  assert.equal(normalizePresetNote('   Swap after amulet upgrade, watch Int cap.  '), 'Swap after amulet upgrade, watch Int cap.');
+  const longNote = 'A'.repeat(MAX_PRESET_NOTE_LENGTH + 45);
+  assert.equal(normalizePresetNote(longNote).length, MAX_PRESET_NOTE_LENGTH);
+
+  // 3. Preset note persistence across backup export/import, merge, duplicate, and folder subtree export
+  const folder = {
+    id: 'f-notes-1',
+    name: 'Leveling & Upgrades',
+    parentId: null,
+    order: 0,
+    icon: 'folder' as const,
+    color: 'gold' as const,
+    isExpanded: true,
+    createdAt: '2026-12-06T00:00:00Z',
+  };
+  const notedPreset: SavedPreset = {
+    ...createExampleBootsPreset(folder.id, 'Standard'),
+    id: 'preset-noted-1',
+    name: 'Endgame ES Boots',
+    note: 'Swap after amulet upgrade, watch Int cap',
+  };
+  const legacyPresetNoNote = {
+    ...createExampleBootsPreset(folder.id, 'Standard'),
+    id: 'preset-legacy-no-note',
+    name: 'Legacy Boots',
+  };
+  delete (legacyPresetNoNote as Partial<SavedPreset>).note;
+
+  // Backup export -> parseBackupJson round-trip preserves note & defaults missing note to ''
+  const backup = createBackupPayload([folder], [notedPreset, legacyPresetNoNote], {});
+  const parsed = parseBackupJson(JSON.stringify(backup));
+  assert.equal(parsed.presets[0].note, 'Swap after amulet upgrade, watch Int cap');
+  assert.equal(parsed.presets[1].note, '');
+
+  // Merge imported backup preserves note on remapped presets
+  const merged = mergeImportedBackup(
+    { folders: [], presets: [], manualMappings: {}, customMods: [], vmaxOverrides: {} },
+    parsed,
+    'test-merge'
+  );
+  assert.equal(merged.presets[0].note, 'Swap after amulet upgrade, watch Int cap');
+  assert.equal(merged.presets[1].note, '');
+
+  // Duplicate preset preserves note verbatim
+  const dup = duplicatePresetInList(
+    [notedPreset],
+    [folder],
+    notedPreset.id,
+    'Endgame ES Boots 1',
+    folder.id,
+    'preset-noted-dup'
+  );
+  assert.equal(dup.duplicated?.note, 'Swap after amulet upgrade, watch Int cap');
+
+  // Single-folder export preserves note
+  const subtree = extractFolderSubtreeForExport(folder.id, [folder], [notedPreset]);
+  assert.ok(subtree);
+  assert.equal(subtree!.presets[0].note, 'Swap after amulet upgrade, watch Int cap');
+});
+
 

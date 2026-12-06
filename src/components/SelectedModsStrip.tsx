@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, Lock, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, ChevronDown, ChevronRight, Lock, Trash2, X } from 'lucide-react';
 import { ModDefinition, VmaxOverrides } from '../types/poe2';
 import { ResistanceDoubleCountConflict } from '../utils/pseudoResistances';
 import { calculateFinalWeight, computeModRollSummary } from '../utils/weightCalculator';
@@ -42,79 +42,170 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
   onClearAll,
   onOpenMapper,
 }) => {
+  // Starts collapsed by default and NEVER auto-expands when selecting mods so BASE MODS never shifts vertically.
+  const [isExpanded, setIsExpanded] = useState(false);
+
   const unmappedCount = selectedItems.filter((item) => !item.resolvedStatId).length;
   const requiredCount = selectedItems.filter((item) => item.required).length;
+
+  const inlineSummary = useMemo(() => {
+    if (selectedItems.length === 0) return '';
+    let pre = 0;
+    let suf = 0;
+    let des = 0;
+    let ess = 0;
+    let vaal = 0;
+    let other = 0;
+
+    for (const { mod } of selectedItems) {
+      if (mod.pool === 'corrupted') {
+        vaal += 1;
+      } else if (mod.pool === 'desecrated') {
+        des += 1;
+      } else if (mod.pool === 'essence') {
+        ess += 1;
+      } else if (mod.affixType === 'prefix') {
+        pre += 1;
+      } else if (mod.affixType === 'suffix') {
+        suf += 1;
+      } else {
+        other += 1;
+      }
+    }
+
+    const parts: string[] = [];
+    if (pre > 0) parts.push(`${pre} PRE`);
+    if (suf > 0) parts.push(`${suf} SUF`);
+    if (des > 0) parts.push(`${des} DES`);
+    if (ess > 0) parts.push(`${ess} ESS`);
+    if (vaal > 0) parts.push(`${vaal} VAAL`);
+    if (other > 0) parts.push(`${other} OTHER`);
+    return parts.join(' · ');
+  }, [selectedItems]);
 
   return (
     <section
       aria-label="Selected Mods Summary"
-      className="rounded-lg border border-[#272731] bg-[#131318] p-3"
+      data-testid="selected-mods-section"
+      className="rounded-lg border border-[#272731] bg-[#131318] overflow-hidden"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-sm font-semibold text-[#ecebe6]">
+      {/* Constant-height single-line header bar (strictly h-10 whether N=0 or N=12 -> 0px layout shift) */}
+      <div className="h-10 px-3 flex items-center justify-between gap-2 bg-[#15151c]">
+        <button
+          type="button"
+          data-testid="selected-mods-toggle"
+          onClick={() => setIsExpanded((prev) => !prev)}
+          aria-expanded={isExpanded}
+          className="flex items-center gap-2 min-w-0 flex-1 h-full text-left cursor-pointer group focus:outline-none"
+        >
+          {isExpanded ? (
+            <ChevronDown className="w-4 h-4 text-[#c89b3c] shrink-0" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-[#c89b3c] shrink-0" />
+          )}
+
+          <h2 className="text-sm font-semibold text-[#ecebe6] group-hover:text-[#f5e6c4] transition-colors whitespace-nowrap shrink-0">
             Selected Mods ({selectedItems.length})
           </h2>
-          {requiredCount > 0 && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-mono font-semibold bg-[#c89b3c]/18 border border-[#c89b3c]/60 text-[#f5d07a]">
-              <Lock className="w-2.5 h-2.5" />
-              {requiredCount} REQ
+
+          {selectedItems.length === 0 ? (
+            <span className="text-xs text-[#7c7971] truncate">
+              Click any mod below to select
             </span>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+              {inlineSummary && (
+                <span className="font-mono text-[11px] text-[#a8a49a] whitespace-nowrap truncate">
+                  {inlineSummary}
+                </span>
+              )}
+              {requiredCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#c89b3c]/18 border border-[#c89b3c]/60 text-[#f5d07a] whitespace-nowrap shrink-0">
+                  <Lock className="w-2.5 h-2.5 shrink-0" />
+                  {requiredCount} REQ
+                </span>
+              )}
+              {resistanceConflict?.hasConflict && !isExpanded && (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#261e0e] border border-[#78591a] text-[#fde68a] whitespace-nowrap shrink-0"
+                  title="Potential resistance double-counting detected — expand to review"
+                >
+                  <AlertTriangle className="w-2.5 h-2.5 text-[#f59e0b] shrink-0" />
+                  Res overlap
+                </span>
+              )}
+              {unmappedCount > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 text-[11px] text-[#fca5a5] whitespace-nowrap shrink-0"
+                  title={`${unmappedCount} unmapped (excluded from Trade query)`}
+                >
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span className="hidden md:inline">{unmappedCount} unmapped</span>
+                </span>
+              )}
+              <span className="text-[11px] text-[#6d6a63] hidden sm:inline whitespace-nowrap shrink-0">
+                · {isExpanded ? 'Click to collapse' : 'Click to expand'}
+              </span>
+            </div>
           )}
-          {unmappedCount > 0 && (
-            <span className="inline-flex items-center gap-1 text-xs text-[#fca5a5]">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              {unmappedCount} unmapped (excluded from Trade query)
-            </span>
-          )}
-        </div>
+        </button>
 
         {selectedItems.length > 0 && (
           <button
             type="button"
-            onClick={onClearAll}
-            className="inline-flex items-center gap-1 text-xs text-[#9c9990] hover:text-[#f87171] transition-colors cursor-pointer whitespace-nowrap"
+            data-testid="selected-mods-clear-all"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClearAll();
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs text-[#9c9990] hover:text-[#f87171] hover:bg-[#24161a] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            Clear All
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Clear All</span>
           </button>
         )}
       </div>
 
-      {/* Double-Counting Safeguard Banner for Pseudo Resistances */}
-      {resistanceConflict?.hasConflict && (
+      {/* Expandable Body (only rendered when explicitly expanded by user) */}
+      {isExpanded && (
         <div
-          role="alert"
-          className="mb-2.5 px-3 py-2 rounded-md bg-[#261e0e] border border-[#78591a] flex flex-wrap items-center justify-between gap-2 text-xs text-[#fde68a]"
+          data-testid="selected-mods-body"
+          className="p-3 border-t border-[#24242f]"
         >
-          <div className="flex items-start gap-2 min-w-0 flex-1">
-            <AlertTriangle className="w-3.5 h-3.5 text-[#f59e0b] shrink-0 mt-0.5" />
-            <span>
-              {resistanceConflict.overlappingModIds.length > 0
-                ? `Potential double-counting: Pseudo Total Resistance is checked alongside ${resistanceConflict.overlappingModIds.length} individual resistance ${
-                    resistanceConflict.overlappingModIds.length === 1 ? 'mod' : 'mods'
-                  }.`
-                : 'Both Pseudo Elemental Resistance and Pseudo All Resistances are checked — uncheck one to avoid double-counting elemental resistances.'}
-            </span>
-          </div>
-          {resistanceConflict.overlappingModIds.length > 0 && onUncheckOverlappingResists && (
-            <button
-              type="button"
-              onClick={onUncheckOverlappingResists}
-              className="px-2.5 py-1 rounded text-[11px] font-semibold bg-[#3b2c12] border border-[#b48125] text-[#fef08a] hover:bg-[#4f3b18] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          {/* Double-Counting Safeguard Banner for Pseudo Resistances */}
+          {resistanceConflict?.hasConflict && (
+            <div
+              role="alert"
+              className="mb-2.5 px-3 py-2 rounded-md bg-[#261e0e] border border-[#78591a] flex flex-wrap items-center justify-between gap-2 text-xs text-[#fde68a]"
             >
-              Uncheck individual resists
-            </button>
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertTriangle className="w-3.5 h-3.5 text-[#f59e0b] shrink-0 mt-0.5" />
+                <span>
+                  {resistanceConflict.overlappingModIds.length > 0
+                    ? `Potential double-counting: Pseudo Total Resistance is checked alongside ${resistanceConflict.overlappingModIds.length} individual resistance ${
+                        resistanceConflict.overlappingModIds.length === 1 ? 'mod' : 'mods'
+                      }.`
+                    : 'Both Pseudo Elemental Resistance and Pseudo All Resistances are checked — uncheck one to avoid double-counting elemental resistances.'}
+                </span>
+              </div>
+              {resistanceConflict.overlappingModIds.length > 0 && onUncheckOverlappingResists && (
+                <button
+                  type="button"
+                  onClick={onUncheckOverlappingResists}
+                  className="px-2.5 py-1 rounded text-[11px] font-semibold bg-[#3b2c12] border border-[#b48125] text-[#fef08a] hover:bg-[#4f3b18] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Uncheck individual resists
+                </button>
+              )}
+            </div>
           )}
-        </div>
-      )}
 
-      {selectedItems.length === 0 ? (
-        <p className="text-xs text-[#85827a] py-1">
-          Check mods from the pools below to normalize their weights for a PoE 2 Weighted Sum trade search.
-        </p>
-      ) : (
-        <div className="grid grid-cols-1 2xl:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
+          {selectedItems.length === 0 ? (
+            <p className="text-xs text-[#85827a] py-0.5">
+              Click any mod row below to normalize its weight for a PoE 2 Weighted Sum trade search.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 2xl:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
           {selectedItems.map(
             ({
               mod,
@@ -303,6 +394,8 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                 </div>
               );
             }
+          )}
+            </div>
           )}
         </div>
       )}
