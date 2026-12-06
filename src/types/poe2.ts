@@ -118,12 +118,22 @@ export interface Pob2EssenceDiagnostics {
   warning?: string | null;
 }
 
+export interface BaseTypeDebugSample {
+  categoryLabel: string;
+  baseName: string;
+  propsKeys: string[];
+  implicits: string[];
+  skillsGranted: string[];
+  resolvedSummary: string;
+}
+
 export interface RepoeFilesDiagnostics {
   rootFilesChecked: boolean;
   totalRootFiles: number;
   matchedEssenceOrCraftingFiles: string[];
   essenceMappingFileUsed: string | null;
   pob2Essence?: Pob2EssenceDiagnostics;
+  casterBaseSamples?: BaseTypeDebugSample[];
 }
 
 export interface BaseItemEntry {

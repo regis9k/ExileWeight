@@ -88,8 +88,15 @@ export interface ParsedPoe2Item {
   ignoredLines: IgnoredItemLine[];
 }
 
+export interface PasteModalRowOverride {
+  checked?: boolean;
+  multiplier?: number;
+}
+
 export interface PresetEvaluationRow {
   mod: ModDefinition;
+  checked: boolean;
+  presetMultiplier: number;
   multiplier: number;
   required: boolean;
   reqMin: string;
@@ -107,11 +114,13 @@ export interface PresetEvaluationResult {
   activeCategoryLabel: string;
   itemScore: number;
   topNMax: number;
+  effectiveN: number;
   perfectionPct: number;
   minThreshold: number | undefined;
   passesThreshold: boolean;
   allReqsPassed: boolean;
   overallPassed: boolean;
+  hasLocalTweaks: boolean;
   rows: PresetEvaluationRow[];
 }
 
@@ -119,6 +128,7 @@ export type UpgradeThresholdMode = 'auto' | 'match' | 'plus10' | 'plus20';
 
 export interface ItemLoadPlanRow {
   mod: ModDefinition;
+  checked: boolean;
   multiplier: number;
   rolledValue: number;
   rolledDisplay: string;
@@ -136,6 +146,8 @@ export interface ItemLoadPlan {
   targetMinSockets: string;
   selectedMods: SelectedModConfig[];
   rows: ItemLoadPlanRow[];
+  checkedCount: number;
+  hasWeightTweaks: boolean;
   targetN: number;
   itemScore: number;
   topNMax: number;
@@ -197,6 +209,7 @@ const HEADER_METADATA_PREFIXES = [
   'strength:',
   'dexterity:',
   'intelligence:',
+  'requires:',
   'requires ',
   'charm slots:',
   'note:',
@@ -343,6 +356,7 @@ function isHeaderMetadataLine(line: string): boolean {
   if (!lower) return true;
   if (STANDALONE_METADATA_LINES.has(lower)) return true;
   if (HEADER_METADATA_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
+  if (/^requires\s*:/i.test(lower)) return true;
   if (/^grants\s+skill:/i.test(lower)) return true;
   // Flavor text lines on uniques/items wrapped in quotes or purely narrative without numbers
   return false;
@@ -896,7 +910,8 @@ export function parsePoe2ItemText(
 }
 
 /**
- * Tab 1: Read-only benchmark of a parsed PoE 2 item against the currently active editor preset.
+ * Tab 1: Read-only benchmark of a parsed PoE 2 item against the currently active editor preset,
+ * with optional non-destructive local what-if checkboxes & multiplier overrides.
  * Evaluates exact Weighted Sum score, Perfection %, Min Threshold pass/fail, and REQ checks.
  */
 export function evaluateItemInPreset(params: {
@@ -913,8 +928,10 @@ export function evaluateItemInPreset(params: {
   maxIlvl: number;
   vmaxOverrides: VmaxOverrides;
   thresholdCalc: ThresholdCalculationResult;
+  thresholdSettings?: ThresholdSettings;
   database: ModDatabase;
   manualMappings: ManualStatMappings;
+  rowOverrides?: Record<string, PasteModalRowOverride>;
 }): PresetEvaluationResult {
   const {
     parsed,
@@ -924,8 +941,10 @@ export function evaluateItemInPreset(params: {
     maxIlvl,
     vmaxOverrides,
     thresholdCalc,
+    thresholdSettings,
     database,
     manualMappings,
+    rowOverrides,
   } = params;
 
   const categoryMismatch = Boolean(parsed.categoryId && parsed.categoryId !== activeCategoryId);
@@ -950,9 +969,23 @@ export function evaluateItemInPreset(params: {
 
   const rows: PresetEvaluationRow[] = [];
   let totalPoints = 0;
+  let hasLocalTweaks = false;
 
   for (const active of resolvedSelectedMods) {
     const mod = active.mod;
+    const override = rowOverrides?.[mod.id];
+    const checked = override?.checked ?? true;
+    const effectiveMult =
+      override?.multiplier !== undefined &&
+      Number.isFinite(override.multiplier) &&
+      override.multiplier >= 0
+        ? override.multiplier
+        : active.multiplier;
+
+    if (!checked || Math.abs(effectiveMult - active.multiplier) > 1e-6) {
+      hasLocalTweaks = true;
+    }
+
     const trimmedReqMin = active.reqMin.trim();
     const parsedReqMin = trimmedReqMin !== '' ? Number(trimmedReqMin) : undefined;
     const validReqMin =
@@ -961,14 +994,15 @@ export function evaluateItemInPreset(params: {
         : undefined;
 
     if (mod.isPseudo && mod.pseudoKind && mod.pseudoMeta) {
-      const wEle = calculateFinalWeight(mod.pseudoMeta.vMaxEle, active.multiplier);
-      const wChaos = calculateFinalWeight(mod.pseudoMeta.vMaxChaos ?? 0, active.multiplier);
+      const wEle = calculateFinalWeight(mod.pseudoMeta.vMaxEle, effectiveMult);
+      const wChaos = calculateFinalWeight(mod.pseudoMeta.vMaxChaos ?? 0, effectiveMult);
       const isAll = mod.pseudoKind === 'total_all_res';
 
       const rawTotal = isAll ? parsed.resistances.totalAllRes : parsed.resistances.totalEleRes;
-      const points = isAll
+      const rawPoints = isAll
         ? round1(parsed.resistances.totalEleRes * wEle + parsed.resistances.totalChaosRes * wChaos)
         : round1(parsed.resistances.totalEleRes * wEle);
+      const points = checked ? rawPoints : 0;
 
       const hasAny = rawTotal > 0;
       let rolledDisplay = 'Missing';
@@ -998,7 +1032,9 @@ export function evaluateItemInPreset(params: {
       totalPoints += points;
       rows.push({
         mod,
-        multiplier: active.multiplier,
+        checked,
+        presetMultiplier: active.multiplier,
+        multiplier: effectiveMult,
         required: active.required,
         reqMin: active.reqMin,
         matched: hasAny,
@@ -1013,7 +1049,7 @@ export function evaluateItemInPreset(params: {
     }
 
     const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
-    const weight = calculateFinalWeight(summary.vMax, active.multiplier);
+    const weight = calculateFinalWeight(summary.vMax, effectiveMult);
 
     const textPoolKey = `${mod.pool}::${normalizeModDefKeys(mod.text).signAgnosticKey}`;
     const matchedItemMod =
@@ -1022,7 +1058,7 @@ export function evaluateItemInPreset(params: {
       byNormalizedTextAndPool.get(textPoolKey);
 
     const rolledValue = matchedItemMod ? matchedItemMod.rolledValue : null;
-    const points = rolledValue !== null && weight > 0 ? round1(rolledValue * weight) : 0;
+    const points = checked && rolledValue !== null && weight > 0 ? round1(rolledValue * weight) : 0;
 
     let reqPassed: boolean | null = null;
     if (active.required) {
@@ -1038,7 +1074,9 @@ export function evaluateItemInPreset(params: {
     totalPoints += points;
     rows.push({
       mod,
-      multiplier: active.multiplier,
+      checked,
+      presetMultiplier: active.multiplier,
+      multiplier: effectiveMult,
       required: active.required,
       reqMin: active.reqMin,
       matched: matchedItemMod !== undefined,
@@ -1052,29 +1090,55 @@ export function evaluateItemInPreset(params: {
   }
 
   const itemScore = round1(totalPoints);
-  const topNMax = thresholdCalc.maxScoreN;
+
+  let effectiveCalc = thresholdCalc;
+  if (hasLocalTweaks) {
+    const checkedMultipliers = rows
+      .filter((r) => r.checked && r.multiplier > 0)
+      .map((r) => r.multiplier);
+    const checkedPseudoMultipliers = rows
+      .filter((r) => r.checked && r.isPseudo && r.multiplier > 0)
+      .map((r) => r.multiplier);
+    const settingsToUse: ThresholdSettings = thresholdSettings ?? {
+      targetMatchedMods: thresholdCalc.effectiveN,
+      targetPerfectionPct: 85,
+      manualMinOverride: thresholdCalc.isManualOverride && thresholdCalc.effectiveMin !== undefined
+        ? String(thresholdCalc.effectiveMin)
+        : '',
+      isMinCleared: thresholdCalc.effectiveMin === undefined,
+    };
+    effectiveCalc = calculateWeightedSumThreshold(checkedMultipliers, settingsToUse, {
+      pseudoResistanceMultipliers: checkedPseudoMultipliers,
+    });
+  }
+
+  const topNMax = effectiveCalc.maxScoreN;
+  const effectiveN = effectiveCalc.effectiveN;
   const perfectionPct = topNMax > 0 ? round1((itemScore / topNMax) * 100) : 0;
-  const minThreshold = thresholdCalc.effectiveMin;
+  const minThreshold = effectiveCalc.effectiveMin;
   const passesThreshold = minThreshold === undefined ? true : itemScore >= minThreshold;
-  const allReqsPassed = rows.every((r) => r.reqPassed !== false);
+  const allReqsPassed = rows.every((r) => (!r.checked ? true : r.reqPassed !== false));
 
   return {
     categoryMismatch,
     activeCategoryLabel,
     itemScore,
     topNMax,
+    effectiveN,
     perfectionPct,
     minThreshold,
     passesThreshold,
     allReqsPassed,
     overallPassed: passesThreshold && allReqsPassed,
+    hasLocalTweaks,
     rows,
   };
 }
 
 /**
  * Tab 2: Prepares the full load plan (category, defense base, base type, grouped or raw mods,
- * min sockets, and upgrade threshold override) for applying a pasted item into the editor.
+ * per-mod checkbox & multiplier overrides, min sockets, and upgrade threshold override)
+ * for applying a pasted item into the editor.
  */
 export function buildItemLoadPlan(params: {
   parsed: ParsedPoe2Item;
@@ -1090,6 +1154,7 @@ export function buildItemLoadPlan(params: {
     setBaseType: boolean;
     includeMinSockets: boolean;
     upgradeMode: UpgradeThresholdMode;
+    rowOverrides?: Record<string, PasteModalRowOverride>;
   };
 }): ItemLoadPlan {
   const {
@@ -1153,16 +1218,32 @@ export function buildItemLoadPlan(params: {
   const rows: ItemLoadPlanRow[] = [];
   const selectedMods: SelectedModConfig[] = [];
   const addedModIds = new Set<string>();
+  let hasWeightTweaks = false;
+
+  const resolveRowOverride = (modId: string) => {
+    const ov = options.rowOverrides?.[modId];
+    const checked = ov?.checked ?? true;
+    const multiplier =
+      ov?.multiplier !== undefined && Number.isFinite(ov.multiplier) && ov.multiplier >= 0
+        ? ov.multiplier
+        : 1.0;
+    if (!checked || Math.abs(multiplier - 1.0) > 1e-6) {
+      hasWeightTweaks = true;
+    }
+    return { checked, multiplier };
+  };
 
   // Add grouped Pseudo Resistance first when enabled
   if (shouldGroupRes && candidatePseudoMod && candidatePseudoMod.pseudoMeta) {
+    const { checked, multiplier } = resolveRowOverride(candidatePseudoMod.id);
     const isAll = candidatePseudoMod.pseudoKind === 'total_all_res';
-    const wEle = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxEle, 1.0);
-    const wChaos = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxChaos ?? 0, 1.0);
+    const wEle = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxEle, multiplier);
+    const wChaos = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxChaos ?? 0, multiplier);
     const rawTotal = isAll ? parsed.resistances.totalAllRes : parsed.resistances.totalEleRes;
-    const points = isAll
+    const rawPoints = isAll
       ? round1(parsed.resistances.totalEleRes * wEle + parsed.resistances.totalChaosRes * wChaos)
       : round1(parsed.resistances.totalEleRes * wEle);
+    const points = checked ? rawPoints : 0;
 
     const rolledDisplay = isAll
       ? `${formatNumberCompact(rawTotal)}% (${formatNumberCompact(
@@ -1175,15 +1256,18 @@ export function buildItemLoadPlan(params: {
         : `${formatNumberCompact(rawTotal)}%`;
 
     addedModIds.add(candidatePseudoMod.id);
-    selectedMods.push({
-      modId: candidatePseudoMod.id,
-      multiplier: 1.0,
-      required: false,
-      reqMin: '',
-    });
+    if (checked) {
+      selectedMods.push({
+        modId: candidatePseudoMod.id,
+        multiplier,
+        required: false,
+        reqMin: '',
+      });
+    }
     rows.push({
       mod: candidatePseudoMod,
-      multiplier: 1.0,
+      checked,
+      multiplier,
       rolledValue: rawTotal,
       rolledDisplay,
       weight: wEle,
@@ -1216,20 +1300,24 @@ export function buildItemLoadPlan(params: {
       continue;
     }
 
+    const { checked, multiplier } = resolveRowOverride(m.mod.id);
     const summary = computeModRollSummary(m.mod, maxIlvl, vmaxOverrides[m.mod.id]);
-    const weight = calculateFinalWeight(summary.vMax, 1.0);
-    const points = weight > 0 ? round1(m.rolledValue * weight) : 0;
+    const weight = calculateFinalWeight(summary.vMax, multiplier);
+    const points = checked && weight > 0 ? round1(m.rolledValue * weight) : 0;
 
     addedModIds.add(m.mod.id);
-    selectedMods.push({
-      modId: m.mod.id,
-      multiplier: 1.0,
-      required: false,
-      reqMin: '',
-    });
+    if (checked) {
+      selectedMods.push({
+        modId: m.mod.id,
+        multiplier,
+        required: false,
+        reqMin: '',
+      });
+    }
     rows.push({
       mod: m.mod,
-      multiplier: 1.0,
+      checked,
+      multiplier,
       rolledValue: m.rolledValue,
       rolledDisplay: m.rolledDisplay,
       weight,
@@ -1239,26 +1327,36 @@ export function buildItemLoadPlan(params: {
     });
   }
 
-  // Compute item score & Top-N theoretical max for this loaded set
-  const itemScore = round1(rows.reduce((acc, r) => acc + r.points, 0));
-  const pseudoMultipliers = rows.filter((r) => r.isPseudo).map((r) => r.multiplier);
-  const nonPseudoCount = rows.filter((r) => !r.isPseudo).length;
-  const resSlotsRepresented = shouldGroupRes
-    ? Math.max(
-        1,
-        Math.min(
-          3,
-          parsed.resistances.explicitResLineCount + (parsed.resistances.implicitResLineCount > 0 ? 1 : 0)
+  // Compute live item score & Top-N theoretical max strictly over currently checked rows
+  const checkedRows = rows.filter((r) => r.checked);
+  const checkedCount = checkedRows.length;
+  const itemScore = round1(checkedRows.reduce((acc, r) => acc + r.points, 0));
+  const pseudoChecked = checkedRows.some((r) => r.isPseudo);
+  const pseudoMultipliers = checkedRows
+    .filter((r) => r.isPseudo && r.multiplier > 0)
+    .map((r) => r.multiplier);
+  const nonPseudoCount = checkedRows.filter((r) => !r.isPseudo).length;
+  const resSlotsRepresented =
+    shouldGroupRes && pseudoChecked
+      ? Math.max(
+          1,
+          Math.min(
+            3,
+            parsed.resistances.explicitResLineCount + (parsed.resistances.implicitResLineCount > 0 ? 1 : 0)
+          )
         )
-      )
-    : 0;
+      : 0;
   const targetN =
-    rows.length === 0
+    checkedCount === 0
       ? 1
       : Math.max(1, Math.min(6, nonPseudoCount + resSlotsRepresented));
 
+  const activeWeightedMultipliers = checkedRows
+    .filter((r) => r.multiplier > 0)
+    .map((r) => r.multiplier);
+
   const autoCalc = calculateWeightedSumThreshold(
-    rows.map((r) => r.multiplier),
+    activeWeightedMultipliers,
     {
       targetMatchedMods: targetN,
       targetPerfectionPct: currentThresholdSettings.targetPerfectionPct,
@@ -1299,6 +1397,8 @@ export function buildItemLoadPlan(params: {
     targetMinSockets: options.includeMinSockets && canApplyMinSockets ? String(parsed.sockets) : '',
     selectedMods,
     rows,
+    checkedCount,
+    hasWeightTweaks,
     targetN,
     itemScore,
     topNMax,

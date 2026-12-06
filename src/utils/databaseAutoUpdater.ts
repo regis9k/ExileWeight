@@ -9,6 +9,7 @@ import {
 import {
   fetchPob2EssenceLua,
   fetchRepoeEssences,
+  fetchRepoeSkillDisplayNames,
   fetchRepoeStatTranslations,
   fetchTradeStatsMirror,
 } from './repoeFetcher';
@@ -139,11 +140,12 @@ export async function runFullDatabaseAutoFetch(
     if (transResult.warning) warnings.push(transResult.warning);
   }
 
-  // 4. Fetch PoB2 Essence.lua (non-fatal) + inspect RePoE root diagnostics in parallel
+  // 4. Fetch PoB2 Essence.lua (non-fatal), RePoE root diagnostics, and optional skill display names in parallel
   onStep?.({ index: 3, state: 'loading' });
-  const [pob2Result, repoeEssencesResult] = await Promise.all([
+  const [pob2Result, repoeEssencesResult, skillDisplayNames] = await Promise.all([
     fetchPob2EssenceLua(pob2EssenceUrl),
     fetchRepoeEssences(normalizedBase),
+    fetchRepoeSkillDisplayNames(normalizedBase),
   ]);
 
   if (pob2Result.essences) {
@@ -217,6 +219,7 @@ export async function runFullDatabaseAutoFetch(
       warning: pob2Result.warning,
     },
     repoeDiagnostics: repoeEssencesResult.diagnostics,
+    skillDisplayNames,
     tradeStats,
     manualMappings,
     emptyPrefixStatId,

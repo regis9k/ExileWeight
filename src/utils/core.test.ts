@@ -33,10 +33,12 @@ import {
   CURRENT_REPOE_SCHEMA_VERSION,
   applyIndexHandler,
   canModSpawnOnBaseItem,
+  collectCasterBaseDebugSamples,
   detectExactDefenseSubtypeFromTags,
   extractCategoryBaseItems,
   filterBaseItemsForCategory,
   formatBaseTypeOptionLabel,
+  humanizeGrantedEffectId,
   parseRepoeToDatabase,
   resolveCategoryFromEssenceClass,
   scaleStatRange,
@@ -49,6 +51,7 @@ import {
   parsePoe2ItemText,
 } from './itemClipboardParser';
 import {
+  buildSkillDisplayNameMap,
   fetchPob2EssenceLua,
   fetchRepoeEssences,
   fetchRepoeStatTranslations,
@@ -4017,8 +4020,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.008 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.008');
+  // 3. APP_VERSION bumped to 1.009 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.009');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5513,12 +5516,336 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
   assert.equal(loadPlanRawPlus20.manualMinOverride, String(Math.round(loadPlanRawPlus20.itemScore * 1.2)));
 });
 
+test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema v3', () => {
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 3);
+  assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
+  assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
+  assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
+  assert.equal(humanizeGrantedEffectId('ImplicitSkillFreezingShards'), 'Freezing Shards');
 
+  const skillDisplayNames = buildSkillDisplayNameMap({
+    'Metadata/Items/Gems/SkillGemChaosbolt': {
+      base_item: { display_name: 'Chaos Bolt' },
+      grants_skills: ['ChaosBoltPlayer'],
+    },
+    'Metadata/Items/Gems/SkillGemFirebolt': {
+      base_item: { display_name: 'Firebolt' },
+      grants_skills: ['FireboltPlayer'],
+    },
+  });
+  assert.equal(skillDisplayNames['Metadata/Items/Gems/SkillGemChaosbolt'], 'Chaos Bolt');
+  assert.equal(skillDisplayNames['ChaosBoltPlayer'], 'Chaos Bolt');
 
+  const baseItems: Record<string, any> = {
+    // Gem entries inside base_items.min.json (real RePoE PoE 2 pattern)
+    'Metadata/Items/Gems/SkillGemSkeletalWarriorWeaponSkill': {
+      item_class: 'Active Skill Gem',
+      name: 'Skeletal Warrior',
+      release_state: 'released',
+      tags: [],
+    },
+    'Metadata/Items/Gems/SkillGemPurityOfFire': {
+      item_class: 'Active Skill Gem',
+      name: 'Purity of Fire',
+      release_state: 'released',
+      tags: [],
+    },
+    'Metadata/Items/Gems/SkillGemPurityOfIce': {
+      item_class: 'Active Skill Gem',
+      name: 'Purity of Ice',
+      release_state: 'released',
+      tags: [],
+    },
+    // Real RePoE PoE 2 Sceptre with skills_granted + min_spirit property
+    'Metadata/Items/Weapons/OneHandWeapons/Sceptres/Sceptre1': {
+      item_class: 'Sceptre',
+      domain: 'item',
+      name: 'Rattling Sceptre',
+      drop_level: 1,
+      release_state: 'released',
+      properties: { min_spirit: 100 },
+      implicits: [],
+      skills_granted: ['Metadata/Items/Gems/SkillGemSkeletalWarriorWeaponSkill'],
+      tags: ['sceptre', 'one_hand_weapon', 'weapon', 'default'],
+    },
+    // Sceptre via grants_effects implicit mod (empty stats array) + base_spirit
+    'Metadata/Items/Weapons/OneHandWeapons/Sceptres/Sceptre2': {
+      item_class: 'Sceptre',
+      domain: 'item',
+      name: 'Omen Sceptre',
+      drop_level: 16,
+      release_state: 'released',
+      properties: { base_spirit: 100 },
+      implicits: ['ImplicitSceptreMalice'],
+      tags: ['sceptre', 'one_hand_weapon', 'weapon', 'default'],
+    },
+    // Duplicate-named Shrine Sceptre variants (Purity of Fire + Purity of Ice)
+    'Metadata/Items/Weapons/OneHandWeapons/Sceptres/ShrineFire': {
+      item_class: 'Sceptre',
+      domain: 'item',
+      name: 'Shrine Sceptre',
+      drop_level: 26,
+      release_state: 'released',
+      properties: { spirit: 100 },
+      implicits: [],
+      skills_granted: ['Metadata/Items/Gems/SkillGemPurityOfFire'],
+      tags: ['sceptre', 'one_hand_weapon', 'weapon', 'default'],
+    },
+    'Metadata/Items/Weapons/OneHandWeapons/Sceptres/ShrineIce': {
+      item_class: 'Sceptre',
+      domain: 'item',
+      name: 'Shrine Sceptre',
+      drop_level: 26,
+      release_state: 'released',
+      properties: { spirit: 100 },
+      implicits: [],
+      skills_granted: ['Metadata/Items/Gems/SkillGemPurityOfIce'],
+      tags: ['sceptre', 'one_hand_weapon', 'weapon', 'default'],
+    },
+    // Wand using skills_granted resolved via skill_gems map
+    'Metadata/Items/Weapons/OneHandWeapons/Wands/Wand1': {
+      item_class: 'Wand',
+      domain: 'item',
+      name: 'Withered Wand',
+      drop_level: 1,
+      release_state: 'released',
+      properties: {},
+      implicits: [],
+      skills_granted: ['Metadata/Items/Gems/SkillGemChaosbolt'],
+      tags: ['wand', 'one_hand_weapon', 'weapon', 'default'],
+    },
+    // Wand using grants_effects with granted_effect_id
+    'Metadata/Items/Weapons/OneHandWeapons/Wands/Wand2': {
+      item_class: 'Wand',
+      domain: 'item',
+      name: 'Volatile Wand',
+      drop_level: 16,
+      release_state: 'released',
+      properties: {},
+      implicits: ['ImplicitWandVolatileDead'],
+      tags: ['wand', 'one_hand_weapon', 'weapon', 'default'],
+    },
+    // Staff using skills_granted resolved via skill_gems map
+    'Metadata/Items/Weapons/TwoHandWeapons/Staves/Staff1': {
+      item_class: 'Staff',
+      domain: 'item',
+      name: 'Ashen Staff',
+      drop_level: 1,
+      release_state: 'released',
+      properties: {},
+      implicits: [],
+      skills_granted: ['Metadata/Items/Gems/SkillGemFirebolt'],
+      tags: ['staff', 'two_hand_weapon', 'weapon', 'default'],
+    },
+  };
 
+  const mods: Record<string, any> = {
+    ImplicitSceptreMalice: {
+      name: '',
+      domain: 'item',
+      generation_type: 'implicit',
+      groups: ['SceptreSkill'],
+      required_level: 1,
+      stats: [],
+      grants_effects: [{ granted_effect_id: 'AuraMalice', level: 1 }],
+      spawn_weights: [],
+    },
+    ImplicitWandVolatileDead: {
+      name: '',
+      domain: 'item',
+      generation_type: 'implicit',
+      groups: ['WandSkill'],
+      required_level: 1,
+      stats: [],
+      grants_effects: [{ granted_effect_id: 'WeaponSkillVolatileDead', level: 1 }],
+      spawn_weights: [],
+    },
+  };
 
+  const extracted = extractCategoryBaseItems(baseItems, {
+    mods,
+    statTranslations: [],
+    skillDisplayNames,
+  });
+  const sceptres = extracted['weapon.sceptre'] ?? [];
+  const wands = extracted['weapon.wand'] ?? [];
+  const staves = extracted['weapon.staff'] ?? [];
 
+  assert.equal(sceptres.find((s) => s.name === 'Rattling Sceptre')?.summary, 'Lvl 1 · 100 Spirit · Skeletal Warrior');
+  assert.equal(sceptres.find((s) => s.name === 'Omen Sceptre')?.summary, 'Lvl 16 · 100 Spirit · Malice');
+  assert.equal(sceptres.find((s) => s.name === 'Shrine Sceptre')?.summary, 'Lvl 26 · 100 Spirit · Purity of Fire (+1)');
+  assert.equal(wands.find((w) => w.name === 'Withered Wand')?.summary, 'Lvl 1 · Chaos Bolt');
+  assert.equal(wands.find((w) => w.name === 'Volatile Wand')?.summary, 'Lvl 16 · Volatile Dead');
+  assert.equal(staves.find((s) => s.name === 'Ashen Staff')?.summary, 'Lvl 1 · Firebolt');
 
+  // Debug samples cover Sceptre, Wand, and Staff cleanly (3 lines)
+  const samples = collectCasterBaseDebugSamples(baseItems, extracted);
+  assert.equal(samples.length, 3);
+  assert.deepEqual(samples.map((s) => s.categoryLabel), ['Sceptre', 'Wand', 'Staff']);
+  assert.equal(samples[0].baseName, 'Rattling Sceptre');
+  assert.equal(samples[0].resolvedSummary, 'Lvl 1 · 100 Spirit · Skeletal Warrior');
+  assert.equal(samples[1].baseName, 'Withered Wand');
+  assert.equal(samples[1].resolvedSummary, 'Lvl 1 · Chaos Bolt');
+  assert.equal(samples[2].baseName, 'Ashen Staff');
+  assert.equal(samples[2].resolvedSummary, 'Lvl 1 · Firebolt');
 
+  // parseRepoeToDatabase attaches casterBaseSamples into repoeDiagnostics
+  const db = parseRepoeToDatabase({
+    baseItems,
+    mods,
+    statTranslations: [],
+    skillDisplayNames,
+    tradeStats: [],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+  assert.equal(db.version, 3);
+  assert.equal(db.repoeDiagnostics?.casterBaseSamples?.length, 3);
+  assert.equal(db.repoeDiagnostics?.casterBaseSamples?.[0].resolvedSummary, 'Lvl 1 · 100 Spirit · Skeletal Warrior');
+});
 
+test('v1.009 Paste Item: single-line Requires: header ignored cleanly, and Tab 1 & Tab 2 interactive checkboxes + custom Mult live recalculation', () => {
+  const starterDb = createStarterDatabase();
+  const glovesMods = starterDb.modsByCategory['armour.gloves'];
+  const lifeMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::max_life')!;
+  const iasMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::attack_speed')!;
+  const fireResMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::fire_res')!;
+  const coldResMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::cold_res')!;
 
+  const clipboardWithSingleLineRequires = [
+    'Item Class: Gloves',
+    'Rarity: Rare',
+    'Viper Fist',
+    'Expert Riveted Mitts',
+    '--------',
+    'Armour: 248 (augmented)',
+    '--------',
+    'Requires: Level 54, 78 Str',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '+139 to maximum Life',
+    '16% increased Attack Speed',
+    '+45% to Fire Resistance',
+    '+45% to Cold Resistance',
+  ].join('\n');
+
+  const parsed = parsePoe2ItemText(clipboardWithSingleLineRequires, starterDb);
+  assert.equal(parsed.isValid, true);
+  assert.equal(parsed.matchedMods.length, 4);
+  // Single-line "Requires: Level 54, 78 Str" must NOT appear as an unmatched line!
+  assert.equal(parsed.ignoredLines.filter((l) => l.reason === 'unmatched').length, 0);
+  assert.equal(parsed.ignoredLines.length, 0);
+
+  // --- Tab 2: Load Item, Base & Stats interactive checkboxes & Mult ---
+  const basePlan = buildItemLoadPlan({
+    parsed,
+    fallbackCategoryId: 'armour.gloves',
+    fallbackDefenseSubtype: 'str',
+    database: starterDb,
+    customMods: [],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    currentThresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    options: {
+      groupResistancesIntoPseudo: false,
+      setBaseType: true,
+      includeMinSockets: false,
+      upgradeMode: 'plus10',
+    },
+  });
+  assert.equal(basePlan.checkedCount, 4);
+  assert.equal(basePlan.hasWeightTweaks, false);
+  assert.equal(basePlan.selectedMods.length, 4);
+  assert.ok(basePlan.itemScore >= 399 && basePlan.itemScore <= 400.2);
+
+  // Uncheck Cold Res & raise Life Mult to 1.2
+  const tweakedPlan = buildItemLoadPlan({
+    parsed,
+    fallbackCategoryId: 'armour.gloves',
+    fallbackDefenseSubtype: 'str',
+    database: starterDb,
+    customMods: [],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    currentThresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    options: {
+      groupResistancesIntoPseudo: false,
+      setBaseType: true,
+      includeMinSockets: false,
+      upgradeMode: 'plus10',
+      rowOverrides: {
+        [coldResMod.id]: { checked: false, multiplier: 1.0 },
+        [lifeMod.id]: { checked: true, multiplier: 1.2 },
+      },
+    },
+  });
+
+  assert.equal(tweakedPlan.checkedCount, 3);
+  assert.equal(tweakedPlan.hasWeightTweaks, true);
+  assert.equal(tweakedPlan.selectedMods.length, 3);
+  // Cold Res excluded from selectedMods, points = 0 on its row
+  assert.equal(tweakedPlan.selectedMods.some((m) => m.modId === coldResMod.id), false);
+  const coldRow = tweakedPlan.rows.find((r) => r.mod.id === coldResMod.id)!;
+  assert.equal(coldRow.checked, false);
+  assert.equal(coldRow.points, 0);
+  // Life has multiplier 1.2 -> ~120 pts, carried directly into selectedMods!
+  const lifeRow = tweakedPlan.rows.find((r) => r.mod.id === lifeMod.id)!;
+  assert.equal(lifeRow.multiplier, 1.2);
+  assert.ok(lifeRow.points >= 119.8 && lifeRow.points <= 120.2);
+  assert.equal(tweakedPlan.selectedMods.find((m) => m.modId === lifeMod.id)?.multiplier, 1.2);
+  // Top-3 max = 120 + 100 + 100 = 320, Item Score ~= 320, Upgrade (+10%) ~= 352
+  assert.equal(tweakedPlan.targetN, 3);
+  assert.equal(tweakedPlan.topNMax, 320);
+  assert.ok(tweakedPlan.itemScore >= 319.5 && tweakedPlan.itemScore <= 320.5);
+  assert.equal(tweakedPlan.manualMinOverride, String(Math.round(tweakedPlan.itemScore * 1.1)));
+
+  // --- Tab 1: Evaluate in Current Preset non-destructive What-If checkboxes & Mult ---
+  const thresholdSettings = {
+    targetMatchedMods: 4,
+    targetPerfectionPct: 85,
+    manualMinOverride: '',
+    isMinCleared: false,
+  };
+  const baseThresholdCalc = calculateWeightedSumThreshold([1, 1, 1, 1], thresholdSettings);
+
+  const evalWhatIf = evaluateItemInPreset({
+    parsed,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: lifeMod, multiplier: 1.0, required: true, reqMin: '140', resolvedStatId: lifeMod.tradeStatId }, // fails REQ (139 < 140)
+      { mod: iasMod, multiplier: 1.0, required: false, reqMin: '', resolvedStatId: iasMod.tradeStatId },
+      { mod: fireResMod, multiplier: 1.0, required: false, reqMin: '', resolvedStatId: fireResMod.tradeStatId },
+      { mod: coldResMod, multiplier: 1.0, required: false, reqMin: '', resolvedStatId: coldResMod.tradeStatId },
+    ],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: baseThresholdCalc,
+    thresholdSettings,
+    database: starterDb,
+    manualMappings: {},
+    rowOverrides: {
+      // Uncheck the failing Life REQ and boost IAS Mult to 1.5
+      [lifeMod.id]: { checked: false, multiplier: 1.0 },
+      [iasMod.id]: { checked: true, multiplier: 1.5 },
+    },
+  });
+
+  assert.equal(evalWhatIf.hasLocalTweaks, true);
+  assert.equal(evalWhatIf.effectiveN, 3);
+  assert.equal(evalWhatIf.topNMax, 350); // 150 + 100 + 100
+  assert.ok(evalWhatIf.itemScore >= 349.5 && evalWhatIf.itemScore <= 350.5);
+  assert.ok(evalWhatIf.perfectionPct >= 99.8);
+  // Unchecking the failing REQ mod ignores its REQ in What-If evaluation
+  assert.equal(evalWhatIf.allReqsPassed, true);
+  assert.equal(evalWhatIf.overallPassed, true);
+  const evalLifeRow = evalWhatIf.rows.find((r) => r.mod.id === lifeMod.id)!;
+  assert.equal(evalLifeRow.checked, false);
+  assert.equal(evalLifeRow.points, 0);
+  const evalIasRow = evalWhatIf.rows.find((r) => r.mod.id === iasMod.id)!;
+  assert.equal(evalIasRow.multiplier, 1.5);
+  assert.equal(evalIasRow.presetMultiplier, 1.0);
+  assert.ok(evalIasRow.points >= 149.8 && evalIasRow.points <= 150.2);
+});

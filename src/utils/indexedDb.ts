@@ -1,7 +1,7 @@
 import { ModDatabase } from '../types/poe2';
 
 const DB_NAME = 'ExileWeightPoE2DB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = 'databases';
 const ACTIVE_KEY = 'active_mod_database';
 

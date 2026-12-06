@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ClipboardPaste,
   Layers,
+  RotateCcw,
   Scale,
   Trash2,
   X,
@@ -97,6 +98,14 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   const [includeMinSockets, setIncludeMinSockets] = useState(false);
   const [upgradeMode, setUpgradeMode] = useState<UpgradeThresholdMode>('auto');
 
+  // Interactive per-mod checkbox & Mult overrides (local to modal)
+  const [evalRowOverrides, setEvalRowOverrides] = useState<
+    Record<string, { checked?: boolean; multiplier?: number; rawMultiplier?: string }>
+  >({});
+  const [loadRowOverrides, setLoadRowOverrides] = useState<
+    Record<string, { checked?: boolean; multiplier?: number; rawMultiplier?: string }>
+  >({});
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Sync modal open state & initial clipboard text
@@ -110,6 +119,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     setGroupResistancesIntoPseudo(true);
     setIncludeMinSockets(false);
     setUpgradeMode('auto');
+    setEvalRowOverrides({});
+    setLoadRowOverrides({});
     if (!initialText) {
       window.setTimeout(() => {
         textareaRef.current?.focus();
@@ -145,8 +156,10 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
       maxIlvl,
       vmaxOverrides,
       thresholdCalc,
+      thresholdSettings,
       database,
       manualMappings,
+      rowOverrides: evalRowOverrides,
     });
   }, [
     parsed,
@@ -156,8 +169,10 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     maxIlvl,
     vmaxOverrides,
     thresholdCalc,
+    thresholdSettings,
     database,
     manualMappings,
+    evalRowOverrides,
   ]);
 
   const loadPlan = useMemo(() => {
@@ -176,6 +191,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
         setBaseType,
         includeMinSockets,
         upgradeMode,
+        rowOverrides: loadRowOverrides,
       },
     });
   }, [
@@ -191,9 +207,54 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     setBaseType,
     includeMinSockets,
     upgradeMode,
+    loadRowOverrides,
   ]);
 
   if (!isOpen) return null;
+
+  const formatMultInput = (val: number): string => {
+    if (!Number.isFinite(val)) return '1.0';
+    return Number.isInteger(val) ? val.toFixed(1) : String(val);
+  };
+
+  const handleToggleEvalRow = (modId: string, nextChecked: boolean) => {
+    setEvalRowOverrides((prev) => ({
+      ...prev,
+      [modId]: { ...prev[modId], checked: nextChecked },
+    }));
+  };
+
+  const handleEvalMultChange = (modId: string, rawValue: string) => {
+    const parsedNum = Number(rawValue);
+    const numeric = rawValue.trim() === '' || !Number.isFinite(parsedNum) ? 0 : Math.max(0, parsedNum);
+    setEvalRowOverrides((prev) => ({
+      ...prev,
+      [modId]: { ...prev[modId], multiplier: numeric, rawMultiplier: rawValue },
+    }));
+  };
+
+  const handleToggleLoadRow = (modId: string, nextChecked: boolean) => {
+    setLoadRowOverrides((prev) => ({
+      ...prev,
+      [modId]: { ...prev[modId], checked: nextChecked },
+    }));
+  };
+
+  const handleLoadMultChange = (modId: string, rawValue: string) => {
+    const parsedNum = Number(rawValue);
+    const numeric = rawValue.trim() === '' || !Number.isFinite(parsedNum) ? 0 : Math.max(0, parsedNum);
+    setLoadRowOverrides((prev) => ({
+      ...prev,
+      [modId]: { ...prev[modId], multiplier: numeric, rawMultiplier: rawValue },
+    }));
+  };
+
+  const handleUpdateRawText = (nextText: string) => {
+    setRawText(nextText);
+    setClipboardError(null);
+    setEvalRowOverrides({});
+    setLoadRowOverrides({});
+  };
 
   const handleReadClipboard = async () => {
     setClipboardError(null);
@@ -208,7 +269,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
         setClipboardError('Clipboard is empty. Copy a PoE 2 item with Ctrl+C first.');
         return;
       }
-      setRawText(text);
+      handleUpdateRawText(text);
     } catch {
       setClipboardError('Browser blocked automatic clipboard read — press Ctrl+V directly inside the box below.');
       textareaRef.current?.focus();
@@ -278,8 +339,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setRawText('');
-                      setClipboardError(null);
+                      handleUpdateRawText('');
                       textareaRef.current?.focus();
                     }}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs text-[#9c9990] hover:text-[#f87171] hover:bg-[#23191c] transition-colors cursor-pointer"
@@ -297,10 +357,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
               data-testid="paste-item-textarea"
               rows={4}
               value={rawText}
-              onChange={(e) => {
-                setRawText(e.target.value);
-                setClipboardError(null);
-              }}
+              onChange={(e) => handleUpdateRawText(e.target.value)}
               placeholder={`Item Class: Gloves\nRarity: Rare\nGrim Grip\nExpert Riveted Mitts\n--------\nItem Level: 81\nSockets: S S\n--------\n+118 to maximum Life\n+38% to Fire Resistance`}
               className="w-full px-3 py-2 rounded bg-[#0c0c10] border border-[#2a2a36] text-xs font-mono text-[#ecebe6] placeholder:text-[#55534e] focus:border-[#c89b3c] focus:outline-none resize-y"
             />
@@ -400,8 +457,11 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                   <Layers className="w-3.5 h-3.5" />
                   <span>Load Item, Base &amp; Stats</span>
                   {loadPlan && (
-                    <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-[#1e1e29] text-[#d4d1c8]">
-                      {loadPlan.rows.length}
+                    <span
+                      data-testid="paste-tab-load-count"
+                      className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-[#1e1e29] text-[#d4d1c8]"
+                    >
+                      {loadPlan.checkedCount}
                     </span>
                   )}
                 </button>
@@ -478,7 +538,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                             {evaluation.perfectionPct.toFixed(1)}%
                           </div>
                           <div className="text-[11px] font-mono text-[#8f8c84]">
-                            of Top-{thresholdCalc.effectiveN} Max ({formatNumberCompact(evaluation.topNMax)} pts)
+                            of Top-{evaluation.effectiveN} Max ({formatNumberCompact(evaluation.topNMax)} pts)
                           </div>
                         </div>
 
@@ -518,70 +578,137 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                         </div>
                       </div>
 
-                      {/* Per-Mod Breakdown Table */}
+                      {/* Per-Mod Breakdown Table (Interactive What-If) */}
                       <div className="rounded-md border border-[#272733] bg-[#0f0f15] overflow-hidden">
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="border-b border-[#22222d] bg-[#14141c] text-[11px] text-[#8f8c84]">
-                              <th className="py-2 px-3 font-medium">Active Preset Mod</th>
-                              <th className="py-2 px-3 font-medium text-right">Item Roll</th>
-                              <th className="py-2 px-3 font-medium text-right">Points</th>
-                              <th className="py-2 px-3 font-medium text-center">REQ</th>
+                              <th className="py-2 pl-3 pr-1 w-8 font-medium">
+                                <span className="sr-only">Include</span>
+                              </th>
+                              <th className="py-2 px-2 font-medium">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span>Active Preset Mod</span>
+                                  {evaluation.hasLocalTweaks && (
+                                    <button
+                                      type="button"
+                                      data-testid="eval-reset-preset-btn"
+                                      onClick={() => setEvalRowOverrides({})}
+                                      className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#e0b455] hover:text-[#f5e7c1] cursor-pointer whitespace-nowrap"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>Reset to Preset</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </th>
+                              <th className="py-2 px-2 font-medium text-right w-20">Mult</th>
+                              <th className="py-2 px-2.5 font-medium text-right">Item Roll</th>
+                              <th className="py-2 px-2.5 font-medium text-right">Points</th>
+                              <th className="py-2 px-2.5 font-medium text-center">REQ</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#1d1d27]">
-                            {evaluation.rows.map((row) => (
-                              <tr key={row.mod.id} className="hover:bg-[#161620]">
-                                <td className="py-2 px-3">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    {row.isPseudo && (
-                                      <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#182838] text-[#7dd3fc] border border-[#2a4a68]">
-                                        PSEUDO
-                                      </span>
-                                    )}
-                                    <span className={row.matched ? 'text-[#ecebe6]' : 'text-[#7a7870]'}>
-                                      {row.mod.text}
-                                    </span>
-                                    {row.multiplier !== 1 && (
-                                      <span className="text-[10px] font-mono text-[#9c9990]">
-                                        (×{formatNumberCompact(row.multiplier)})
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-                                <td
-                                  className={`py-2 px-3 text-right font-mono tabular-nums ${
-                                    row.matched ? 'text-[#d8d5cc]' : 'text-[#615f59]'
+                            {evaluation.rows.map((row) => {
+                              const rawMult =
+                                evalRowOverrides[row.mod.id]?.rawMultiplier ??
+                                formatMultInput(row.multiplier);
+                              return (
+                                <tr
+                                  key={row.mod.id}
+                                  className={`hover:bg-[#161620] transition-opacity ${
+                                    row.checked ? '' : 'opacity-45'
                                   }`}
                                 >
-                                  {row.rolledDisplay}
-                                </td>
-                                <td
-                                  className={`py-2 px-3 text-right font-mono tabular-nums font-semibold ${
-                                    row.points > 0 ? 'text-[#34d399]' : 'text-[#615f59]'
-                                  }`}
-                                >
-                                  {row.points > 0 ? `+${formatNumberCompact(row.points)}` : '0'}
-                                </td>
-                                <td className="py-2 px-3 text-center font-mono text-[11px]">
-                                  {row.reqPassed === null ? (
-                                    <span className="text-[#55534e]">—</span>
-                                  ) : row.reqPassed ? (
-                                    <span className="text-[#34d399]">PASS</span>
-                                  ) : (
-                                    <span className="text-[#f87171]">
-                                      FAIL{row.reqMin ? ` (≥${row.reqMin})` : ''}
-                                    </span>
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
+                                  <td className="py-2 pl-3 pr-1 align-middle">
+                                    <input
+                                      type="checkbox"
+                                      checked={row.checked}
+                                      aria-label={`Evaluate ${row.mod.text}`}
+                                      data-testid={`eval-mod-check-${row.mod.id}`}
+                                      onChange={(e) => handleToggleEvalRow(row.mod.id, e.target.checked)}
+                                      className="rounded border-[#3a3a4a] bg-[#0c0c10] accent-[#c89b3c] cursor-pointer"
+                                    />
+                                  </td>
+                                  <td className="py-2 px-2">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      {row.isPseudo && (
+                                        <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#182838] text-[#7dd3fc] border border-[#2a4a68]">
+                                          PSEUDO
+                                        </span>
+                                      )}
+                                      <span
+                                        className={
+                                          !row.checked
+                                            ? 'text-[#7a7870] line-through'
+                                            : row.matched
+                                              ? 'text-[#ecebe6]'
+                                              : 'text-[#7a7870]'
+                                        }
+                                      >
+                                        {row.mod.text}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right">
+                                    <input
+                                      type="number"
+                                      step="0.1"
+                                      min="0"
+                                      value={rawMult}
+                                      disabled={!row.checked}
+                                      aria-label={`What-if multiplier for ${row.mod.text}`}
+                                      data-testid={`eval-mod-mult-${row.mod.id}`}
+                                      onChange={(e) => handleEvalMultChange(row.mod.id, e.target.value)}
+                                      className={`w-16 px-1.5 py-0.5 text-right font-mono text-xs tabular-nums rounded bg-[#0c0c10] border focus:outline-none ${
+                                        !row.checked
+                                          ? 'border-[#23232e] text-[#615f59] cursor-not-allowed'
+                                          : Math.abs(row.multiplier - row.presetMultiplier) > 1e-6
+                                            ? 'border-[#c89b3c] text-[#f5e7c1]'
+                                            : 'border-[#2d2d39] text-[#f0e6cc] focus:border-[#c89b3c]'
+                                      }`}
+                                    />
+                                  </td>
+                                  <td
+                                    className={`py-2 px-2.5 text-right font-mono tabular-nums ${
+                                      row.checked && row.matched ? 'text-[#d8d5cc]' : 'text-[#615f59]'
+                                    }`}
+                                  >
+                                    {row.rolledDisplay}
+                                  </td>
+                                  <td
+                                    className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold ${
+                                      row.checked && row.points > 0 ? 'text-[#34d399]' : 'text-[#615f59]'
+                                    }`}
+                                  >
+                                    {row.checked && row.points > 0
+                                      ? `+${formatNumberCompact(row.points)}`
+                                      : '0'}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-center font-mono text-[11px]">
+                                    {!row.checked ? (
+                                      <span className="text-[#55534e]">—</span>
+                                    ) : row.reqPassed === null ? (
+                                      <span className="text-[#55534e]">—</span>
+                                    ) : row.reqPassed ? (
+                                      <span className="text-[#34d399]">PASS</span>
+                                    ) : (
+                                      <span className="text-[#f87171]">
+                                        FAIL{row.reqMin ? ` (≥${row.reqMin})` : ''}
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
 
                       <p className="text-[11px] text-[#7f7d75]">
-                        Read-only benchmark at Max ilvl {maxIlvl}. Your active preset, filters, and multipliers are unchanged.
+                        {evaluation.hasLocalTweaks
+                          ? `What-if preview at Max ilvl ${maxIlvl}. Local tweaks stay inside this modal and never overwrite your active preset.`
+                          : `Read-only benchmark at Max ilvl ${maxIlvl}. Uncheck mods or tweak Mult for a non-destructive what-if preview.`}
                       </p>
                     </>
                   )}
@@ -691,48 +818,122 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Loaded Mods Breakdown Table */}
+                  {/* Loaded Mods Breakdown Table (Interactive Checkboxes & Mult) */}
                   {loadPlan.rows.length > 0 ? (
                     <div className="rounded-md border border-[#272733] bg-[#0f0f15] overflow-hidden">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
                           <tr className="border-b border-[#22222d] bg-[#14141c] text-[11px] text-[#8f8c84]">
-                            <th className="py-2 px-3 font-medium">Mod to Load (Mult 1.0)</th>
-                            <th className="py-2 px-3 font-medium text-right">Rolled Value</th>
+                            <th className="py-2 pl-3 pr-1 w-8 font-medium">
+                              <span className="sr-only">Include</span>
+                            </th>
+                            <th className="py-2 px-2 font-medium">
+                              <div className="flex items-center justify-between gap-2">
+                                <span>Mod to Load</span>
+                                {loadPlan.hasWeightTweaks && (
+                                  <button
+                                    type="button"
+                                    data-testid="load-reset-weights-btn"
+                                    onClick={() => setLoadRowOverrides({})}
+                                    className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#e0b455] hover:text-[#f5e7c1] cursor-pointer whitespace-nowrap"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Reset weights</span>
+                                  </button>
+                                )}
+                              </div>
+                            </th>
+                            <th className="py-2 px-2 font-medium text-right w-20">Mult</th>
+                            <th className="py-2 px-2.5 font-medium text-right">Rolled Value</th>
                             <th className="py-2 px-3 font-medium text-right">Points</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#1d1d27]">
-                          {loadPlan.rows.map((row) => (
-                            <tr key={row.mod.id} className="hover:bg-[#161620]">
-                              <td className="py-2 px-3">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  {row.isPseudo && (
-                                    <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#182838] text-[#7dd3fc] border border-[#2a4a68]">
-                                      PSEUDO
+                          {loadPlan.rows.map((row) => {
+                            const rawMult =
+                              loadRowOverrides[row.mod.id]?.rawMultiplier ??
+                              formatMultInput(row.multiplier);
+                            return (
+                              <tr
+                                key={row.mod.id}
+                                className={`hover:bg-[#161620] transition-opacity ${
+                                  row.checked ? '' : 'opacity-45'
+                                }`}
+                              >
+                                <td className="py-2 pl-3 pr-1 align-middle">
+                                  <input
+                                    type="checkbox"
+                                    checked={row.checked}
+                                    aria-label={`Include ${row.mod.text}`}
+                                    data-testid={`load-mod-check-${row.mod.id}`}
+                                    onChange={(e) => handleToggleLoadRow(row.mod.id, e.target.checked)}
+                                    className="rounded border-[#3a3a4a] bg-[#0c0c10] accent-[#c89b3c] cursor-pointer"
+                                  />
+                                </td>
+                                <td className="py-2 px-2">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    {row.isPseudo && (
+                                      <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#182838] text-[#7dd3fc] border border-[#2a4a68]">
+                                        PSEUDO
+                                      </span>
+                                    )}
+                                    {row.sourceTag === 'desecrated' && (
+                                      <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#251833] text-[#d8b4fe] border border-[#4c2e6b]">
+                                        Desecrated
+                                      </span>
+                                    )}
+                                    {row.mod.pool === 'corrupted' && (
+                                      <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#2b1417] text-[#fca5a5] border border-[#6b262d]">
+                                        Vaal
+                                      </span>
+                                    )}
+                                    <span
+                                      className={
+                                        row.checked ? 'text-[#ecebe6]' : 'text-[#7a7870] line-through'
+                                      }
+                                    >
+                                      {row.mod.text}
                                     </span>
-                                  )}
-                                  {row.sourceTag === 'desecrated' && (
-                                    <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#251833] text-[#d8b4fe] border border-[#4c2e6b]">
-                                      Desecrated
-                                    </span>
-                                  )}
-                                  {row.mod.pool === 'corrupted' && (
-                                    <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#2b1417] text-[#fca5a5] border border-[#6b262d]">
-                                      Vaal
-                                    </span>
-                                  )}
-                                  <span className="text-[#ecebe6]">{row.mod.text}</span>
-                                </div>
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono tabular-nums text-[#d8d5cc]">
-                                {row.rolledDisplay}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#34d399]">
-                                +{formatNumberCompact(row.points)}
-                              </td>
-                            </tr>
-                          ))}
+                                  </div>
+                                </td>
+                                <td className="py-1.5 px-2 text-right">
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    min="0"
+                                    value={rawMult}
+                                    disabled={!row.checked}
+                                    aria-label={`Multiplier for ${row.mod.text}`}
+                                    data-testid={`load-mod-mult-${row.mod.id}`}
+                                    onChange={(e) => handleLoadMultChange(row.mod.id, e.target.value)}
+                                    className={`w-16 px-1.5 py-0.5 text-right font-mono text-xs tabular-nums rounded bg-[#0c0c10] border focus:outline-none ${
+                                      !row.checked
+                                        ? 'border-[#23232e] text-[#615f59] cursor-not-allowed'
+                                        : Math.abs(row.multiplier - 1.0) > 1e-6
+                                          ? 'border-[#c89b3c] text-[#f5e7c1]'
+                                          : 'border-[#2d2d39] text-[#f0e6cc] focus:border-[#c89b3c]'
+                                    }`}
+                                  />
+                                </td>
+                                <td
+                                  className={`py-2 px-2.5 text-right font-mono tabular-nums ${
+                                    row.checked ? 'text-[#d8d5cc]' : 'text-[#615f59]'
+                                  }`}
+                                >
+                                  {row.rolledDisplay}
+                                </td>
+                                <td
+                                  className={`py-2 px-3 text-right font-mono tabular-nums font-semibold ${
+                                    row.checked && row.points > 0 ? 'text-[#34d399]' : 'text-[#615f59]'
+                                  }`}
+                                >
+                                  {row.checked && row.points > 0
+                                    ? `+${formatNumberCompact(row.points)}`
+                                    : '0'}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

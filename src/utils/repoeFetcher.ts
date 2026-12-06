@@ -758,3 +758,85 @@ export async function fetchPob2EssenceLua(
   };
 }
 
+interface RepoeSkillGemEntry {
+  base_item?: {
+    display_name?: string;
+    id?: string;
+  };
+  display_name?: string;
+  name?: string;
+  grants_skills?: string[];
+}
+
+/**
+ * Extracts a lookup map of both skill gem metadata IDs (e.g. `Metadata/Items/Gems/SkillGemChaosbolt`)
+ * and granted effect IDs (e.g. `ChaosBoltPlayer`) to their exact in-game display names
+ * from RePoE `skill_gems.min.json` (or `skills.min.json`).
+ */
+export function buildSkillDisplayNameMap(raw: unknown): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return map;
+
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const entry = value as RepoeSkillGemEntry & { active_skill?: { display_name?: string } };
+    const displayName = (
+      entry.base_item?.display_name ??
+      entry.active_skill?.display_name ??
+      entry.display_name ??
+      entry.name ??
+      ''
+    ).trim();
+
+    if (!displayName || /\[(dnt|unused|wip)\]/i.test(displayName) || displayName.includes('{0}')) {
+      continue;
+    }
+
+    if (key) {
+      map[key] = displayName;
+    }
+    if (entry.base_item?.id) {
+      map[entry.base_item.id] = displayName;
+    }
+    if (Array.isArray(entry.grants_skills)) {
+      for (const geId of entry.grants_skills) {
+        if (typeof geId === 'string' && geId.trim() && !map[geId.trim()]) {
+          map[geId.trim()] = displayName;
+        }
+      }
+    }
+  }
+
+  return map;
+}
+
+const SKILL_NAME_CANDIDATES = ['skill_gems.min.json', 'skill_gems.json', 'granted_effects.min.json'];
+
+/**
+ * Best-effort optional fetch of RePoE PoE 2 skill display names (`skill_gems.min.json`).
+ * Never throws or blocks indexing if 404 or unreachable.
+ */
+export async function fetchRepoeSkillDisplayNames(
+  repoeBaseUrl: string,
+  fetchFn: typeof fetch = fetch
+): Promise<Record<string, string>> {
+  const normalizedBase = repoeBaseUrl.trim().replace(/\/+$/, '') + '/';
+
+  for (const relPath of SKILL_NAME_CANDIDATES) {
+    try {
+      const res = await fetchFn(`${normalizedBase}${relPath}`);
+      if (!res.ok) continue;
+      const json = await res.json();
+      const map = buildSkillDisplayNameMap(json);
+      if (Object.keys(map).length > 0) {
+        return map;
+      }
+    } catch {
+      // Non-fatal; try next candidate
+    }
+  }
+
+  return {};
+}
+
+

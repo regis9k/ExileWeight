@@ -723,6 +723,32 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                         </div>
                       )}
 
+                      {diag?.casterBaseSamples && diag.casterBaseSamples.length > 0 && (
+                        <div
+                          data-testid="caster-base-samples-debug"
+                          className="pt-2 border-t border-[#1c1c26] space-y-1"
+                        >
+                          <div className="text-[10.5px] font-medium text-[#b7b4aa]">
+                            Caster Base Summary Samples (Sceptre / Wand / Staff):
+                          </div>
+                          <div className="font-mono text-[10px] text-[#9c9990] bg-[#121219] border border-[#242432] rounded px-2 py-1.5 space-y-0.5">
+                            {diag.casterBaseSamples.map((sample) => (
+                              <div key={`${sample.categoryLabel}-${sample.baseName}`} className="leading-snug break-words">
+                                <span className="text-[#ecebe6]">{sample.baseName}</span>
+                                <span className="text-[#6e6b63]"> → </span>
+                                <span>
+                                  props: [{sample.propsKeys.join(', ')}], implicits: [
+                                  {sample.implicits.join(', ')}], skills_granted: [
+                                  {sample.skillsGranted.join(', ')}]
+                                </span>
+                                <span className="text-[#6e6b63]"> ⇒ </span>
+                                <span className="text-[#e0b455]">{sample.resolvedSummary}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Compact Ambiguous Trade IDs Audit (deduplicated by unique RePoE stat ID across all categories) */}
                       <div className="pt-2 border-t border-[#1c1c26] space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">

@@ -970,8 +970,8 @@ export default function App() {
     setSharedSetupBannerVisible(false);
     setPasteItemModalOpen(false);
 
-    const toastMsg = `Loaded ${parsed.baseType ?? parsed.itemName} (${plan.rows.length} ${
-      plan.rows.length === 1 ? 'mod' : 'mods'
+    const toastMsg = `Loaded ${parsed.baseType ?? parsed.itemName} (${plan.selectedMods.length} ${
+      plan.selectedMods.length === 1 ? 'mod' : 'mods'
     }) into ${plan.targetCategoryMeta.label}.`;
     setShareToastMessage(toastMsg);
     window.setTimeout(() => {
