@@ -15,7 +15,7 @@ import { mergeCategoryModsWithCustom } from './presetsStorage';
 import { buildAllPseudoMods } from './pseudoResistances';
 import { resolveCategoryFromEssenceClass } from './repoeParser';
 import {
-  buildStatLookupIndex,
+  getOrBuildStatLookupIndex,
   normalizeStatTemplate,
   resolveModTradeStat,
   stripLocalSuffix,
@@ -1138,7 +1138,7 @@ export function evaluateItemInPreset(params: {
   } = params;
 
   const categoryMismatch = Boolean(parsed.categoryId && parsed.categoryId !== activeCategoryId);
-  const statIndex = buildStatLookupIndex(database.tradeStats);
+  const statIndex = getOrBuildStatLookupIndex(database.tradeStats);
 
   // Build quick lookup tables for pasted item's matched mods
   const byModId = new Map<string, MatchedItemMod>();
@@ -1479,6 +1479,7 @@ export function buildItemLoadPlan(params: {
     categoryBaseItems: database.basesByCategory?.[targetCategoryId],
     maxIlvl,
     tradeStats: database.tradeStats,
+    statIndex: getOrBuildStatLookupIndex(database.tradeStats),
   });
 
   const pseudoEleMod = pseudoMods.find((m) => m.pseudoKind === 'total_ele_res') ?? null;

@@ -78,7 +78,7 @@ export function shouldToggleModRowClick(
   return true;
 }
 
-export const ModRow: React.FC<ModRowProps> = ({
+const ModRowInner: React.FC<ModRowProps> = ({
   mod,
   maxIlvl,
   isSelected,
@@ -651,3 +651,5 @@ export const ModRow: React.FC<ModRowProps> = ({
     </div>
   );
 };
+
+export const ModRow = React.memo(ModRowInner);

@@ -20,6 +20,7 @@ import {
   cleanPoe2Markup,
   findMatchingTradeCandidates,
   formatAmbiguousAuditText,
+  getOrBuildStatLookupIndex,
   getPrimaryRepoeStatKey,
   getRepoeManualMappingKey,
   matchModToTradeStat,
@@ -151,7 +152,7 @@ import {
   encodeSharedSetupToHash,
   resolveSelectedModsForCategory,
 } from './shareSetup';
-import type { PresetFolder, SavedPreset } from '../types/poe2';
+import type { PresetFolder, SavedPreset, TradeStatEntry } from '../types/poe2';
 import { CustomEssenceMod, ModDefinition } from '../types/poe2';
 
 test('single-value mod V_max and normalized weight calculation', () => {
@@ -4026,8 +4027,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.013 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.013');
+  // 3. APP_VERSION bumped to 1.014 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.014');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -6383,6 +6384,106 @@ Item Level: 81
   assert.equal(strEvalRow.reqPassed, false); // 40 < 45
   assert.equal(evalRes.allReqsPassed, false);
 });
+
+test('v1.014 O(1) StatLookupIndex maps, WeakMap caching, and fast buildAllPseudoMods on 5,000+ Trade stats', () => {
+  const coreStats: TradeStatEntry[] = [
+    { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },
+    { id: 'implicit.stat_3299347043', text: '+# to maximum Life', type: 'implicit' },
+    { id: 'desecrated.stat_3299347043', text: '+# to maximum Life', type: 'desecrated' },
+    { id: 'explicit.stat_1050105434', text: '+# to maximum Mana', type: 'explicit' },
+    { id: 'explicit.stat_4080418644', text: '+# to Strength', type: 'explicit' },
+    { id: 'explicit.stat_3261801346', text: '+# to Dexterity', type: 'explicit' },
+    { id: 'explicit.stat_328541901', text: '+# to Intelligence', type: 'explicit' },
+    { id: 'explicit.stat_1379411836', text: '+# to all Attributes', type: 'explicit' },
+    { id: 'explicit.stat_3372524247', text: '+#% to Fire Resistance', type: 'explicit' },
+    { id: 'explicit.stat_4220027924', text: '+#% to Cold Resistance', type: 'explicit' },
+    { id: 'explicit.stat_1671376347', text: '+#% to Lightning Resistance', type: 'explicit' },
+    { id: 'explicit.stat_2923486259', text: '+#% to Chaos Resistance', type: 'explicit' },
+    { id: 'explicit.stat_2901986750', text: '+#% to all Elemental Resistances', type: 'explicit' },
+    { id: 'explicit.stat_3917489142', text: '#% increased Rarity of Items found', type: 'explicit' },
+    { id: 'explicit.stat_3981240776', text: '+# to Spirit', type: 'explicit' },
+    { id: 'explicit.stat_1573130764', text: 'Adds # to # Fire Damage to Attacks', type: 'explicit' },
+    { id: 'explicit.stat_4067062424', text: 'Adds # to # Cold Damage to Attacks', type: 'explicit' },
+    { id: 'explicit.stat_1754445556', text: 'Adds # to # Lightning Damage to Attacks', type: 'explicit' },
+    { id: 'explicit.stat_extra_fire', text: 'Gain #% of Damage as Extra Fire Damage', type: 'explicit' },
+    { id: 'explicit.stat_extra_cold', text: 'Gain #% of Damage as Extra Cold Damage', type: 'explicit' },
+    { id: 'explicit.stat_extra_light', text: 'Gain #% of Damage as Extra Lightning Damage', type: 'explicit' },
+  ];
+
+  const fillerStats: TradeStatEntry[] = [];
+  const types = ['explicit', 'implicit', 'desecrated', 'enchant', 'fractured', 'crafted'];
+  for (let i = 0; i < 5000; i++) {
+    const t = types[i % types.length];
+    fillerStats.push({
+      id: `${t}.stat_filler_${i}`,
+      text: `+#% increased Synthetic Filler Metric Alpha ${i} while Active`,
+      type: t,
+    });
+  }
+  const largeTradeStats: TradeStatEntry[] = [...fillerStats, ...coreStats];
+
+  // 1. O(1) index maps (`byId`, `byNormalizedText`, `byTypeAndNormalizedText`)
+  const idx1 = getOrBuildStatLookupIndex(largeTradeStats);
+  const idx2 = getOrBuildStatLookupIndex(largeTradeStats);
+  assert.strictEqual(idx1, idx2, 'WeakMap cache must return identical StatLookupIndex for same tradeStats ref');
+
+  assert.equal(idx1.byId.get('explicit.stat_3299347043')?.text, '+# to maximum Life');
+  assert.equal(idx1.byNormalizedText.get('# to maximum life')?.length, 3);
+  assert.equal(
+    idx1.byTypeAndNormalizedText.get('explicit::# to maximum life')?.[0]?.id,
+    'explicit.stat_3299347043'
+  );
+  assert.equal(
+    idx1.byTypeAndNormalizedText.get('implicit::# to maximum life')?.[0]?.id,
+    'implicit.stat_3299347043'
+  );
+  assert.equal(
+    idx1.byTypeAndNormalizedText.get('desecrated::# to maximum life')?.[0]?.id,
+    'desecrated.stat_3299347043'
+  );
+
+  // 2. Build all pseudo mods 10 consecutive times against 5,021 stats using the indexed path
+  const starterDb = createStarterDatabase();
+  const gloveMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+
+  const t0 = performance.now();
+  let lastResult: ModDefinition[] = [];
+  for (let run = 0; run < 10; run++) {
+    lastResult = buildAllPseudoMods({
+      categoryId: 'armour.gloves',
+      categoryMods: gloveMods,
+      maxIlvl: 82,
+      tradeStats: largeTradeStats,
+      statIndex: idx1,
+    });
+  }
+  const elapsedMs = performance.now() - t0;
+
+  assert.ok(lastResult.length >= 6, 'Should build normalized pseudo mods for gloves');
+  assert.ok(
+    elapsedMs < 250,
+    `Expected 10 indexed buildAllPseudoMods runs on 5,021 stats to finish in <250ms, took ${elapsedMs.toFixed(1)}ms`
+  );
+
+  // 3. Exact parity check: calling without explicit statIndex (via WeakMap) yields identical components
+  const viaWeakMap = buildAllPseudoMods({
+    categoryId: 'armour.gloves',
+    categoryMods: gloveMods,
+    maxIlvl: 82,
+    tradeStats: largeTradeStats,
+  });
+  assert.deepEqual(
+    viaWeakMap.map((m) => ({
+      kind: m.pseudoKind,
+      components: m.pseudoMeta?.components,
+    })),
+    lastResult.map((m) => ({
+      kind: m.pseudoKind,
+      components: m.pseudoMeta?.components,
+    }))
+  );
+});
+
 
 
 

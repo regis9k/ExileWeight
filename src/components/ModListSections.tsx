@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, ClipboardPaste, Plus } from 'lucide-react';
 import {
   EssenceSourceMode,
@@ -7,7 +7,11 @@ import {
   SelectedModConfig,
   VmaxOverrides,
 } from '../types/poe2';
-import { StatLookupIndex, resolveModTradeStat } from '../utils/statMatcher';
+import {
+  ResolvedTradeStatResult,
+  StatLookupIndex,
+  resolveModTradeStat,
+} from '../utils/statMatcher';
 import { ModRow } from './ModRow';
 
 interface ModListSectionsProps {
@@ -18,6 +22,7 @@ interface ModListSectionsProps {
   totalPseudoAvailable?: number;
   essenceSource?: EssenceSourceMode;
   statIndex: StatLookupIndex;
+  resolvedTradeStatByModId?: Map<string, ResolvedTradeStatResult>;
   selectedMap: Map<string, SelectedModConfig>;
   manualMappings: ManualStatMappings;
   vmaxOverrides: VmaxOverrides;
@@ -41,6 +46,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   totalPseudoAvailable,
   essenceSource,
   statIndex,
+  resolvedTradeStatByModId,
   selectedMap,
   manualMappings,
   vmaxOverrides,
@@ -64,39 +70,115 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   const [vaalExpanded, setVaalExpanded] = useState(true);
   const [specialExpanded, setSpecialExpanded] = useState(true);
 
-  const pseudoMods = mods.filter((m) => m.isPseudo);
-  const selectedPseudoCount = pseudoMods.filter((m) => selectedMap.has(m.id)).length;
-  const hasSearchQuery = searchQuery.trim().length > 0;
-  const pseudoHalf = Math.ceil(pseudoMods.length / 2);
+  // Partition mods into pools ONCE per `mods` list change (never re-filtered on individual affix clicks)
+  const pools = useMemo(() => {
+    const pseudoMods: ModDefinition[] = [];
+    const basePrefixes: ModDefinition[] = [];
+    const baseSuffixes: ModDefinition[] = [];
+    const desecratedMods: ModDefinition[] = [];
+    const desecratedPrefixes: ModDefinition[] = [];
+    const desecratedSuffixes: ModDefinition[] = [];
+    const allEssenceMods: ModDefinition[] = [];
+    const vaalImplicits: ModDefinition[] = [];
+    const specialMods: ModDefinition[] = [];
+    let baseDuplicateCount = 0;
 
-  const basePrefixes = mods.filter((m) => !m.isPseudo && m.pool === 'base' && m.affixType === 'prefix');
-  const baseSuffixes = mods.filter((m) => !m.isPseudo && m.pool === 'base' && m.affixType === 'suffix');
-  const desecratedMods = mods.filter((m) => !m.isPseudo && m.pool === 'desecrated');
-  const allEssenceMods = mods.filter((m) => m.pool === 'essence');
-  const baseDuplicateCount = allEssenceMods.filter(
-    (m) => !m.isCustom && m.isExclusiveEssence === false
-  ).length;
-  const hiddenBaseDuplicateCount = essenceExclusiveOnly
-    ? allEssenceMods.filter(
-        (m) => !m.isCustom && m.isExclusiveEssence === false && !selectedMap.has(m.id)
-      ).length
-    : 0;
-  const essenceMods = essenceExclusiveOnly
-    ? allEssenceMods.filter(
-        (m) => m.isCustom || m.isExclusiveEssence !== false || selectedMap.has(m.id)
-      )
-    : allEssenceMods;
-  const essencePrefixes = essenceMods.filter((m) => m.affixType === 'prefix');
-  const essenceSuffixes = essenceMods.filter((m) => m.affixType === 'suffix');
-  const essenceOther = essenceMods.filter(
-    (m) => m.affixType !== 'prefix' && m.affixType !== 'suffix'
-  );
-  const vaalImplicits = mods.filter((m) => m.pool === 'corrupted');
-  const specialMods = mods.filter((m) => m.pool === 'special');
+    for (const m of mods) {
+      if (m.isPseudo) {
+        pseudoMods.push(m);
+      } else if (m.pool === 'base') {
+        if (m.affixType === 'prefix') basePrefixes.push(m);
+        else if (m.affixType === 'suffix') baseSuffixes.push(m);
+      } else if (m.pool === 'desecrated') {
+        desecratedMods.push(m);
+        if (m.affixType === 'prefix') desecratedPrefixes.push(m);
+        else if (m.affixType === 'suffix') desecratedSuffixes.push(m);
+      } else if (m.pool === 'essence') {
+        allEssenceMods.push(m);
+        if (!m.isCustom && m.isExclusiveEssence === false) {
+          baseDuplicateCount += 1;
+        }
+      } else if (m.pool === 'corrupted') {
+        vaalImplicits.push(m);
+      } else if (m.pool === 'special') {
+        specialMods.push(m);
+      }
+    }
+
+    return {
+      pseudoMods,
+      pseudoHalf: Math.ceil(pseudoMods.length / 2),
+      basePrefixes,
+      baseSuffixes,
+      desecratedMods,
+      desecratedPrefixes,
+      desecratedSuffixes,
+      allEssenceMods,
+      baseDuplicateCount,
+      vaalImplicits,
+      vaalHalf: Math.ceil(vaalImplicits.length / 2),
+      specialMods,
+    };
+  }, [mods]);
+
+  const {
+    pseudoMods,
+    pseudoHalf,
+    basePrefixes,
+    baseSuffixes,
+    desecratedMods,
+    desecratedPrefixes,
+    desecratedSuffixes,
+    allEssenceMods,
+    baseDuplicateCount,
+    vaalImplicits,
+    vaalHalf,
+    specialMods,
+  } = pools;
+
+  const selectedPseudoCount = useMemo(() => {
+    let count = 0;
+    for (const m of pseudoMods) {
+      if (selectedMap.has(m.id)) count += 1;
+    }
+    return count;
+  }, [pseudoMods, selectedMap]);
+
+  const hasSearchQuery = searchQuery.trim().length > 0;
+
+  const { essenceMods, hiddenBaseDuplicateCount, essencePrefixes, essenceSuffixes, essenceOther } =
+    useMemo(() => {
+      let hidden = 0;
+      const visible: ModDefinition[] = [];
+      const prefixes: ModDefinition[] = [];
+      const suffixes: ModDefinition[] = [];
+      const other: ModDefinition[] = [];
+
+      for (const m of allEssenceMods) {
+        if (essenceExclusiveOnly && !m.isCustom && m.isExclusiveEssence === false && !selectedMap.has(m.id)) {
+          hidden += 1;
+          continue;
+        }
+        visible.push(m);
+        if (m.affixType === 'prefix') prefixes.push(m);
+        else if (m.affixType === 'suffix') suffixes.push(m);
+        else other.push(m);
+      }
+
+      return {
+        essenceMods: visible,
+        hiddenBaseDuplicateCount: hidden,
+        essencePrefixes: prefixes,
+        essenceSuffixes: suffixes,
+        essenceOther: other,
+      };
+    }, [allEssenceMods, essenceExclusiveOnly, selectedMap]);
 
   const renderModRow = (mod: ModDefinition) => {
     const sel = selectedMap.get(mod.id);
-    const resolved = resolveModTradeStat(mod, statIndex, manualMappings);
+    const resolved =
+      resolvedTradeStatByModId?.get(mod.id) ??
+      resolveModTradeStat(mod, statIndex, manualMappings);
     const resolvedStatId = resolved.statId;
     const resolvedStatText = resolved.statText;
     const duplicateCandidateCount = resolved.samePoolCandidates.length;
@@ -320,26 +402,26 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
               <div>
                 <div className="flex items-center justify-between px-3 py-1.5 bg-[#120f19] border-b border-[#2a1f38]">
                   <span className="text-[11px] font-medium text-[#c084fc]">
-                    Desecrated Prefixes ({desecratedMods.filter((m) => m.affixType === 'prefix').length})
+                    Desecrated Prefixes ({desecratedPrefixes.length})
                   </span>
                 </div>
-                {desecratedMods.filter((m) => m.affixType === 'prefix').length === 0 ? (
+                {desecratedPrefixes.length === 0 ? (
                   <p className="px-4 py-4 text-xs text-[#7d708e]">None for this selection.</p>
                 ) : (
-                  desecratedMods.filter((m) => m.affixType === 'prefix').map(renderModRow)
+                  desecratedPrefixes.map(renderModRow)
                 )}
               </div>
 
               <div>
                 <div className="flex items-center justify-between px-3 py-1.5 bg-[#120f19] border-b border-[#2a1f38]">
                   <span className="text-[11px] font-medium text-[#c084fc]">
-                    Desecrated Suffixes ({desecratedMods.filter((m) => m.affixType === 'suffix').length})
+                    Desecrated Suffixes ({desecratedSuffixes.length})
                   </span>
                 </div>
-                {desecratedMods.filter((m) => m.affixType === 'suffix').length === 0 ? (
+                {desecratedSuffixes.length === 0 ? (
                   <p className="px-4 py-4 text-xs text-[#7d708e]">None for this selection.</p>
                 ) : (
-                  desecratedMods.filter((m) => m.affixType === 'suffix').map(renderModRow)
+                  desecratedSuffixes.map(renderModRow)
                 )}
               </div>
             </div>
@@ -534,10 +616,10 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
               {vaalImplicits.length > 1 ? (
                 <>
                   <div>
-                    {vaalImplicits.slice(0, Math.ceil(vaalImplicits.length / 2)).map(renderModRow)}
+                    {vaalImplicits.slice(0, vaalHalf).map(renderModRow)}
                   </div>
                   <div>
-                    {vaalImplicits.slice(Math.ceil(vaalImplicits.length / 2)).map(renderModRow)}
+                    {vaalImplicits.slice(vaalHalf).map(renderModRow)}
                   </div>
                 </>
               ) : (

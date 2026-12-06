@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.013';
+export const APP_VERSION = '1.014';
 
 export function formatVersionTooltip(
   version: string = APP_VERSION,

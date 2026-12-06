@@ -66,11 +66,10 @@ const STEM_WORD_REPLACEMENTS: Record<string, string> = {
 };
 
 /**
- * Pluralization/synonym-tolerant template normalizer for minor PoE 2 phrasing mismatches
- * (e.g., `Penetrate` vs `Penetrates`, `Critical Strike` vs `Critical Hit`, `Reservation Efficiency of Skills`).
+ * Applies pluralization/synonym stemming to an already-normalized stat template.
  */
-export function normalizeStemTemplate(text: string): string {
-  const base = normalizeStatTemplate(text)
+function normalizeStemFromNormalized(normalizedText: string): string {
+  const base = normalizedText
     .replace(/\bcritical strikes?\b/g, 'critical hit')
     .replace(/\bspirit reservation efficiency of skills\b/g, 'spirit reservation efficiency')
     .replace(/\breservation efficiency of skills\b/g, 'reservation efficiency')
@@ -81,6 +80,14 @@ export function normalizeStemTemplate(text: string): string {
     .map((w) => STEM_WORD_REPLACEMENTS[w] ?? w)
     .join(' ')
     .trim();
+}
+
+/**
+ * Pluralization/synonym-tolerant template normalizer for minor PoE 2 phrasing mismatches
+ * (e.g., `Penetrate` vs `Penetrates`, `Critical Strike` vs `Critical Hit`, `Reservation Efficiency of Skills`).
+ */
+export function normalizeStemTemplate(text: string): string {
+  return normalizeStemFromNormalized(normalizeStatTemplate(text));
 }
 
 export interface ParsedTradeStatsResult {
@@ -339,6 +346,10 @@ export function extractCanonicalTokens(text: string): string[] {
 
 export interface StatLookupIndex {
   byId: Map<string, TradeStatEntry>;
+  /** Exact sign-agnostic, `(Local)`-stripped normalized text (from entry.text & entry.aliases) -> matching stats */
+  byNormalizedText: Map<string, TradeStatEntry[]>;
+  /** `${type}::${normalizedText}` (e.g. `explicit::# to maximum life`, `pseudo::#% total elemental resistance`) -> matching stats */
+  byTypeAndNormalizedText: Map<string, TradeStatEntry[]>;
   byTypeAndNorm: Map<string, TradeStatEntry[]>;
   byTypeAndStem: Map<string, TradeStatEntry[]>;
   byNorm: Map<string, TradeStatEntry[]>;
@@ -354,6 +365,8 @@ export interface StatLookupIndex {
  */
 export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIndex {
   const byId = new Map<string, TradeStatEntry>();
+  const byNormalizedText = new Map<string, TradeStatEntry[]>();
+  const byTypeAndNormalizedText = new Map<string, TradeStatEntry[]>();
   const byTypeAndNorm = new Map<string, TradeStatEntry[]>();
   const byTypeAndStem = new Map<string, TradeStatEntry[]>();
   const byNorm = new Map<string, TradeStatEntry[]>();
@@ -365,32 +378,48 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
   const pushMapList = (map: Map<string, TradeStatEntry[]>, key: string, entry: TradeStatEntry) => {
     const list = map.get(key);
     if (list) {
-      if (!list.some((item) => item.id === entry.id)) list.push(entry);
+      if (list[list.length - 1] !== entry) list.push(entry);
     } else {
       map.set(key, [entry]);
     }
   };
 
   for (const entry of tradeStats) {
-    const entryType = (entry.type || (entry.id.includes('.') ? entry.id.split('.')[0] : 'explicit')).toLowerCase();
+    if (byId.has(entry.id)) continue;
+
+    const entryType = (
+      entry.type && entry.type.trim()
+        ? entry.type.trim()
+        : entry.id.includes('.')
+          ? entry.id.split('.')[0]
+          : 'explicit'
+    ).toLowerCase();
     const normalizedEntry: TradeStatEntry =
       entry.type === entryType ? entry : { ...entry, type: entryType };
 
-    if (!byId.has(normalizedEntry.id)) {
-      byId.set(normalizedEntry.id, normalizedEntry);
-    }
+    byId.set(normalizedEntry.id, normalizedEntry);
 
-    const textsToIndex = [
+    const primaryTexts: string[] = [
       normalizedEntry.text,
-      ...(normalizedEntry.ref && normalizedEntry.ref !== normalizedEntry.text ? [normalizedEntry.ref] : []),
       ...(normalizedEntry.aliases ?? []),
     ];
+    const hasDistinctRef = Boolean(
+      normalizedEntry.ref &&
+        normalizedEntry.ref !== normalizedEntry.text &&
+        !primaryTexts.includes(normalizedEntry.ref)
+    );
 
-    for (const rawText of textsToIndex) {
+    const indexSingleText = (rawText: string, includeInTextMaps: boolean) => {
       const norm = normalizeStatTemplate(rawText);
-      const stem = normalizeStemTemplate(rawText);
+      const stem = normalizeStemFromNormalized(norm);
       const strippedNorm = stripLocalSuffix(norm);
       const strippedStem = stripLocalSuffix(stem);
+
+      if (includeInTextMaps) {
+        const signAgnosticNorm = strippedNorm.replace(/\+#/g, '#');
+        pushMapList(byNormalizedText, signAgnosticNorm, normalizedEntry);
+        pushMapList(byTypeAndNormalizedText, `${entryType}::${signAgnosticNorm}`, normalizedEntry);
+      }
 
       pushMapList(byTypeAndNorm, `${entryType}::${norm}`, normalizedEntry);
       pushMapList(byTypeAndStem, `${entryType}::${stem}`, normalizedEntry);
@@ -403,11 +432,20 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
       if (tokens.length > 0) {
         pushMapList(byTokenKey, tokens.join('|'), normalizedEntry);
       }
+    };
+
+    for (const rawText of primaryTexts) {
+      indexSingleText(rawText, true);
+    }
+    if (hasDistinctRef && normalizedEntry.ref) {
+      indexSingleText(normalizedEntry.ref, false);
     }
   }
 
   return {
     byId,
+    byNormalizedText,
+    byTypeAndNormalizedText,
     byTypeAndNorm,
     byTypeAndStem,
     byNorm,
@@ -416,6 +454,20 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
     byStrippedStem,
     byTokenKey,
   };
+}
+
+const statLookupIndexCache = new WeakMap<TradeStatEntry[], StatLookupIndex>();
+
+/**
+ * Returns a cached O(1) StatLookupIndex for a given `tradeStats` array reference,
+ * building it at most once per Trade stats catalog instance.
+ */
+export function getOrBuildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIndex {
+  const cached = statLookupIndexCache.get(tradeStats);
+  if (cached) return cached;
+  const built = buildStatLookupIndex(tradeStats);
+  statLookupIndexCache.set(tradeStats, built);
+  return built;
 }
 
 function hasLocalHint(entry: TradeStatEntry): boolean {

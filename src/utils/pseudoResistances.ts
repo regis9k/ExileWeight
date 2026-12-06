@@ -6,7 +6,12 @@ import {
   TradeStatEntry,
   TradeStatGroup,
 } from '../types/poe2';
-import { normalizeStatTemplate, stripLocalSuffix } from './statMatcher';
+import {
+  StatLookupIndex,
+  getOrBuildStatLookupIndex,
+  normalizeStatTemplate,
+  stripLocalSuffix,
+} from './statMatcher';
 import { RequiredFilterEntry, WeightedFilterEntry } from './tradeUrlBuilder';
 import { calculateFinalWeight, computeModRollSummary, formatNumberCompact } from './weightCalculator';
 
@@ -27,7 +32,7 @@ export const PSEUDO_MOD_ORDER: PseudoModKind[] = [
   'total_extra_ele_dmg',
 ];
 
-const ALLOWED_PSEUDO_STAT_TYPES = new Set(['explicit', 'implicit', 'desecrated']);
+const ALLOWED_PSEUDO_STAT_TYPE_LIST = ['explicit', 'implicit', 'desecrated'] as const;
 
 // --- Resistance Templates ---
 const SINGLE_ELE_RES_TEMPLATES = new Set([
@@ -101,6 +106,72 @@ const EXTRA_ELE_DMG_TEMPLATES = new Set([
   'gain #% of damage as extra lightning damage',
 ]);
 
+// --- Pre-normalized Native Pseudo Templates (module-scope constants) ---
+const NATIVE_PSEUDO_ELE_RES_TEMPLATES = [
+  '#% total elemental resistance',
+  '#% total to elemental resistance',
+  '#% total elemental resistances',
+] as const;
+
+const NATIVE_PSEUDO_CHAOS_RES_TEMPLATES = [
+  '#% total chaos resistance',
+  '#% total to chaos resistance',
+] as const;
+
+const NATIVE_PSEUDO_ALL_RES_TEMPLATES = [
+  '#% total resistance',
+  '#% total to resistance',
+  '#% total all resistances',
+  '#% total elemental and chaos resistance',
+] as const;
+
+// --- Pre-built Static Template Lists (avoid per-call allocations/spreading) ---
+const SINGLE_ELE_RES_LIST = Array.from(SINGLE_ELE_RES_TEMPLATES);
+const DUAL_ELE_RES_LIST = Array.from(DUAL_ELE_RES_TEMPLATES);
+const ALL_ELE_RES_LIST = [ALL_ELE_RES_TEMPLATE] as const;
+const CHAOS_RES_LIST = [CHAOS_RES_TEMPLATE] as const;
+const ELE_CHAOS_RES_LIST = Array.from(ELE_CHAOS_RES_TEMPLATES);
+const ALL_RES_INCLUDING_CHAOS_LIST = Array.from(ALL_RES_INCLUDING_CHAOS_TEMPLATES);
+const ANY_RES_IMPLICIT_LIST = [
+  ...SINGLE_ELE_RES_LIST,
+  ALL_ELE_RES_TEMPLATE,
+  CHAOS_RES_TEMPLATE,
+  ...DUAL_ELE_RES_LIST,
+] as const;
+
+const ATTR_SINGLE_LIST = [STR_TEMPLATE, DEX_TEMPLATE, INT_TEMPLATE] as const;
+const ATTR_DUAL_LIST = [
+  ...DUAL_STR_DEX_TEMPLATES,
+  ...DUAL_STR_INT_TEMPLATES,
+  ...DUAL_DEX_INT_TEMPLATES,
+] as const;
+const ATTR_ALL_LIST = Array.from(ALL_ATTR_TEMPLATES);
+const STR_SOURCE_LIST = [
+  STR_TEMPLATE,
+  ...DUAL_STR_DEX_TEMPLATES,
+  ...DUAL_STR_INT_TEMPLATES,
+  ...ALL_ATTR_TEMPLATES,
+] as const;
+const DEX_SOURCE_LIST = [
+  DEX_TEMPLATE,
+  ...DUAL_STR_DEX_TEMPLATES,
+  ...DUAL_DEX_INT_TEMPLATES,
+  ...ALL_ATTR_TEMPLATES,
+] as const;
+const INT_SOURCE_LIST = [
+  INT_TEMPLATE,
+  ...DUAL_STR_INT_TEMPLATES,
+  ...DUAL_DEX_INT_TEMPLATES,
+  ...ALL_ATTR_TEMPLATES,
+] as const;
+const FLAT_LIFE_LIST = [FLAT_LIFE_TEMPLATE] as const;
+const FLAT_MANA_LIST = [FLAT_MANA_TEMPLATE] as const;
+const RARITY_LIST = [RARITY_TEMPLATE] as const;
+const FLAT_SPIRIT_LIST = [FLAT_SPIRIT_TEMPLATE] as const;
+const LOCAL_ELE_DMG_LIST = Array.from(LOCAL_ELE_DMG_TEMPLATES);
+const GLOBAL_ELE_ATTACK_DMG_LIST = Array.from(GLOBAL_ELE_ATTACK_DMG_TEMPLATES);
+const EXTRA_ELE_DMG_LIST = Array.from(EXTRA_ELE_DMG_TEMPLATES);
+
 // Verified canonical PoE 2 Trade stat hashes used as tie-breakers when multiple Trade entries
 // share an identical normalized template within the same pool (`explicit.` / `implicit.` / `desecrated.`).
 const PREFERRED_STAT_HASHES: Record<string, string[]> = {
@@ -131,28 +202,19 @@ function getSignAgnosticModText(text: string): string {
   return getNormalizedModText(text).replace(/\+#/g, '#');
 }
 
-function getEntryType(entry: TradeStatEntry): string {
-  if (entry.type && entry.type.trim()) return entry.type.trim().toLowerCase();
-  return entry.id.includes('.') ? entry.id.split('.')[0].toLowerCase() : 'explicit';
-}
-
 function getEntryHash(statId: string): string {
   const dot = statId.indexOf('.');
   return dot >= 0 ? statId.slice(dot + 1) : statId;
 }
 
 function isLocalEntryText(entry: TradeStatEntry): boolean {
-  const all = [entry.text, ...(entry.aliases ?? [])];
-  return all.some((t) => /\(local\)/i.test(t));
-}
-
-function getEntryNormalizedTemplates(entry: TradeStatEntry): string[] {
-  const raw = [entry.text, ...(entry.aliases ?? [])];
-  return raw.map((t) => stripLocalSuffix(normalizeStatTemplate(t)));
-}
-
-function getEntrySignAgnosticTemplates(entry: TradeStatEntry): string[] {
-  return getEntryNormalizedTemplates(entry).map((t) => t.replace(/\+#/g, '#'));
+  if (/\(local\)/i.test(entry.text)) return true;
+  if (entry.aliases) {
+    for (const alias of entry.aliases) {
+      if (/\(local\)/i.test(alias)) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -183,40 +245,59 @@ function normalizeImplicitLineToTemplate(line: string): { template: string; maxV
 }
 
 /**
+ * O(1) lookup of all allowed-pool (`explicit`, `implicit`, `desecrated`) TradeStatEntry records
+ * matching any of the provided normalized templates via `statIndex.byTypeAndNormalizedText`.
+ */
+function collectEntriesByTemplates(
+  statIndex: StatLookupIndex,
+  templates: readonly string[]
+): TradeStatEntry[] {
+  const collected: TradeStatEntry[] = [];
+  const seen = new Set<string>();
+  for (const tpl of templates) {
+    for (const poolType of ALLOWED_PSEUDO_STAT_TYPE_LIST) {
+      const hits = statIndex.byTypeAndNormalizedText.get(`${poolType}::${tpl}`);
+      if (!hits) continue;
+      for (const entry of hits) {
+        if (!seen.has(entry.id)) {
+          seen.add(entry.id);
+          collected.push(entry);
+        }
+      }
+    }
+  }
+  return collected;
+}
+
+/**
  * Selects up to one canonical TradeStatEntry per pool type (`explicit`, `implicit`, `desecrated`)
- * for each exact sign-agnostic template in `templates`, using verified hashes and category-resolved
- * Trade stat IDs to avoid duplicate or wrong-scope IDs.
+ * for each exact sign-agnostic template in `templates` using O(1) indexed Map lookups,
+ * verified hashes, and category-resolved Trade stat IDs to avoid duplicate or wrong-scope IDs.
  */
 function resolveCanonicalEntriesByTemplates(params: {
-  tradeStats: TradeStatEntry[];
-  templates: Iterable<string>;
+  statIndex: StatLookupIndex;
+  templates: readonly string[];
   localMode?: 'any' | 'prefer_local' | 'prefer_global';
   hintHashes?: Set<string>;
 }): TradeStatEntry[] {
-  const { tradeStats, templates, localMode = 'prefer_global', hintHashes } = params;
-  const tplList = Array.from(templates);
+  const { statIndex, templates, localMode = 'prefer_global', hintHashes } = params;
   const pickedById = new Map<string, TradeStatEntry>();
 
-  for (const tpl of tplList) {
-    const byPoolType = new Map<string, TradeStatEntry[]>();
-    for (const entry of tradeStats) {
-      const poolType = getEntryType(entry);
-      if (!ALLOWED_PSEUDO_STAT_TYPES.has(poolType)) continue;
-      if (!getEntrySignAgnosticTemplates(entry).includes(tpl)) continue;
-      const list = byPoolType.get(poolType);
-      if (list) list.push(entry);
-      else byPoolType.set(poolType, [entry]);
-    }
-
+  for (const tpl of templates) {
     const prefKey = localMode === 'prefer_local' ? `${tpl}::local` : tpl;
     const preferredHashes = PREFERRED_STAT_HASHES[prefKey] ?? PREFERRED_STAT_HASHES[tpl] ?? [];
 
-    for (const [, candidates] of byPoolType.entries()) {
-      if (candidates.length === 0) continue;
+    for (const poolType of ALLOWED_PSEUDO_STAT_TYPE_LIST) {
+      const candidates = statIndex.byTypeAndNormalizedText.get(`${poolType}::${tpl}`);
+      if (!candidates || candidates.length === 0) continue;
+
       if (candidates.length === 1) {
         const only = candidates[0];
-        // If prefer_global and the ONLY candidate is explicitly marked (Local), still check if localMode disallows it
-        if (localMode === 'prefer_local' || !isLocalEntryText(only) || preferredHashes.includes(getEntryHash(only.id))) {
+        if (
+          localMode === 'prefer_local' ||
+          !isLocalEntryText(only) ||
+          preferredHashes.includes(getEntryHash(only.id))
+        ) {
           pickedById.set(only.id, only);
         }
         continue;
@@ -297,26 +378,26 @@ export function classifyIndividualResistanceMod(
 }
 
 function findNativePseudoEntry(
-  tradeStats: TradeStatEntry[],
-  templates: string[]
+  statIndex: StatLookupIndex,
+  templates: readonly string[]
 ): TradeStatEntry | undefined {
-  return tradeStats.find(
-    (entry) =>
-      getEntryType(entry) === 'pseudo' &&
-      getEntrySignAgnosticTemplates(entry).some((tpl) => templates.includes(tpl))
-  );
+  for (const tpl of templates) {
+    const hits = statIndex.byTypeAndNormalizedText.get(`pseudo::${tpl}`);
+    if (hits && hits.length > 0) return hits[0];
+  }
+  return undefined;
 }
 
 /**
- * Builds the exact list of `PseudoStatComponent`s for a given `PseudoModKind`.
+ * Builds the exact list of `PseudoStatComponent`s for a given `PseudoModKind` via O(1) Map lookups.
  */
 function buildComponentsForPseudoKind(params: {
   pseudoKind: PseudoModKind;
-  tradeStats: TradeStatEntry[];
+  statIndex: StatLookupIndex;
   isLocalWeapon?: boolean;
   hintHashes?: Set<string>;
 }): PseudoStatComponent[] {
-  const { pseudoKind, tradeStats, isLocalWeapon = false, hintHashes } = params;
+  const { pseudoKind, statIndex, isLocalWeapon = false, hintHashes } = params;
   const components: PseudoStatComponent[] = [];
 
   const pushEntries = (
@@ -337,74 +418,37 @@ function buildComponentsForPseudoKind(params: {
 
   switch (pseudoKind) {
     case 'total_ele_res': {
-      const pseudoEle = findNativePseudoEntry(tradeStats, [
-        '#% total elemental resistance',
-        '#% total to elemental resistance',
-        '#% total elemental resistances',
-      ]);
+      const pseudoEle = findNativePseudoEntry(statIndex, NATIVE_PSEUDO_ELE_RES_TEMPLATES);
       if (pseudoEle) {
         pushEntries([pseudoEle], 1, 1);
       } else {
-        for (const entry of tradeStats) {
-          if (!ALLOWED_PSEUDO_STAT_TYPES.has(getEntryType(entry))) continue;
-          const templates = getEntrySignAgnosticTemplates(entry);
-          if (templates.some((t) => SINGLE_ELE_RES_TEMPLATES.has(t))) {
-            pushEntries([entry], 1, 1);
-          } else if (templates.some((t) => DUAL_ELE_RES_TEMPLATES.has(t))) {
-            pushEntries([entry], 2, 2);
-          } else if (templates.some((t) => t === ALL_ELE_RES_TEMPLATE)) {
-            pushEntries([entry], 3, 3);
-          } else if (templates.some((t) => ELE_CHAOS_RES_TEMPLATES.has(t))) {
-            pushEntries([entry], 1, 1);
-          } else if (templates.some((t) => ALL_RES_INCLUDING_CHAOS_TEMPLATES.has(t))) {
-            pushEntries([entry], 3, 3);
-          }
-        }
+        pushEntries(collectEntriesByTemplates(statIndex, SINGLE_ELE_RES_LIST), 1, 1);
+        pushEntries(collectEntriesByTemplates(statIndex, DUAL_ELE_RES_LIST), 2, 2);
+        pushEntries(collectEntriesByTemplates(statIndex, ALL_ELE_RES_LIST), 3, 3);
+        pushEntries(collectEntriesByTemplates(statIndex, ELE_CHAOS_RES_LIST), 1, 1);
+        pushEntries(collectEntriesByTemplates(statIndex, ALL_RES_INCLUDING_CHAOS_LIST), 3, 3);
       }
       break;
     }
 
     case 'total_all_res': {
-      const pseudoEle = findNativePseudoEntry(tradeStats, [
-        '#% total elemental resistance',
-        '#% total to elemental resistance',
-        '#% total elemental resistances',
-      ]);
-      const pseudoChaos = findNativePseudoEntry(tradeStats, [
-        '#% total chaos resistance',
-        '#% total to chaos resistance',
-      ]);
+      const pseudoEle = findNativePseudoEntry(statIndex, NATIVE_PSEUDO_ELE_RES_TEMPLATES);
+      const pseudoChaos = findNativePseudoEntry(statIndex, NATIVE_PSEUDO_CHAOS_RES_TEMPLATES);
 
       if (pseudoEle) {
         pushEntries([pseudoEle], 1, 1);
       } else {
-        for (const entry of tradeStats) {
-          if (!ALLOWED_PSEUDO_STAT_TYPES.has(getEntryType(entry))) continue;
-          const templates = getEntrySignAgnosticTemplates(entry);
-          if (templates.some((t) => SINGLE_ELE_RES_TEMPLATES.has(t))) {
-            pushEntries([entry], 1, 1);
-          } else if (templates.some((t) => DUAL_ELE_RES_TEMPLATES.has(t))) {
-            pushEntries([entry], 2, 2);
-          } else if (templates.some((t) => t === ALL_ELE_RES_TEMPLATE)) {
-            pushEntries([entry], 3, 3);
-          }
-        }
+        pushEntries(collectEntriesByTemplates(statIndex, SINGLE_ELE_RES_LIST), 1, 1);
+        pushEntries(collectEntriesByTemplates(statIndex, DUAL_ELE_RES_LIST), 2, 2);
+        pushEntries(collectEntriesByTemplates(statIndex, ALL_ELE_RES_LIST), 3, 3);
       }
 
       if (pseudoChaos) {
         pushEntries([pseudoChaos], 0, 1, 1);
       } else {
-        for (const entry of tradeStats) {
-          if (!ALLOWED_PSEUDO_STAT_TYPES.has(getEntryType(entry))) continue;
-          const templates = getEntrySignAgnosticTemplates(entry);
-          if (templates.some((t) => t === CHAOS_RES_TEMPLATE)) {
-            pushEntries([entry], 0, 1, 1);
-          } else if (templates.some((t) => ELE_CHAOS_RES_TEMPLATES.has(t))) {
-            pushEntries([entry], 1, 2, 1);
-          } else if (templates.some((t) => ALL_RES_INCLUDING_CHAOS_TEMPLATES.has(t))) {
-            pushEntries([entry], 3, 4, 1);
-          }
-        }
+        pushEntries(collectEntriesByTemplates(statIndex, CHAOS_RES_LIST), 0, 1, 1);
+        pushEntries(collectEntriesByTemplates(statIndex, ELE_CHAOS_RES_LIST), 1, 2, 1);
+        pushEntries(collectEntriesByTemplates(statIndex, ALL_RES_INCLUDING_CHAOS_LIST), 3, 4, 1);
       }
       break;
     }
@@ -412,8 +456,8 @@ function buildComponentsForPseudoKind(params: {
     case 'total_attributes': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [STR_TEMPLATE, DEX_TEMPLATE, INT_TEMPLATE],
+          statIndex,
+          templates: ATTR_SINGLE_LIST,
           hintHashes,
         }),
         1,
@@ -421,12 +465,8 @@ function buildComponentsForPseudoKind(params: {
       );
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [
-            ...DUAL_STR_DEX_TEMPLATES,
-            ...DUAL_STR_INT_TEMPLATES,
-            ...DUAL_DEX_INT_TEMPLATES,
-          ],
+          statIndex,
+          templates: ATTR_DUAL_LIST,
           hintHashes,
         }),
         2,
@@ -434,8 +474,8 @@ function buildComponentsForPseudoKind(params: {
       );
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: ALL_ATTR_TEMPLATES,
+          statIndex,
+          templates: ATTR_ALL_LIST,
           hintHashes,
         }),
         3,
@@ -447,13 +487,8 @@ function buildComponentsForPseudoKind(params: {
     case 'total_strength': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [
-            STR_TEMPLATE,
-            ...DUAL_STR_DEX_TEMPLATES,
-            ...DUAL_STR_INT_TEMPLATES,
-            ...ALL_ATTR_TEMPLATES,
-          ],
+          statIndex,
+          templates: STR_SOURCE_LIST,
           hintHashes,
         }),
         1,
@@ -465,13 +500,8 @@ function buildComponentsForPseudoKind(params: {
     case 'total_dexterity': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [
-            DEX_TEMPLATE,
-            ...DUAL_STR_DEX_TEMPLATES,
-            ...DUAL_DEX_INT_TEMPLATES,
-            ...ALL_ATTR_TEMPLATES,
-          ],
+          statIndex,
+          templates: DEX_SOURCE_LIST,
           hintHashes,
         }),
         1,
@@ -483,13 +513,8 @@ function buildComponentsForPseudoKind(params: {
     case 'total_intelligence': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [
-            INT_TEMPLATE,
-            ...DUAL_STR_INT_TEMPLATES,
-            ...DUAL_DEX_INT_TEMPLATES,
-            ...ALL_ATTR_TEMPLATES,
-          ],
+          statIndex,
+          templates: INT_SOURCE_LIST,
           hintHashes,
         }),
         1,
@@ -502,8 +527,8 @@ function buildComponentsForPseudoKind(params: {
       // Effective Life = Flat Life (1x) + Strength / Dual-Str / All-Attributes (2x)
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [FLAT_LIFE_TEMPLATE],
+          statIndex,
+          templates: FLAT_LIFE_LIST,
           hintHashes,
         }),
         1,
@@ -511,13 +536,8 @@ function buildComponentsForPseudoKind(params: {
       );
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [
-            STR_TEMPLATE,
-            ...DUAL_STR_DEX_TEMPLATES,
-            ...DUAL_STR_INT_TEMPLATES,
-            ...ALL_ATTR_TEMPLATES,
-          ],
+          statIndex,
+          templates: STR_SOURCE_LIST,
           hintHashes,
         }),
         2,
@@ -530,8 +550,8 @@ function buildComponentsForPseudoKind(params: {
       // Effective Mana = Flat Mana (1x) + Intelligence / Dual-Int / All-Attributes (2x)
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [FLAT_MANA_TEMPLATE],
+          statIndex,
+          templates: FLAT_MANA_LIST,
           hintHashes,
         }),
         1,
@@ -539,13 +559,8 @@ function buildComponentsForPseudoKind(params: {
       );
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [
-            INT_TEMPLATE,
-            ...DUAL_STR_INT_TEMPLATES,
-            ...DUAL_DEX_INT_TEMPLATES,
-            ...ALL_ATTR_TEMPLATES,
-          ],
+          statIndex,
+          templates: INT_SOURCE_LIST,
           hintHashes,
         }),
         2,
@@ -557,8 +572,8 @@ function buildComponentsForPseudoKind(params: {
     case 'total_rarity': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [RARITY_TEMPLATE],
+          statIndex,
+          templates: RARITY_LIST,
           hintHashes,
         }),
         1,
@@ -570,8 +585,8 @@ function buildComponentsForPseudoKind(params: {
     case 'total_spirit': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: [FLAT_SPIRIT_TEMPLATE],
+          statIndex,
+          templates: FLAT_SPIRIT_LIST,
           localMode: 'prefer_global',
           hintHashes,
         }),
@@ -584,8 +599,8 @@ function buildComponentsForPseudoKind(params: {
     case 'total_ele_attack_dmg': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: isLocalWeapon ? LOCAL_ELE_DMG_TEMPLATES : GLOBAL_ELE_ATTACK_DMG_TEMPLATES,
+          statIndex,
+          templates: isLocalWeapon ? LOCAL_ELE_DMG_LIST : GLOBAL_ELE_ATTACK_DMG_LIST,
           localMode: isLocalWeapon ? 'prefer_local' : 'prefer_global',
           hintHashes,
         }),
@@ -598,8 +613,8 @@ function buildComponentsForPseudoKind(params: {
     case 'total_extra_ele_dmg': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
-          tradeStats,
-          templates: EXTRA_ELE_DMG_TEMPLATES,
+          statIndex,
+          templates: EXTRA_ELE_DMG_LIST,
           hintHashes,
         }),
         1,
@@ -621,8 +636,9 @@ export function expandPseudoModFilters(params: {
   mod: ModDefinition;
   multiplier: number;
   tradeStats: TradeStatEntry[];
+  statIndex?: StatLookupIndex;
 }): WeightedFilterEntry[] {
-  const { mod, multiplier, tradeStats } = params;
+  const { mod, multiplier, tradeStats, statIndex } = params;
   if (!mod.isPseudo || !mod.pseudoKind || !mod.pseudoMeta) return [];
 
   const vMaxPrimary = mod.pseudoMeta.vMaxPrimary || mod.pseudoMeta.vMaxEle;
@@ -639,7 +655,7 @@ export function expandPseudoModFilters(params: {
       ? mod.pseudoMeta.components
       : buildComponentsForPseudoKind({
           pseudoKind: mod.pseudoKind,
-          tradeStats,
+          statIndex: statIndex ?? getOrBuildStatLookupIndex(tradeStats),
           isLocalWeapon: mod.pseudoMeta.isLocalWeapon,
         });
 
@@ -670,8 +686,9 @@ export function expandPseudoResistanceFilters(params: {
   vMaxChaos?: number;
   multiplier: number;
   tradeStats: TradeStatEntry[];
+  statIndex?: StatLookupIndex;
 }): WeightedFilterEntry[] {
-  const { pseudoKind, vMaxEle, vMaxChaos = 0, multiplier, tradeStats } = params;
+  const { pseudoKind, vMaxEle, vMaxChaos = 0, multiplier, tradeStats, statIndex } = params;
   const syntheticMod: ModDefinition = {
     id: `pseudo::${pseudoKind}`,
     group: pseudoKind,
@@ -690,7 +707,7 @@ export function expandPseudoResistanceFilters(params: {
     },
     tiers: [],
   };
-  return expandPseudoModFilters({ mod: syntheticMod, multiplier, tradeStats });
+  return expandPseudoModFilters({ mod: syntheticMod, multiplier, tradeStats, statIndex });
 }
 
 export type PseudoModRequiredConstraint =
@@ -710,19 +727,18 @@ export function buildPseudoModRequiredConstraint(params: {
   mod: ModDefinition;
   reqMin?: number;
   tradeStats: TradeStatEntry[];
+  statIndex?: StatLookupIndex;
 }): PseudoModRequiredConstraint | null {
-  const { mod, reqMin, tradeStats } = params;
+  const { mod, reqMin, tradeStats, statIndex } = params;
   if (!mod.isPseudo || !mod.pseudoKind) return null;
 
   const validMin =
     reqMin !== undefined && Number.isFinite(reqMin) && reqMin > 0 ? reqMin : undefined;
 
+  const index = statIndex ?? getOrBuildStatLookupIndex(tradeStats);
+
   if (mod.pseudoKind === 'total_ele_res') {
-    const pseudoEle = findNativePseudoEntry(tradeStats, [
-      '#% total elemental resistance',
-      '#% total to elemental resistance',
-      '#% total elemental resistances',
-    ]);
+    const pseudoEle = findNativePseudoEntry(index, NATIVE_PSEUDO_ELE_RES_TEMPLATES);
     if (pseudoEle) {
       return {
         kind: 'and',
@@ -735,12 +751,7 @@ export function buildPseudoModRequiredConstraint(params: {
   }
 
   if (mod.pseudoKind === 'total_all_res') {
-    const pseudoAll = findNativePseudoEntry(tradeStats, [
-      '#% total resistance',
-      '#% total to resistance',
-      '#% total all resistances',
-      '#% total elemental and chaos resistance',
-    ]);
+    const pseudoAll = findNativePseudoEntry(index, NATIVE_PSEUDO_ALL_RES_TEMPLATES);
     if (pseudoAll) {
       return {
         kind: 'and',
@@ -757,7 +768,7 @@ export function buildPseudoModRequiredConstraint(params: {
       ? mod.pseudoMeta.components
       : buildComponentsForPseudoKind({
           pseudoKind: mod.pseudoKind,
-          tradeStats,
+          statIndex: index,
           isLocalWeapon: mod.pseudoMeta?.isLocalWeapon,
         });
 
@@ -792,8 +803,9 @@ export function buildPseudoResistanceRequiredConstraint(params: {
   pseudoKind: PseudoResistanceKind;
   reqMin?: number;
   tradeStats: TradeStatEntry[];
+  statIndex?: StatLookupIndex;
 }): PseudoResistanceRequiredConstraint | null {
-  const { pseudoKind, reqMin, tradeStats } = params;
+  const { pseudoKind, reqMin, tradeStats, statIndex } = params;
   const syntheticMod: ModDefinition = {
     id: `pseudo::${pseudoKind}`,
     group: pseudoKind,
@@ -807,7 +819,7 @@ export function buildPseudoResistanceRequiredConstraint(params: {
     pseudoKind,
     tiers: [],
   };
-  return buildPseudoModRequiredConstraint({ mod: syntheticMod, reqMin, tradeStats });
+  return buildPseudoModRequiredConstraint({ mod: syntheticMod, reqMin, tradeStats, statIndex });
 }
 
 /**
@@ -821,26 +833,46 @@ export function buildAllPseudoMods(params: {
   categoryBaseItems?: BaseItemEntry[];
   maxIlvl: number;
   tradeStats: TradeStatEntry[];
+  statIndex?: StatLookupIndex;
 }): ModDefinition[] {
-  const { categoryId, categoryMods, categoryBaseItems = [], maxIlvl, tradeStats } = params;
+  const {
+    categoryId,
+    categoryMods,
+    categoryBaseItems = [],
+    maxIlvl,
+    tradeStats,
+    statIndex: providedStatIndex,
+  } = params;
 
-  const nonPseudoMods = categoryMods.filter((m) => !m.isPseudo);
-  const baseMods = nonPseudoMods.filter((m) => m.pool === 'base');
-  const baseOrDesecratedMods = nonPseudoMods.filter(
-    (m) => m.pool === 'base' || m.pool === 'desecrated'
-  );
-  const poolRollMods = nonPseudoMods.filter(
-    (m) =>
-      m.pool === 'base' ||
-      m.pool === 'desecrated' ||
-      m.pool === 'corrupted' ||
-      m.pool === 'essence'
-  );
+  const statIndex = providedStatIndex ?? getOrBuildStatLookupIndex(tradeStats);
+
+  // Pre-normalize each non-pseudo non-hybrid mod text ONCE instead of 18+ repeated scans
+  interface IndexedCategoryMod {
+    mod: ModDefinition;
+    norm: string;
+  }
+  const baseMods: IndexedCategoryMod[] = [];
+  const baseOrDesecratedMods: IndexedCategoryMod[] = [];
+  const poolRollMods: IndexedCategoryMod[] = [];
 
   // Collect resolved Trade stat hashes from category mods as hints for canonical matching
   const hintHashes = new Set<string>();
-  for (const mod of nonPseudoMods) {
+  for (const mod of categoryMods) {
+    if (mod.isPseudo) continue;
     if (mod.tradeStatId) hintHashes.add(getEntryHash(mod.tradeStatId));
+    if (mod.isHybrid) continue;
+    const isBase = mod.pool === 'base';
+    const isDes = mod.pool === 'desecrated';
+    const isPoolRoll = isBase || isDes || mod.pool === 'corrupted' || mod.pool === 'essence';
+    if (!isPoolRoll) continue;
+    const item: IndexedCategoryMod = { mod, norm: getSignAgnosticModText(mod.text) };
+    poolRollMods.push(item);
+    if (isBase) {
+      baseMods.push(item);
+      baseOrDesecratedMods.push(item);
+    } else if (isDes) {
+      baseOrDesecratedMods.push(item);
+    }
   }
 
   // Scan base item implicits for availability & fallback T1 values (e.g. Solar Amulet Spirit, Gold Ring Rarity, Coral Ring Life)
@@ -856,14 +888,14 @@ export function buildAllPseudoMods(params: {
     }
   }
 
-  const hasImplicitTemplate = (templates: Iterable<string>): boolean => {
+  const hasImplicitTemplate = (templates: readonly string[]): boolean => {
     for (const tpl of templates) {
       if (implicitMaxByTemplate.has(tpl)) return true;
     }
     return false;
   };
 
-  const maxImplicitVal = (templates: Iterable<string>): number => {
+  const maxImplicitVal = (templates: readonly string[]): number => {
     let best = 0;
     for (const tpl of templates) {
       const val = implicitMaxByTemplate.get(tpl) ?? 0;
@@ -873,13 +905,11 @@ export function buildAllPseudoMods(params: {
   };
 
   const scanMaxVMax = (
-    mods: ModDefinition[],
+    mods: IndexedCategoryMod[],
     predicate: (norm: string, mod: ModDefinition) => boolean
   ): number => {
     let best = 0;
-    for (const mod of mods) {
-      if (mod.isHybrid) continue;
-      const norm = getSignAgnosticModText(mod.text);
+    for (const { mod, norm } of mods) {
       if (!predicate(norm, mod)) continue;
       const summary = computeModRollSummary(mod, maxIlvl);
       if (summary.vMax > best) best = summary.vMax;
@@ -888,10 +918,13 @@ export function buildAllPseudoMods(params: {
   };
 
   const hasMatchingMod = (
-    mods: ModDefinition[],
+    mods: IndexedCategoryMod[],
     predicate: (norm: string, mod: ModDefinition) => boolean
   ): boolean => {
-    return mods.some((mod) => !mod.isHybrid && predicate(getSignAgnosticModText(mod.text), mod));
+    for (const { mod, norm } of mods) {
+      if (predicate(norm, mod)) return true;
+    }
+    return false;
   };
 
   const result: ModDefinition[] = [];
@@ -906,12 +939,7 @@ export function buildAllPseudoMods(params: {
     maxSingleEleVMax > 0 ||
     maxAllEleVMax > 0 ||
     maxChaosVMax > 0 ||
-    hasImplicitTemplate([
-      ...SINGLE_ELE_RES_TEMPLATES,
-      ALL_ELE_RES_TEMPLATE,
-      CHAOS_RES_TEMPLATE,
-      ...DUAL_ELE_RES_TEMPLATES,
-    ]);
+    hasImplicitTemplate(ANY_RES_IMPLICIT_LIST);
 
   if (hasAnyResInPoolOrImplicit) {
     const vMaxEle =
@@ -936,12 +964,12 @@ export function buildAllPseudoMods(params: {
 
     const eleComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_ele_res',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     const allComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_all_res',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
 
@@ -1048,19 +1076,19 @@ export function buildAllPseudoMods(params: {
     maxStrAny > 0 ||
     maxAllAttrAny > 0 ||
     hasMatchingMod(poolRollMods, (n) => DUAL_STR_DEX_TEMPLATES.has(n) || DUAL_STR_INT_TEMPLATES.has(n)) ||
-    hasImplicitTemplate([STR_TEMPLATE, ...DUAL_STR_DEX_TEMPLATES, ...DUAL_STR_INT_TEMPLATES, ...ALL_ATTR_TEMPLATES]);
+    hasImplicitTemplate(STR_SOURCE_LIST);
 
   const hasDexSource =
     maxDexAny > 0 ||
     maxAllAttrAny > 0 ||
     hasMatchingMod(poolRollMods, (n) => DUAL_STR_DEX_TEMPLATES.has(n) || DUAL_DEX_INT_TEMPLATES.has(n)) ||
-    hasImplicitTemplate([DEX_TEMPLATE, ...DUAL_STR_DEX_TEMPLATES, ...DUAL_DEX_INT_TEMPLATES, ...ALL_ATTR_TEMPLATES]);
+    hasImplicitTemplate(DEX_SOURCE_LIST);
 
   const hasIntSource =
     maxIntAny > 0 ||
     maxAllAttrAny > 0 ||
     hasMatchingMod(poolRollMods, (n) => DUAL_STR_INT_TEMPLATES.has(n) || DUAL_DEX_INT_TEMPLATES.has(n)) ||
-    hasImplicitTemplate([INT_TEMPLATE, ...DUAL_STR_INT_TEMPLATES, ...DUAL_DEX_INT_TEMPLATES, ...ALL_ATTR_TEMPLATES]);
+    hasImplicitTemplate(INT_SOURCE_LIST);
 
   const highestSingleAttrVMax = Math.max(maxStrAny, maxDexAny, maxIntAny);
   const vMaxAttr =
@@ -1075,7 +1103,7 @@ export function buildAllPseudoMods(params: {
   if (hasStrSource || hasDexSource || hasIntSource) {
     const attrComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_attributes',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     result.push({
@@ -1117,7 +1145,7 @@ export function buildAllPseudoMods(params: {
     const vMaxStr = maxStrAny > 0 ? maxStrAny : vMaxAttr;
     const strComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_strength',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     result.push({
@@ -1159,7 +1187,7 @@ export function buildAllPseudoMods(params: {
     const vMaxDex = maxDexAny > 0 ? maxDexAny : vMaxAttr;
     const dexComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_dexterity',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     result.push({
@@ -1201,7 +1229,7 @@ export function buildAllPseudoMods(params: {
     const vMaxInt = maxIntAny > 0 ? maxIntAny : vMaxAttr;
     const intComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_intelligence',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     result.push({
@@ -1244,15 +1272,15 @@ export function buildAllPseudoMods(params: {
   // -------------------------------------------------------------------------
   const maxFlatLifeBase = scanMaxVMax(baseMods, (n) => n === FLAT_LIFE_TEMPLATE);
   const maxFlatLifeAny = maxFlatLifeBase || scanMaxVMax(poolRollMods, (n) => n === FLAT_LIFE_TEMPLATE);
-  const hasFlatLifeImplicit = hasImplicitTemplate([FLAT_LIFE_TEMPLATE]);
+  const hasFlatLifeImplicit = hasImplicitTemplate(FLAT_LIFE_LIST);
   if (maxFlatLifeAny > 0 || hasFlatLifeImplicit) {
     const vMaxLife =
       maxFlatLifeAny > 0
         ? maxFlatLifeAny
-        : maxImplicitVal([FLAT_LIFE_TEMPLATE]) || 139;
+        : maxImplicitVal(FLAT_LIFE_LIST) || 139;
     const lifeComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_max_life',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     result.push({
@@ -1295,15 +1323,15 @@ export function buildAllPseudoMods(params: {
   // -------------------------------------------------------------------------
   const maxFlatManaBase = scanMaxVMax(baseMods, (n) => n === FLAT_MANA_TEMPLATE);
   const maxFlatManaAny = maxFlatManaBase || scanMaxVMax(poolRollMods, (n) => n === FLAT_MANA_TEMPLATE);
-  const hasFlatManaImplicit = hasImplicitTemplate([FLAT_MANA_TEMPLATE]);
+  const hasFlatManaImplicit = hasImplicitTemplate(FLAT_MANA_LIST);
   if (maxFlatManaAny > 0 || hasFlatManaImplicit) {
     const vMaxMana =
       maxFlatManaAny > 0
         ? maxFlatManaAny
-        : maxImplicitVal([FLAT_MANA_TEMPLATE]) || 114;
+        : maxImplicitVal(FLAT_MANA_LIST) || 114;
     const manaComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_max_mana',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     result.push({
@@ -1346,15 +1374,15 @@ export function buildAllPseudoMods(params: {
   // -------------------------------------------------------------------------
   const maxRarityBase = scanMaxVMax(baseMods, (n) => n === RARITY_TEMPLATE);
   const maxRarityAny = maxRarityBase || scanMaxVMax(poolRollMods, (n) => n === RARITY_TEMPLATE);
-  const hasRarityImplicit = hasImplicitTemplate([RARITY_TEMPLATE]);
+  const hasRarityImplicit = hasImplicitTemplate(RARITY_LIST);
   if (maxRarityAny > 0 || hasRarityImplicit) {
     const vMaxRarity =
       maxRarityAny > 0
         ? maxRarityAny
-        : maxImplicitVal([RARITY_TEMPLATE]) || 25;
+        : maxImplicitVal(RARITY_LIST) || 25;
     const rarityComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_rarity',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     result.push({
@@ -1399,15 +1427,15 @@ export function buildAllPseudoMods(params: {
     const maxFlatSpiritBase = scanMaxVMax(baseMods, (n) => n === FLAT_SPIRIT_TEMPLATE);
     const maxFlatSpiritAny =
       maxFlatSpiritBase || scanMaxVMax(poolRollMods, (n) => n === FLAT_SPIRIT_TEMPLATE);
-    const hasFlatSpiritImplicit = hasImplicitTemplate([FLAT_SPIRIT_TEMPLATE]);
+    const hasFlatSpiritImplicit = hasImplicitTemplate(FLAT_SPIRIT_LIST);
     if (maxFlatSpiritAny > 0 || hasFlatSpiritImplicit) {
       const vMaxSpirit =
         maxFlatSpiritAny > 0
           ? maxFlatSpiritAny
-          : maxImplicitVal([FLAT_SPIRIT_TEMPLATE]) || 50;
+          : maxImplicitVal(FLAT_SPIRIT_LIST) || 50;
       const spiritComponents = buildComponentsForPseudoKind({
         pseudoKind: 'total_spirit',
-        tradeStats,
+        statIndex,
         hintHashes,
       });
       result.push({
@@ -1457,7 +1485,7 @@ export function buildAllPseudoMods(params: {
   if (vMaxEleAtkAvg > 0) {
     const eleAtkComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_ele_attack_dmg',
-      tradeStats,
+      statIndex,
       isLocalWeapon,
       hintHashes,
     });
@@ -1505,7 +1533,7 @@ export function buildAllPseudoMods(params: {
   if (maxExtraEleDmg > 0) {
     const extraEleComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_extra_ele_dmg',
-      tradeStats,
+      statIndex,
       hintHashes,
     });
     result.push({
@@ -1555,6 +1583,7 @@ export function buildPseudoResistanceMods(params: {
   categoryMods: ModDefinition[];
   maxIlvl: number;
   tradeStats: TradeStatEntry[];
+  statIndex?: StatLookupIndex;
 }): ModDefinition[] {
   return buildAllPseudoMods(params).filter(
     (m) => m.pseudoKind === 'total_ele_res' || m.pseudoKind === 'total_all_res'

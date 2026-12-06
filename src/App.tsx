@@ -114,7 +114,8 @@ import {
   resolveSelectedModsForCategory,
 } from './utils/shareSetup';
 import {
-  buildStatLookupIndex,
+  ResolvedTradeStatResult,
+  getOrBuildStatLookupIndex,
   getPreferredPoolTypesForMod,
   getPrimaryRepoeStatKey,
   getRepoeManualMappingKey,
@@ -193,6 +194,7 @@ function buildCategoryModsSnapshot(
     categoryBaseItems: db.basesByCategory?.[targetCategoryId],
     maxIlvl: targetMaxIlvl,
     tradeStats: db.tradeStats,
+    statIndex: getOrBuildStatLookupIndex(db.tradeStats),
   });
   const baseWithPseudo = pseudoMods.length > 0 ? [...pseudoMods, ...filteredDbMods] : filteredDbMods;
   const categoryCustomList = allCustomMods.filter((cm) => cm.categoryId === targetCategoryId);
@@ -373,6 +375,7 @@ export default function App() {
             maxIlvlRef.current,
             customModsRef.current
           );
+          const prevStatIndex = getOrBuildStatLookupIndex(prevDb.tradeStats);
           const descriptors = currentSelected.map((sel) => {
             const oldMod = oldById.get(sel.modId);
             return {
@@ -381,7 +384,7 @@ export default function App() {
               required: sel.required,
               reqMin: sel.reqMin,
               tradeStatId: oldMod
-                ? resolveModTradeStat(oldMod, buildStatLookupIndex(prevDb.tradeStats), manualMappingsRef.current).statId
+                ? resolveModTradeStat(oldMod, prevStatIndex, manualMappingsRef.current).statId
                 : undefined,
               pool: oldMod?.pool,
               affixType: oldMod?.affixType,
@@ -645,39 +648,75 @@ export default function App() {
     return counts;
   }, [customMods, database.modsByCategory]);
 
-  // Mods in current category filtered by defense subtype + persisted Custom/Essence mods + normalized Pseudo Mods
-  const categoryMods = useMemo(() => {
+  // O(1) lookup index over imported Trade stats (built ONCE whenever database.tradeStats changes)
+  const statLookupIndex = useMemo(
+    () => getOrBuildStatLookupIndex(database.tradeStats),
+    [database.tradeStats]
+  );
+
+  // 1. Category DB mods filtered by defense subtype (NEVER depends on selectedMods, search, or trade filters)
+  const filteredDbMods = useMemo(() => {
     const raw = database.modsByCategory[activeCategory.id] ?? [];
-    const filteredDbMods = activeCategory.hasDefenseSubtypes
+    return activeCategory.hasDefenseSubtypes
       ? raw.filter((m) => isModEligibleForDefense(m, defenseSubtype))
       : raw;
-    const pseudoMods = buildAllPseudoMods({
-      categoryId: activeCategory.id,
-      categoryMods: filteredDbMods,
-      categoryBaseItems: database.basesByCategory?.[activeCategory.id],
-      maxIlvl,
-      tradeStats: database.tradeStats,
-    });
-    const baseWithPseudo = pseudoMods.length > 0 ? [...pseudoMods, ...filteredDbMods] : filteredDbMods;
-    const categoryCustomList = customMods.filter((cm) => cm.categoryId === activeCategory.id);
-    if (categoryCustomList.length === 0) return baseWithPseudo;
-    const selectedIdSet = new Set(selectedMods.map((s) => s.modId));
-    return mergeCategoryModsWithCustom(baseWithPseudo, categoryCustomList, selectedIdSet);
-  }, [
-    database.modsByCategory,
-    database.basesByCategory,
-    database.tradeStats,
-    activeCategory,
-    defenseSubtype,
-    maxIlvl,
-    customMods,
-    selectedMods,
-  ]);
+  }, [database.modsByCategory, activeCategory, defenseSubtype]);
 
-  const totalPseudoAvailable = useMemo(
-    () => categoryMods.filter((m) => m.isPseudo).length,
-    [categoryMods]
+  // 2. Normalized Pseudo Mods (strictly independent of selectedMods, multipliers, reqFilters, and searchQuery)
+  const pseudoMods = useMemo(
+    () =>
+      buildAllPseudoMods({
+        categoryId: activeCategory.id,
+        categoryMods: filteredDbMods,
+        categoryBaseItems: database.basesByCategory?.[activeCategory.id],
+        maxIlvl,
+        tradeStats: database.tradeStats,
+        statIndex: statLookupIndex,
+      }),
+    [
+      activeCategory.id,
+      filteredDbMods,
+      database.basesByCategory,
+      maxIlvl,
+      database.tradeStats,
+      statLookupIndex,
+    ]
   );
+
+  const baseWithPseudoMods = useMemo(
+    () => (pseudoMods.length > 0 ? [...pseudoMods, ...filteredDbMods] : filteredDbMods),
+    [pseudoMods, filteredDbMods]
+  );
+
+  const categoryCustomMods = useMemo(
+    () => customMods.filter((cm) => cm.categoryId === activeCategory.id),
+    [customMods, activeCategory.id]
+  );
+
+  // Stable primitive key of currently selected custom-mod IDs ONLY (remains '' when toggling any non-custom mod,
+  // so categoryMods & resolvedTradeStatByModId NEVER rebuild on affix clicks!)
+  const selectedCustomModIdsKey = useMemo(() => {
+    if (categoryCustomMods.length === 0 || selectedMods.length === 0) return '';
+    const customIdSet = new Set(categoryCustomMods.map((cm) => cm.id));
+    const matched: string[] = [];
+    for (const sel of selectedMods) {
+      if (customIdSet.has(sel.modId)) matched.push(sel.modId);
+    }
+    if (matched.length === 0) return '';
+    matched.sort();
+    return matched.join('|');
+  }, [categoryCustomMods, selectedMods]);
+
+  // 3. Full active category mod pool (Base + Pseudo + Desecrated + Essence/Custom + Vaal)
+  const categoryMods = useMemo(() => {
+    if (categoryCustomMods.length === 0) return baseWithPseudoMods;
+    const selectedIdSet = selectedCustomModIdsKey
+      ? new Set(selectedCustomModIdsKey.split('|'))
+      : undefined;
+    return mergeCategoryModsWithCustom(baseWithPseudoMods, categoryCustomMods, selectedIdSet);
+  }, [baseWithPseudoMods, categoryCustomMods, selectedCustomModIdsKey]);
+
+  const totalPseudoAvailable = pseudoMods.length;
 
   // Mods filtered by search input
   const visibleMods = useMemo(() => {
@@ -691,11 +730,15 @@ export default function App() {
     );
   }, [categoryMods, searchQuery]);
 
-  // O(1) lookup index over imported Trade stats (preserves duplicate identical-label candidates)
-  const statLookupIndex = useMemo(
-    () => buildStatLookupIndex(database.tradeStats),
-    [database.tradeStats]
-  );
+  // Pre-resolved Trade Stat IDs for every mod in the active category (computed ONCE per category/db/override change,
+  // NEVER re-run when clicking affixes or typing multipliers)
+  const resolvedTradeStatByModId = useMemo(() => {
+    const map = new Map<string, ResolvedTradeStatResult>();
+    for (const mod of categoryMods) {
+      map.set(mod.id, resolveModTradeStat(mod, statLookupIndex, manualMappings));
+    }
+    return map;
+  }, [categoryMods, statLookupIndex, manualMappings]);
 
   // Lookup maps for O(1) rendering
   const selectedMap = useMemo(() => {
@@ -714,7 +757,7 @@ export default function App() {
     return map;
   }, [categoryMods]);
 
-  // Resolved selected mods for current category & defense base
+  // Resolved selected mods for current category & defense base (O(K) where K = selected mods count, ~1-10 items)
   const resolvedSelectedMods: ResolvedSelectedMod[] = useMemo(() => {
     const result: ResolvedSelectedMod[] = [];
     for (const sel of selectedMods) {
@@ -722,7 +765,9 @@ export default function App() {
       if (!mod) continue;
       const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
       if (summary.availableTiers.length === 0) continue;
-      const resolved = resolveModTradeStat(mod, statLookupIndex, manualMappings);
+      const resolved =
+        resolvedTradeStatByModId.get(mod.id) ??
+        resolveModTradeStat(mod, statLookupIndex, manualMappings);
       const resolvedStatId = resolved.statId;
       const duplicateCandidateCount = resolved.samePoolCandidates.length;
       result.push({
@@ -737,7 +782,15 @@ export default function App() {
       });
     }
     return result;
-  }, [selectedMods, categoryModById, maxIlvl, manualMappings, vmaxOverrides, statLookupIndex]);
+  }, [
+    selectedMods,
+    categoryModById,
+    maxIlvl,
+    vmaxOverrides,
+    resolvedTradeStatByModId,
+    statLookupIndex,
+    manualMappings,
+  ]);
 
   // Double-counting conflict check for Pseudo Total Resistance vs individual resistance mods
   const resistanceConflict = useMemo(
@@ -755,6 +808,7 @@ export default function App() {
             mod: item.mod,
             multiplier: item.multiplier,
             tradeStats: database.tradeStats,
+            statIndex: statLookupIndex,
           });
           return {
             item,
@@ -783,7 +837,7 @@ export default function App() {
         if (!entry) return false;
         return entry.isPseudo ? entry.expandedFilters.length > 0 : Boolean(entry.normalFilter);
       });
-  }, [resolvedSelectedMods, database.tradeStats, maxIlvl, vmaxOverrides]);
+  }, [resolvedSelectedMods, database.tradeStats, statLookupIndex, maxIlvl, vmaxOverrides]);
 
   // Hard Required (`REQ`) constraints: regular/native-pseudo -> AND group; expanded Pseudo Mod -> dedicated raw sum weight group
   const requiredConstraintData = useMemo(() => {
@@ -806,6 +860,7 @@ export default function App() {
           mod: item.mod,
           reqMin: validMin,
           tradeStats: database.tradeStats,
+          statIndex: statLookupIndex,
         });
         if (!constraint) continue;
         requiredModCount += 1;
@@ -831,7 +886,7 @@ export default function App() {
       requiredModCount,
       requiredOnlyCount: requiredOnlyModIds.size,
     };
-  }, [resolvedSelectedMods, database.tradeStats]);
+  }, [resolvedSelectedMods, database.tradeStats, statLookupIndex]);
 
   // Deduplicate Trade filters cleanly:
   // - Non-pseudo mods sharing a stat_id (e.g. pure % Phys + hybrid % Phys/Accuracy) combine V_max
@@ -992,16 +1047,16 @@ export default function App() {
     }, 4000);
   };
 
-  const handleToggleMod = (modId: string) => {
+  const handleToggleMod = useCallback((modId: string) => {
     setSelectedMods((prev) => {
       if (prev.some((m) => m.modId === modId)) {
         return prev.filter((m) => m.modId !== modId);
       }
       return [...prev, { modId, multiplier: 1.0, required: false, reqMin: '' }];
     });
-  };
+  }, []);
 
-  const handleMultiplierChange = (modId: string, rawValue: string) => {
+  const handleMultiplierChange = useCallback((modId: string, rawValue: string) => {
     const parsed = Number(rawValue);
     const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
 
@@ -1015,9 +1070,9 @@ export default function App() {
       // Typing a multiplier on an unselected mod automatically selects it for smooth workflow
       return [...prev, { modId, multiplier: numeric, rawMultiplier: rawValue, required: false, reqMin: '' }];
     });
-  };
+  }, []);
 
-  const handleToggleRequired = (modId: string) => {
+  const handleToggleRequired = useCallback((modId: string) => {
     setSelectedMods((prev) =>
       prev.map((m) =>
         m.modId === modId
@@ -1028,9 +1083,9 @@ export default function App() {
           : m
       )
     );
-  };
+  }, []);
 
-  const handleReqMinChange = (modId: string, rawValue: string) => {
+  const handleReqMinChange = useCallback((modId: string, rawValue: string) => {
     setSelectedMods((prev) =>
       prev.map((m) =>
         m.modId === modId
@@ -1042,7 +1097,19 @@ export default function App() {
           : m
       )
     );
-  };
+  }, []);
+
+  const handleOpenMapper = useCallback((mod: ModDefinition) => {
+    setMappingMod(mod);
+  }, []);
+
+  const handleOpenAddCustomModModal = useCallback(() => {
+    setAddCustomModModalOpen(true);
+  }, []);
+
+  const handleOpenBulkPasteModal = useCallback(() => {
+    setBulkPasteModalOpen(true);
+  }, []);
 
   const handleDatabaseUpdated = async (newDb: ModDatabase) => {
     await saveDatabaseToIndexedDB(newDb);
@@ -1214,7 +1281,7 @@ export default function App() {
     });
   };
 
-  const handleDeleteCustomMod = (modId: string) => {
+  const handleDeleteCustomMod = useCallback((modId: string) => {
     setCustomMods((prev) => prev.filter((m) => m.id !== modId));
     setSelectedMods((prev) => prev.filter((m) => m.modId !== modId));
     setVmaxOverrides((prev) => {
@@ -1223,24 +1290,24 @@ export default function App() {
       delete next[modId];
       return next;
     });
-  };
+  }, []);
 
-  const handleSetVmaxOverride = (modId: string, value: number) => {
+  const handleSetVmaxOverride = useCallback((modId: string, value: number) => {
     if (!Number.isFinite(value) || value <= 0) return;
     setVmaxOverrides((prev) => ({
       ...prev,
       [modId]: Math.round(value * 1000) / 1000,
     }));
-  };
+  }, []);
 
-  const handleClearVmaxOverride = (modId: string) => {
+  const handleClearVmaxOverride = useCallback((modId: string) => {
     setVmaxOverrides((prev) => {
       if (!(modId in prev)) return prev;
       const next = { ...prev };
       delete next[modId];
       return next;
     });
-  };
+  }, []);
 
   // Folder & Preset Handlers
   const showSidebarToast = (type: 'success' | 'error', message: string, durationMs = 3000) => {
@@ -2175,7 +2242,7 @@ export default function App() {
                 onReqMinChange={handleReqMinChange}
                 onRemove={handleToggleMod}
                 onClearAll={() => setSelectedMods([])}
-                onOpenMapper={(mod) => setMappingMod(mod)}
+                onOpenMapper={handleOpenMapper}
               />
 
               {/* Vertically Grouped Mod List (PSEUDO MODS -> BASE MODS -> DESECRATED -> ESSENCE -> VAAL) */}
@@ -2187,6 +2254,7 @@ export default function App() {
                 categoryLabel={activeCategory.label}
                 essenceSource={database.essenceSource}
                 statIndex={statLookupIndex}
+                resolvedTradeStatByModId={resolvedTradeStatByModId}
                 selectedMap={selectedMap}
                 manualMappings={manualMappings}
                 vmaxOverrides={vmaxOverrides}
@@ -2194,9 +2262,9 @@ export default function App() {
                 onMultiplierChange={handleMultiplierChange}
                 onToggleRequired={handleToggleRequired}
                 onReqMinChange={handleReqMinChange}
-                onOpenMapper={(mod) => setMappingMod(mod)}
-                onOpenAddCustomMod={() => setAddCustomModModalOpen(true)}
-                onOpenBulkPasteModal={() => setBulkPasteModalOpen(true)}
+                onOpenMapper={handleOpenMapper}
+                onOpenAddCustomMod={handleOpenAddCustomModModal}
+                onOpenBulkPasteModal={handleOpenBulkPasteModal}
                 onSetVmaxOverride={handleSetVmaxOverride}
                 onClearVmaxOverride={handleClearVmaxOverride}
                 onDeleteCustomMod={handleDeleteCustomMod}
