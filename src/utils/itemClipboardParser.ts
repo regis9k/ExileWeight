@@ -1,0 +1,1313 @@
+import { POE2_CATEGORIES } from '../data/categories';
+import {
+  BaseItemEntry,
+  CustomEssenceMod,
+  DefenseSubtype,
+  ItemCategoryMeta,
+  ManualStatMappings,
+  ModDatabase,
+  ModDefinition,
+  SelectedModConfig,
+  ThresholdSettings,
+  VmaxOverrides,
+} from '../types/poe2';
+import { mergeCategoryModsWithCustom } from './presetsStorage';
+import { buildPseudoResistanceMods } from './pseudoResistances';
+import { resolveCategoryFromEssenceClass } from './repoeParser';
+import {
+  buildStatLookupIndex,
+  normalizeStatTemplate,
+  resolveModTradeStat,
+  stripLocalSuffix,
+} from './statMatcher';
+import {
+  ThresholdCalculationResult,
+  calculateFinalWeight,
+  calculateWeightedSumThreshold,
+  computeModRollSummary,
+  formatNumberCompact,
+  isModEligibleForDefense,
+} from './weightCalculator';
+
+export type ItemLineTag =
+  | 'explicit'
+  | 'implicit'
+  | 'rune'
+  | 'enchant'
+  | 'fractured'
+  | 'desecrated'
+  | 'crafted';
+
+export type IgnoredLineReason = 'rune' | 'enchant' | 'implicit' | 'unmatched';
+
+export interface IgnoredItemLine {
+  rawText: string;
+  cleanedText: string;
+  reason: IgnoredLineReason;
+  note: string;
+}
+
+export interface MatchedItemMod {
+  mod: ModDefinition;
+  rawLine: string;
+  cleanedLine: string;
+  tag: ItemLineTag;
+  rolledValue: number;
+  rolledDisplay: string;
+  numbers: number[];
+}
+
+export interface ParsedResistanceTotals {
+  explicitEleRes: number;
+  implicitEleRes: number;
+  totalEleRes: number;
+  explicitChaosRes: number;
+  implicitChaosRes: number;
+  totalChaosRes: number;
+  totalAllRes: number;
+  explicitResLineCount: number;
+  implicitResLineCount: number;
+}
+
+export interface ParsedPoe2Item {
+  rawText: string;
+  isValid: boolean;
+  itemClassRaw: string | null;
+  categoryId: string | null;
+  categoryLabel: string | null;
+  rarity: string | null;
+  itemName: string;
+  baseType: string | null;
+  matchedBaseEntry: BaseItemEntry | null;
+  defenseSubtype: Exclude<DefenseSubtype, 'all'> | null;
+  itemLevel: number | null;
+  sockets: number;
+  isCorrupted: boolean;
+  matchedMods: MatchedItemMod[];
+  resistances: ParsedResistanceTotals;
+  ignoredLines: IgnoredItemLine[];
+}
+
+export interface PresetEvaluationRow {
+  mod: ModDefinition;
+  multiplier: number;
+  required: boolean;
+  reqMin: string;
+  matched: boolean;
+  rolledValue: number | null;
+  rolledDisplay: string;
+  weight: number;
+  points: number;
+  reqPassed: boolean | null; // null when mod is not marked REQ
+  isPseudo: boolean;
+}
+
+export interface PresetEvaluationResult {
+  categoryMismatch: boolean;
+  activeCategoryLabel: string;
+  itemScore: number;
+  topNMax: number;
+  perfectionPct: number;
+  minThreshold: number | undefined;
+  passesThreshold: boolean;
+  allReqsPassed: boolean;
+  overallPassed: boolean;
+  rows: PresetEvaluationRow[];
+}
+
+export type UpgradeThresholdMode = 'auto' | 'match' | 'plus10' | 'plus20';
+
+export interface ItemLoadPlanRow {
+  mod: ModDefinition;
+  multiplier: number;
+  rolledValue: number;
+  rolledDisplay: string;
+  weight: number;
+  points: number;
+  isPseudo: boolean;
+  sourceTag: ItemLineTag | 'pseudo';
+}
+
+export interface ItemLoadPlan {
+  targetCategoryId: string;
+  targetCategoryMeta: ItemCategoryMeta;
+  targetDefenseSubtype: DefenseSubtype;
+  targetBaseType: string;
+  targetMinSockets: string;
+  selectedMods: SelectedModConfig[];
+  rows: ItemLoadPlanRow[];
+  targetN: number;
+  itemScore: number;
+  topNMax: number;
+  perfectionPct: number;
+  autoMin: number;
+  resolvedMin: number | undefined;
+  manualMinOverride: string;
+  canGroupResistances: boolean;
+  groupedPseudoKind: 'total_ele_res' | 'total_all_res' | null;
+  canApplyMinSockets: boolean;
+}
+
+const EXTRA_ITEM_CLASS_ALIASES: Record<string, string> = {
+  focuses: 'armour.focus',
+  foci: 'armour.focus',
+  focus: 'armour.focus',
+  'body armours': 'armour.chest',
+  'body armour': 'armour.chest',
+  'one hand maces': 'weapon.onemace',
+  'two hand maces': 'weapon.twomace',
+  'one hand swords': 'weapon.onesword',
+  'two hand swords': 'weapon.twosword',
+  'one hand axes': 'weapon.oneaxe',
+  'two hand axes': 'weapon.twoaxe',
+  quarterstaves: 'weapon.warstaff',
+  quarterstaff: 'weapon.warstaff',
+  staves: 'weapon.staff',
+  staff: 'weapon.staff',
+};
+
+const HEADER_METADATA_PREFIXES = [
+  'item class:',
+  'rarity:',
+  'quality:',
+  'armour:',
+  'evasion rating:',
+  'energy shield:',
+  'block chance:',
+  'chance to block:',
+  'spirit:',
+  'physical damage:',
+  'elemental damage:',
+  'fire damage:',
+  'cold damage:',
+  'lightning damage:',
+  'chaos damage:',
+  'critical hit chance:',
+  'critical strike chance:',
+  'attacks per second:',
+  'weapon range:',
+  'reload time:',
+  'item level:',
+  'sockets:',
+  'requirements:',
+  'level:',
+  'str:',
+  'dex:',
+  'int:',
+  'strength:',
+  'dexterity:',
+  'intelligence:',
+  'requires ',
+  'charm slots:',
+  'note:',
+  'area level:',
+];
+
+const STANDALONE_METADATA_LINES = new Set([
+  'corrupted',
+  'unidentified',
+  'mirrored',
+  'split',
+  'desecrated',
+  'fractured item',
+  'sanctified',
+  'requirements:',
+]);
+
+/**
+ * Quickly detects whether clipboard text looks like a copied Path of Exile 2 item (`Ctrl+C` / `Ctrl+Alt+C`).
+ */
+export function looksLikePoe2ItemText(rawText: string): boolean {
+  if (!rawText || typeof rawText !== 'string') return false;
+  const trimmed = rawText.trim();
+  if (trimmed.length < 12) return false;
+  const hasItemClass = /^Item Class:\s*.+/im.test(trimmed);
+  const hasRarity = /^Rarity:\s*.+/im.test(trimmed);
+  return hasItemClass || hasRarity;
+}
+
+function round1(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  const r = Math.round(val * 10) / 10;
+  return r === 0 ? 0 : r;
+}
+
+function resolvePoe2ItemClass(rawClass: string): string | null {
+  const trimmed = rawClass.trim();
+  if (!trimmed) return null;
+  const direct = resolveCategoryFromEssenceClass(trimmed);
+  if (direct) return direct;
+  const lower = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  return EXTRA_ITEM_CLASS_ALIASES[lower] ?? null;
+}
+
+/**
+ * Strips `Ctrl+Alt+C` inline tier ranges (`62(56-65)` -> `62`, `(12-18)` -> `15`) and `(augmented)` annotations,
+ * and detects trailing item line tags like `(rune)`, `(enchant)`, `(implicit)`, `(desecrated)`, `(fractured)`, `(crafted)`.
+ */
+export function cleanClipboardModLine(rawLine: string): {
+  cleaned: string;
+  tag: ItemLineTag;
+  isAdvancedMetaLine: boolean;
+} {
+  const trimmed = rawLine.trim();
+  if (!trimmed) {
+    return { cleaned: '', tag: 'explicit', isAdvancedMetaLine: false };
+  }
+
+  // Advanced Ctrl+Alt+C mod descriptor lines: { Prefix Modifier "Vigorous" (Tier: 1) — Life }
+  if (/^\{.*\}$/.test(trimmed)) {
+    return { cleaned: '', tag: 'explicit', isAdvancedMetaLine: true };
+  }
+
+  let working = trimmed;
+  let tag: ItemLineTag = 'explicit';
+
+  // Extract trailing tags in parentheses (supports stacked tags like `(implicit) (corrupted)`)
+  const tagRegex = /\s*\((rune|enchant|implicit|fractured|desecrated|crafted|corrupted|augmented|scourge)\)\s*$/i;
+  let match = working.match(tagRegex);
+  while (match) {
+    const found = match[1].toLowerCase();
+    if (found === 'rune') tag = 'rune';
+    else if (found === 'enchant') tag = 'enchant';
+    else if (found === 'implicit') tag = 'implicit';
+    else if (found === 'desecrated') tag = 'desecrated';
+    else if (found === 'fractured') tag = 'fractured';
+    else if (found === 'crafted') tag = 'crafted';
+    working = working.slice(0, match.index).trim();
+    match = working.match(tagRegex);
+  }
+
+  // Strip any remaining inline `(augmented)` or `— Unscalable Value` markers
+  working = working
+    .replace(/\s*\(augmented\)/gi, '')
+    .replace(/\s*[—-]\s*Unscalable Value\b/gi, '')
+    .trim();
+
+  // Ctrl+Alt+C Pattern 1: rolled number followed by range in parentheses, e.g. `62(56-65)` or `+38(36–40)%`
+  working = working.replace(
+    /([+-]?\d+(?:\.\d+)?)\s*\(\s*[+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?\s*\)/g,
+    '$1'
+  );
+
+  // Ctrl+Alt+C Pattern 2: standalone parenthesized roll range without leading value, e.g. `(12-18)` -> `15`
+  working = working.replace(
+    /\(\s*([+-]?\d+(?:\.\d+)?)\s*[-–—]\s*([+-]?\d+(?:\.\d+)?)\s*\)/g,
+    (_full, aStr: string, bStr: string) => {
+      const a = Number(aStr);
+      const b = Number(bStr);
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        return formatNumberCompact((a + b) / 2);
+      }
+      return aStr;
+    }
+  );
+
+  working = working.replace(/\s+/g, ' ').trim();
+
+  return { cleaned: working, tag, isAdvancedMetaLine: false };
+}
+
+/**
+ * Converts a concrete item mod line (e.g. `+118 to maximum Life`, `Adds 12 to 24 Fire Damage to Attacks`)
+ * into normalized `#`-placeholder template keys + extracted numeric values.
+ */
+function extractTemplateAndNumbers(cleanedLine: string): {
+  exactKey: string;
+  signAgnosticKey: string;
+  numbers: number[];
+} {
+  const numbers: number[] = [];
+  const template = cleanedLine.replace(/([+-]?)(\d+(?:\.\d+)?)/g, (_m, sign: string, numStr: string) => {
+    const val = Number(numStr);
+    numbers.push(sign === '-' ? -val : val);
+    return sign === '+' ? '+#' : '#';
+  });
+
+  const exactKey = normalizeStatTemplate(stripLocalSuffix(template));
+  const signAgnosticKey = exactKey.replace(/\+#/g, '#');
+  return { exactKey, signAgnosticKey, numbers };
+}
+
+function normalizeModDefKeys(modText: string): {
+  exactKey: string;
+  signAgnosticKey: string;
+} {
+  const exactKey = normalizeStatTemplate(stripLocalSuffix(modText));
+  const signAgnosticKey = exactKey.replace(/\+#/g, '#');
+  return { exactKey, signAgnosticKey };
+}
+
+function isHeaderMetadataLine(line: string): boolean {
+  const lower = line.toLowerCase().trim();
+  if (!lower) return true;
+  if (STANDALONE_METADATA_LINES.has(lower)) return true;
+  if (HEADER_METADATA_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
+  if (/^grants\s+skill:/i.test(lower)) return true;
+  // Flavor text lines on uniques/items wrapped in quotes or purely narrative without numbers
+  return false;
+}
+
+function classifyResistanceLine(cleanedLine: string): {
+  eleRes: number;
+  chaosRes: number;
+} | null {
+  const m = cleanedLine.match(/^([+-]?\d+(?:\.\d+)?)%\s+to\s+(.+)$/i);
+  if (!m) return null;
+  const val = Math.abs(Number(m[1]));
+  if (!Number.isFinite(val) || val <= 0) return null;
+  const rest = m[2].trim().toLowerCase();
+
+  if (rest === 'all elemental resistances') {
+    return { eleRes: val * 3, chaosRes: 0 };
+  }
+  if (rest === 'all elemental and chaos resistances' || rest === 'all resistances') {
+    return { eleRes: val * 3, chaosRes: val };
+  }
+  if (rest === 'fire resistance' || rest === 'cold resistance' || rest === 'lightning resistance') {
+    return { eleRes: val, chaosRes: 0 };
+  }
+  if (rest === 'chaos resistance') {
+    return { eleRes: 0, chaosRes: val };
+  }
+  if (
+    rest === 'fire and cold resistances' ||
+    rest === 'fire and lightning resistances' ||
+    rest === 'cold and lightning resistances'
+  ) {
+    return { eleRes: val * 2, chaosRes: 0 };
+  }
+  if (
+    rest === 'fire and chaos resistances' ||
+    rest === 'cold and chaos resistances' ||
+    rest === 'lightning and chaos resistances'
+  ) {
+    return { eleRes: val, chaosRes: val };
+  }
+
+  return null;
+}
+
+export function isIndividualResistanceMod(mod: ModDefinition): boolean {
+  if (mod.isPseudo) return false;
+  const lower = stripLocalSuffix(normalizeStatTemplate(mod.text)).toLowerCase();
+  if (/maximum\s+(?:fire|cold|lightning|chaos|all\s+elemental)\s+resistance/.test(lower)) {
+    return false;
+  }
+  return (
+    /^(\+#%|#%)\s+to\s+(fire|cold|lightning|chaos)\s+resistance$/.test(lower) ||
+    /^(\+#%|#%)\s+to\s+all\s+elemental\s+resistances?$/.test(lower) ||
+    /^(\+#%|#%)\s+to\s+(fire|cold|lightning)\s+and\s+(fire|cold|lightning|chaos)\s+resistances?$/.test(lower) ||
+    /^(\+#%|#%)\s+to\s+all\s+elemental\s+and\s+chaos\s+resistances?$/.test(lower)
+  );
+}
+
+function detectBaseItemFromHeader(
+  headerLines: string[],
+  rarity: string | null,
+  bases: BaseItemEntry[]
+): { itemName: string; baseType: string | null; matchedBaseEntry: BaseItemEntry | null } {
+  const identityLines = headerLines.filter(
+    (line) => !/^item class:/i.test(line) && !/^rarity:/i.test(line) && !/^unidentified$/i.test(line)
+  );
+
+  if (identityLines.length === 0) {
+    return { itemName: 'Unknown Item', baseType: null, matchedBaseEntry: null };
+  }
+
+  const stripSuperior = (s: string) => s.replace(/^Superior\s+/i, '').trim();
+  const basesByLenDesc = [...bases].sort((a, b) => b.name.length - a.name.length);
+  const exactBaseMap = new Map(bases.map((b) => [b.name.toLowerCase(), b]));
+
+  const isMultiLineRarity =
+    rarity !== null && /^(rare|unique)$/i.test(rarity) && identityLines.length >= 2;
+
+  if (isMultiLineRarity) {
+    const itemName = identityLines[0];
+    const rawBase = stripSuperior(identityLines[1]);
+    const matched = exactBaseMap.get(rawBase.toLowerCase()) ?? null;
+    return {
+      itemName,
+      baseType: matched ? matched.name : rawBase,
+      matchedBaseEntry: matched,
+    };
+  }
+
+  // Normal / Magic (or single-line Rare header)
+  const rawLine = identityLines[0];
+  const stripped = stripSuperior(rawLine);
+  const exact = exactBaseMap.get(stripped.toLowerCase());
+  if (exact) {
+    return { itemName: rawLine, baseType: exact.name, matchedBaseEntry: exact };
+  }
+
+  // Longest matching base name substring for Magic items like `Vigorous Expert Steel Plate of the Titan`
+  const lowerStripped = stripped.toLowerCase();
+  for (const entry of basesByLenDesc) {
+    const baseLower = entry.name.toLowerCase();
+    const idx = lowerStripped.indexOf(baseLower);
+    if (idx !== -1) {
+      const beforeOk = idx === 0 || /\s/.test(lowerStripped[idx - 1]);
+      const afterIdx = idx + baseLower.length;
+      const afterOk = afterIdx === lowerStripped.length || /\s/.test(lowerStripped[afterIdx]);
+      if (beforeOk && afterOk) {
+        return { itemName: rawLine, baseType: entry.name, matchedBaseEntry: entry };
+      }
+    }
+  }
+
+  // Fallback for Normal items when DB doesn't have the base indexed yet
+  if (rarity && /^normal$/i.test(rarity)) {
+    return { itemName: rawLine, baseType: stripped, matchedBaseEntry: null };
+  }
+
+  return { itemName: rawLine, baseType: null, matchedBaseEntry: null };
+}
+
+function detectDefenseSubtypeFromHeaderStats(
+  hasArmour: boolean,
+  hasEvasion: boolean,
+  hasEnergyShield: boolean
+): Exclude<DefenseSubtype, 'all'> | null {
+  if (hasArmour && hasEvasion && !hasEnergyShield) return 'str_dex';
+  if (hasArmour && hasEnergyShield && !hasEvasion) return 'str_int';
+  if (hasEvasion && hasEnergyShield && !hasArmour) return 'dex_int';
+  if (hasArmour && !hasEvasion && !hasEnergyShield) return 'str';
+  if (hasEvasion && !hasArmour && !hasEnergyShield) return 'dex';
+  if (hasEnergyShield && !hasArmour && !hasEvasion) return 'int';
+  return null;
+}
+
+function selectBestCandidateMod(
+  candidates: ModDefinition[],
+  tag: ItemLineTag,
+  defenseSubtype: Exclude<DefenseSubtype, 'all'> | null,
+  category: ItemCategoryMeta | undefined
+): ModDefinition | null {
+  if (candidates.length === 0) return null;
+
+  // For corrupted implicits, restrict strictly to corrupted pool
+  if (tag === 'implicit') {
+    const corruptedOnly = candidates.filter((m) => m.pool === 'corrupted');
+    if (corruptedOnly.length === 0) return null;
+    candidates = corruptedOnly;
+  } else {
+    // Non-implicit lines should not accidentally match Vaal corrupted implicits or virtual pseudo rows
+    const nonImplicitPool = candidates.filter((m) => !m.isPseudo && m.pool !== 'corrupted');
+    if (nonImplicitPool.length > 0) {
+      candidates = nonImplicitPool;
+    } else {
+      return null;
+    }
+  }
+
+  const poolScore = (mod: ModDefinition): number => {
+    if (tag === 'desecrated') {
+      if (mod.pool === 'desecrated') return 100;
+      if (mod.pool === 'base') return 60;
+      if (mod.pool === 'essence') return 40;
+      return 20;
+    }
+    if (tag === 'implicit') {
+      return mod.pool === 'corrupted' ? 100 : 0;
+    }
+    // explicit / fractured / crafted
+    if (mod.pool === 'base') return 100;
+    if (mod.pool === 'essence' && !mod.isCustom) return 80;
+    if (mod.isCustom) return 70;
+    if (mod.pool === 'special') return 50;
+    if (mod.pool === 'desecrated') return 30;
+    return 10;
+  };
+
+  const scored = candidates.map((mod) => {
+    let score = poolScore(mod);
+    if (!mod.isHybrid) score += 25;
+    if (defenseSubtype && isModEligibleForDefense(mod, defenseSubtype)) {
+      score += 12;
+      if (mod.defenseSubtypes && mod.defenseSubtypes.includes(defenseSubtype)) {
+        score += 4;
+      }
+    }
+    if ((category?.isWeapon || category?.group === 'armour' || category?.group === 'offhand') && mod.isLocal) {
+      score += 3;
+    }
+    if (mod.tradeStatId) score += 2;
+    return { mod, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0]?.mod ?? null;
+}
+
+/**
+ * Parses a copied PoE 2 item (`Ctrl+C` or `Ctrl+Alt+C`) against the active ModDatabase.
+ */
+export function parsePoe2ItemText(
+  rawText: string,
+  database: ModDatabase,
+  customMods: CustomEssenceMod[] = []
+): ParsedPoe2Item {
+  const emptyResistances: ParsedResistanceTotals = {
+    explicitEleRes: 0,
+    implicitEleRes: 0,
+    totalEleRes: 0,
+    explicitChaosRes: 0,
+    implicitChaosRes: 0,
+    totalChaosRes: 0,
+    totalAllRes: 0,
+    explicitResLineCount: 0,
+    implicitResLineCount: 0,
+  };
+
+  if (!rawText || !rawText.trim()) {
+    return {
+      rawText: rawText ?? '',
+      isValid: false,
+      itemClassRaw: null,
+      categoryId: null,
+      categoryLabel: null,
+      rarity: null,
+      itemName: '',
+      baseType: null,
+      matchedBaseEntry: null,
+      defenseSubtype: null,
+      itemLevel: null,
+      sockets: 0,
+      isCorrupted: false,
+      matchedMods: [],
+      resistances: emptyResistances,
+      ignoredLines: [],
+    };
+  }
+
+  const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rawSections = normalized
+    .split(/^-{4,}$/m)
+    .map((sec) =>
+      sec
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0)
+    )
+    .filter((lines) => lines.length > 0);
+
+  if (rawSections.length === 0) {
+    return {
+      rawText,
+      isValid: false,
+      itemClassRaw: null,
+      categoryId: null,
+      categoryLabel: null,
+      rarity: null,
+      itemName: '',
+      baseType: null,
+      matchedBaseEntry: null,
+      defenseSubtype: null,
+      itemLevel: null,
+      sockets: 0,
+      isCorrupted: false,
+      matchedMods: [],
+      resistances: emptyResistances,
+      ignoredLines: [],
+    };
+  }
+
+  // 1. Parse header section (Section 0)
+  const headerLines = rawSections[0];
+  let itemClassRaw: string | null = null;
+  let rarity: string | null = null;
+
+  for (const line of headerLines) {
+    const classMatch = line.match(/^Item Class:\s*(.+)$/i);
+    if (classMatch) {
+      itemClassRaw = classMatch[1].trim();
+      continue;
+    }
+    const rarityMatch = line.match(/^Rarity:\s*(.+)$/i);
+    if (rarityMatch) {
+      rarity = rarityMatch[1].trim();
+    }
+  }
+
+  const categoryId = itemClassRaw ? resolvePoe2ItemClass(itemClassRaw) : null;
+  const categoryMeta = categoryId
+    ? database.categories.find((c) => c.id === categoryId) ??
+      POE2_CATEGORIES.find((c) => c.id === categoryId)
+    : undefined;
+
+  const categoryBases = categoryId ? database.basesByCategory?.[categoryId] ?? [] : [];
+  const { itemName, baseType, matchedBaseEntry } = detectBaseItemFromHeader(
+    headerLines,
+    rarity,
+    categoryBases
+  );
+
+  // 2. Scan remaining sections for item metadata (ilvl, sockets, corrupted, defences) + candidate mod lines
+  let itemLevel: number | null = null;
+  let sockets = 0;
+  let isCorrupted = false;
+  let headerHasArmour = false;
+  let headerHasEvasion = false;
+  let headerHasEnergyShield = false;
+
+  const candidateModLines: Array<{ raw: string; cleaned: string; tag: ItemLineTag }> = [];
+  const ignoredLines: IgnoredItemLine[] = [];
+
+  for (let secIdx = 1; secIdx < rawSections.length; secIdx += 1) {
+    const lines = rawSections[secIdx];
+    const isRequirementsSection = /^requirements:/i.test(lines[0] ?? '');
+
+    for (const rawLine of lines) {
+      const cleanedNoAug = rawLine.replace(/\s*\(augmented\)/gi, '').trim();
+
+      // Detect standalone Corrupted flag
+      if (/^corrupted$/i.test(cleanedNoAug)) {
+        isCorrupted = true;
+        continue;
+      }
+
+      // Item Level
+      const ilvlMatch = cleanedNoAug.match(/^Item Level:\s*(\d+)/i);
+      if (ilvlMatch) {
+        itemLevel = Number(ilvlMatch[1]);
+        continue;
+      }
+
+      // Sockets (count PoE 2 `S` augmentable socket tokens, e.g. `Sockets: S S`)
+      const socketsMatch = cleanedNoAug.match(/^Sockets:\s*(.+)$/i);
+      if (socketsMatch) {
+        const tokens = socketsMatch[1]
+          .trim()
+          .split(/[\s-]+/)
+          .filter(Boolean);
+        sockets = tokens.filter((t) => /^S$/i.test(t)).length;
+        continue;
+      }
+
+      // Base defense header detection
+      if (/^Armour:\s*\d+/i.test(cleanedNoAug)) {
+        headerHasArmour = true;
+        continue;
+      }
+      if (/^Evasion Rating:\s*\d+/i.test(cleanedNoAug)) {
+        headerHasEvasion = true;
+        continue;
+      }
+      if (/^Energy Shield:\s*\d+/i.test(cleanedNoAug)) {
+        headerHasEnergyShield = true;
+        continue;
+      }
+
+      if (isRequirementsSection || isHeaderMetadataLine(cleanedNoAug)) {
+        continue;
+      }
+
+      const { cleaned, tag, isAdvancedMetaLine } = cleanClipboardModLine(rawLine);
+      if (isAdvancedMetaLine || !cleaned) {
+        continue;
+      }
+
+      // Exclude runes & enchants strictly from explicit matching & pseudo resistance totals
+      if (tag === 'rune') {
+        ignoredLines.push({
+          rawText: rawLine,
+          cleanedText: cleaned,
+          reason: 'rune',
+          note: 'Socketed rune (excluded from explicit & pseudo weights)',
+        });
+        continue;
+      }
+
+      if (tag === 'enchant') {
+        ignoredLines.push({
+          rawText: rawLine,
+          cleanedText: cleaned,
+          reason: 'enchant',
+          note: 'Enchantment (excluded from explicit weights)',
+        });
+        continue;
+      }
+
+      // Ignore Pure Unique/Flavor text lines that have no digits and are in the final section of a Unique item
+      const isUniqueFlavor =
+        rarity !== null &&
+        /^unique$/i.test(rarity) &&
+        secIdx === rawSections.length - 1 &&
+        !/\d/.test(cleaned) &&
+        tag === 'explicit';
+      if (isUniqueFlavor) {
+        continue;
+      }
+
+      candidateModLines.push({ raw: rawLine, cleaned, tag });
+    }
+  }
+
+  // Determine Defense Base subtype for armour/shield categories
+  let defenseSubtype: Exclude<DefenseSubtype, 'all'> | null = null;
+  if (categoryMeta?.hasDefenseSubtypes) {
+    defenseSubtype =
+      matchedBaseEntry?.defenseSubtype ??
+      detectDefenseSubtypeFromHeaderStats(
+        headerHasArmour,
+        headerHasEvasion,
+        headerHasEnergyShield
+      );
+  }
+
+  // 3. Build template index over target category's mods (base + desecrated + essence + corrupted + custom)
+  const rawCategoryMods = categoryId ? database.modsByCategory[categoryId] ?? [] : [];
+  const categoryCustom = categoryId
+    ? customMods.filter((cm) => cm.categoryId === categoryId)
+    : [];
+  const poolMods =
+    categoryCustom.length > 0
+      ? mergeCategoryModsWithCustom(rawCategoryMods, categoryCustom)
+      : rawCategoryMods;
+
+  const exactIndex = new Map<string, ModDefinition[]>();
+  const signAgnosticIndex = new Map<string, ModDefinition[]>();
+
+  for (const mod of poolMods) {
+    if (mod.isPseudo) continue;
+    const { exactKey, signAgnosticKey } = normalizeModDefKeys(mod.text);
+    const exList = exactIndex.get(exactKey);
+    if (exList) exList.push(mod);
+    else exactIndex.set(exactKey, [mod]);
+
+    const saList = signAgnosticIndex.get(signAgnosticKey);
+    if (saList) saList.push(mod);
+    else signAgnosticIndex.set(signAgnosticKey, [mod]);
+  }
+
+  // 4. Match candidate lines & tally resistances (explicits + implicits)
+  const resistances: ParsedResistanceTotals = { ...emptyResistances };
+  const matchedByModId = new Map<string, MatchedItemMod>();
+
+  for (const itemLine of candidateModLines) {
+    const resContribution = classifyResistanceLine(itemLine.cleaned);
+    if (resContribution) {
+      if (itemLine.tag === 'implicit') {
+        resistances.implicitEleRes += resContribution.eleRes;
+        resistances.implicitChaosRes += resContribution.chaosRes;
+        resistances.implicitResLineCount += 1;
+      } else {
+        resistances.explicitEleRes += resContribution.eleRes;
+        resistances.explicitChaosRes += resContribution.chaosRes;
+        resistances.explicitResLineCount += 1;
+      }
+    }
+
+    // Implicits: only attempt Vaal Corrupted Implicit matching if the item is Corrupted.
+    // Non-corrupted implicits are excluded from explicit matching (while still counted in Pseudo Res above).
+    if (itemLine.tag === 'implicit' && !isCorrupted) {
+      ignoredLines.push({
+        rawText: itemLine.raw,
+        cleanedText: itemLine.cleaned,
+        reason: 'implicit',
+        note: resContribution
+          ? 'Implicit resistance (included in Pseudo Total Res, not explicit list)'
+          : 'Base implicit (excluded from explicit mod matching)',
+      });
+      continue;
+    }
+
+    const { exactKey, signAgnosticKey, numbers } = extractTemplateAndNumbers(itemLine.cleaned);
+    const candidates =
+      exactIndex.get(exactKey) ?? signAgnosticIndex.get(signAgnosticKey) ?? [];
+
+    const bestMod = selectBestCandidateMod(candidates, itemLine.tag, defenseSubtype, categoryMeta);
+
+    if (!bestMod) {
+      ignoredLines.push({
+        rawText: itemLine.raw,
+        cleanedText: itemLine.cleaned,
+        reason: itemLine.tag === 'implicit' ? 'implicit' : 'unmatched',
+        note:
+          itemLine.tag === 'implicit'
+            ? resContribution
+              ? 'Implicit resistance (included in Pseudo Total Res)'
+              : 'Implicit mod (not in Vaal Implicit pool)'
+            : categoryId
+              ? 'No matching template in this category database'
+              : 'Item category could not be detected',
+      });
+      continue;
+    }
+
+    let rolledValue = 1;
+    let rolledDisplay = itemLine.cleaned;
+
+    if (bestMod.isRangeMod && numbers.length >= 2) {
+      const a = Math.abs(numbers[0]);
+      const b = Math.abs(numbers[1]);
+      rolledValue = Math.round(((a + b) / 2) * 100) / 100;
+      rolledDisplay = `${formatNumberCompact(a)}–${formatNumberCompact(b)} (avg ${formatNumberCompact(
+        rolledValue
+      )})`;
+    } else if (numbers.length >= 1) {
+      rolledValue = Math.abs(numbers[0]);
+      const hasPct = itemLine.cleaned.includes('%');
+      const hasPlus = itemLine.cleaned.startsWith('+');
+      rolledDisplay = `${hasPlus ? '+' : ''}${formatNumberCompact(rolledValue)}${hasPct ? '%' : ''}`;
+    }
+
+    const existing = matchedByModId.get(bestMod.id);
+    if (existing) {
+      existing.rolledValue = Math.round((existing.rolledValue + rolledValue) * 100) / 100;
+      existing.rolledDisplay = formatNumberCompact(existing.rolledValue);
+    } else {
+      matchedByModId.set(bestMod.id, {
+        mod: bestMod,
+        rawLine: itemLine.raw,
+        cleanedLine: itemLine.cleaned,
+        tag: itemLine.tag,
+        rolledValue,
+        rolledDisplay,
+        numbers,
+      });
+    }
+  }
+
+  resistances.totalEleRes = Math.round((resistances.explicitEleRes + resistances.implicitEleRes) * 10) / 10;
+  resistances.totalChaosRes =
+    Math.round((resistances.explicitChaosRes + resistances.implicitChaosRes) * 10) / 10;
+  resistances.totalAllRes = Math.round((resistances.totalEleRes + resistances.totalChaosRes) * 10) / 10;
+
+  return {
+    rawText,
+    isValid: Boolean(itemClassRaw || rarity || matchedByModId.size > 0),
+    itemClassRaw,
+    categoryId,
+    categoryLabel: categoryMeta?.label ?? itemClassRaw,
+    rarity,
+    itemName,
+    baseType,
+    matchedBaseEntry,
+    defenseSubtype,
+    itemLevel,
+    sockets,
+    isCorrupted,
+    matchedMods: Array.from(matchedByModId.values()),
+    resistances,
+    ignoredLines,
+  };
+}
+
+/**
+ * Tab 1: Read-only benchmark of a parsed PoE 2 item against the currently active editor preset.
+ * Evaluates exact Weighted Sum score, Perfection %, Min Threshold pass/fail, and REQ checks.
+ */
+export function evaluateItemInPreset(params: {
+  parsed: ParsedPoe2Item;
+  activeCategoryId: string;
+  activeCategoryLabel: string;
+  resolvedSelectedMods: Array<{
+    mod: ModDefinition;
+    multiplier: number;
+    required: boolean;
+    reqMin: string;
+    resolvedStatId?: string;
+  }>;
+  maxIlvl: number;
+  vmaxOverrides: VmaxOverrides;
+  thresholdCalc: ThresholdCalculationResult;
+  database: ModDatabase;
+  manualMappings: ManualStatMappings;
+}): PresetEvaluationResult {
+  const {
+    parsed,
+    activeCategoryId,
+    activeCategoryLabel,
+    resolvedSelectedMods,
+    maxIlvl,
+    vmaxOverrides,
+    thresholdCalc,
+    database,
+    manualMappings,
+  } = params;
+
+  const categoryMismatch = Boolean(parsed.categoryId && parsed.categoryId !== activeCategoryId);
+  const statIndex = buildStatLookupIndex(database.tradeStats);
+
+  // Build quick lookup tables for pasted item's matched mods
+  const byModId = new Map<string, MatchedItemMod>();
+  const byStatId = new Map<string, MatchedItemMod>();
+  const byNormalizedTextAndPool = new Map<string, MatchedItemMod>();
+
+  for (const m of parsed.matchedMods) {
+    byModId.set(m.mod.id, m);
+    const resolvedStat = resolveModTradeStat(m.mod, statIndex, manualMappings).statId;
+    if (resolvedStat && !byStatId.has(resolvedStat)) {
+      byStatId.set(resolvedStat, m);
+    }
+    const textKey = `${m.mod.pool}::${normalizeModDefKeys(m.mod.text).signAgnosticKey}`;
+    if (!byNormalizedTextAndPool.has(textKey)) {
+      byNormalizedTextAndPool.set(textKey, m);
+    }
+  }
+
+  const rows: PresetEvaluationRow[] = [];
+  let totalPoints = 0;
+
+  for (const active of resolvedSelectedMods) {
+    const mod = active.mod;
+    const trimmedReqMin = active.reqMin.trim();
+    const parsedReqMin = trimmedReqMin !== '' ? Number(trimmedReqMin) : undefined;
+    const validReqMin =
+      parsedReqMin !== undefined && Number.isFinite(parsedReqMin) && parsedReqMin >= 0
+        ? parsedReqMin
+        : undefined;
+
+    if (mod.isPseudo && mod.pseudoKind && mod.pseudoMeta) {
+      const wEle = calculateFinalWeight(mod.pseudoMeta.vMaxEle, active.multiplier);
+      const wChaos = calculateFinalWeight(mod.pseudoMeta.vMaxChaos ?? 0, active.multiplier);
+      const isAll = mod.pseudoKind === 'total_all_res';
+
+      const rawTotal = isAll ? parsed.resistances.totalAllRes : parsed.resistances.totalEleRes;
+      const points = isAll
+        ? round1(parsed.resistances.totalEleRes * wEle + parsed.resistances.totalChaosRes * wChaos)
+        : round1(parsed.resistances.totalEleRes * wEle);
+
+      const hasAny = rawTotal > 0;
+      let rolledDisplay = 'Missing';
+      if (hasAny) {
+        if (isAll) {
+          rolledDisplay =
+            parsed.resistances.totalChaosRes > 0
+              ? `${formatNumberCompact(rawTotal)}% (${formatNumberCompact(
+                  parsed.resistances.totalEleRes
+                )}% Ele + ${formatNumberCompact(parsed.resistances.totalChaosRes)}% Chaos)`
+              : `${formatNumberCompact(rawTotal)}% Ele`;
+        } else {
+          rolledDisplay =
+            parsed.resistances.implicitEleRes > 0
+              ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(
+                  parsed.resistances.implicitEleRes
+                )}% impl)`
+              : `${formatNumberCompact(rawTotal)}%`;
+        }
+      }
+
+      let reqPassed: boolean | null = null;
+      if (active.required) {
+        reqPassed = validReqMin !== undefined ? rawTotal >= validReqMin : rawTotal > 0;
+      }
+
+      totalPoints += points;
+      rows.push({
+        mod,
+        multiplier: active.multiplier,
+        required: active.required,
+        reqMin: active.reqMin,
+        matched: hasAny,
+        rolledValue: hasAny ? rawTotal : null,
+        rolledDisplay,
+        weight: wEle,
+        points,
+        reqPassed,
+        isPseudo: true,
+      });
+      continue;
+    }
+
+    const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
+    const weight = calculateFinalWeight(summary.vMax, active.multiplier);
+
+    const textPoolKey = `${mod.pool}::${normalizeModDefKeys(mod.text).signAgnosticKey}`;
+    const matchedItemMod =
+      byModId.get(mod.id) ??
+      (active.resolvedStatId ? byStatId.get(active.resolvedStatId) : undefined) ??
+      byNormalizedTextAndPool.get(textPoolKey);
+
+    const rolledValue = matchedItemMod ? matchedItemMod.rolledValue : null;
+    const points = rolledValue !== null && weight > 0 ? round1(rolledValue * weight) : 0;
+
+    let reqPassed: boolean | null = null;
+    if (active.required) {
+      if (rolledValue === null) {
+        reqPassed = false;
+      } else if (validReqMin !== undefined) {
+        reqPassed = rolledValue >= validReqMin;
+      } else {
+        reqPassed = true;
+      }
+    }
+
+    totalPoints += points;
+    rows.push({
+      mod,
+      multiplier: active.multiplier,
+      required: active.required,
+      reqMin: active.reqMin,
+      matched: matchedItemMod !== undefined,
+      rolledValue,
+      rolledDisplay: matchedItemMod ? matchedItemMod.rolledDisplay : 'Missing',
+      weight,
+      points,
+      reqPassed,
+      isPseudo: false,
+    });
+  }
+
+  const itemScore = round1(totalPoints);
+  const topNMax = thresholdCalc.maxScoreN;
+  const perfectionPct = topNMax > 0 ? round1((itemScore / topNMax) * 100) : 0;
+  const minThreshold = thresholdCalc.effectiveMin;
+  const passesThreshold = minThreshold === undefined ? true : itemScore >= minThreshold;
+  const allReqsPassed = rows.every((r) => r.reqPassed !== false);
+
+  return {
+    categoryMismatch,
+    activeCategoryLabel,
+    itemScore,
+    topNMax,
+    perfectionPct,
+    minThreshold,
+    passesThreshold,
+    allReqsPassed,
+    overallPassed: passesThreshold && allReqsPassed,
+    rows,
+  };
+}
+
+/**
+ * Tab 2: Prepares the full load plan (category, defense base, base type, grouped or raw mods,
+ * min sockets, and upgrade threshold override) for applying a pasted item into the editor.
+ */
+export function buildItemLoadPlan(params: {
+  parsed: ParsedPoe2Item;
+  fallbackCategoryId: string;
+  fallbackDefenseSubtype: DefenseSubtype;
+  database: ModDatabase;
+  customMods: CustomEssenceMod[];
+  maxIlvl: number;
+  vmaxOverrides: VmaxOverrides;
+  currentThresholdSettings: ThresholdSettings;
+  options: {
+    groupResistancesIntoPseudo: boolean;
+    setBaseType: boolean;
+    includeMinSockets: boolean;
+    upgradeMode: UpgradeThresholdMode;
+  };
+}): ItemLoadPlan {
+  const {
+    parsed,
+    fallbackCategoryId,
+    fallbackDefenseSubtype,
+    database,
+    customMods,
+    maxIlvl,
+    vmaxOverrides,
+    currentThresholdSettings,
+    options,
+  } = params;
+
+  const targetCategoryId =
+    parsed.categoryId &&
+    (database.modsByCategory[parsed.categoryId] ||
+      database.categories.some((c) => c.id === parsed.categoryId))
+      ? parsed.categoryId
+      : fallbackCategoryId;
+
+  const targetCategoryMeta =
+    database.categories.find((c) => c.id === targetCategoryId) ??
+    POE2_CATEGORIES.find((c) => c.id === targetCategoryId) ??
+    database.categories[0] ??
+    POE2_CATEGORIES[0];
+
+  const targetDefenseSubtype: DefenseSubtype = targetCategoryMeta.hasDefenseSubtypes
+    ? parsed.defenseSubtype ?? (parsed.categoryId === fallbackCategoryId ? fallbackDefenseSubtype : 'all')
+    : 'all';
+
+  const rawDbMods = database.modsByCategory[targetCategoryId] ?? [];
+  const filteredDbMods = targetCategoryMeta.hasDefenseSubtypes
+    ? rawDbMods.filter((m) => isModEligibleForDefense(m, targetDefenseSubtype))
+    : rawDbMods;
+
+  const pseudoMods = buildPseudoResistanceMods({
+    categoryId: targetCategoryId,
+    categoryMods: filteredDbMods,
+    maxIlvl,
+    tradeStats: database.tradeStats,
+  });
+
+  const pseudoEleMod = pseudoMods.find((m) => m.pseudoKind === 'total_ele_res') ?? null;
+  const pseudoAllMod = pseudoMods.find((m) => m.pseudoKind === 'total_all_res') ?? null;
+
+  const hasEleRes = parsed.resistances.totalEleRes > 0;
+  const hasChaosRes = parsed.resistances.totalChaosRes > 0;
+
+  // Determine whether resistances can be grouped into a Pseudo Total Resistance row
+  let candidatePseudoMod: ModDefinition | null = null;
+  if (hasEleRes && hasChaosRes && pseudoAllMod) {
+    candidatePseudoMod = pseudoAllMod;
+  } else if (hasEleRes && pseudoEleMod) {
+    candidatePseudoMod = pseudoEleMod;
+  }
+
+  const canGroupResistances = candidatePseudoMod !== null;
+  const shouldGroupRes = options.groupResistancesIntoPseudo && canGroupResistances;
+
+  const rows: ItemLoadPlanRow[] = [];
+  const selectedMods: SelectedModConfig[] = [];
+  const addedModIds = new Set<string>();
+
+  // Add grouped Pseudo Resistance first when enabled
+  if (shouldGroupRes && candidatePseudoMod && candidatePseudoMod.pseudoMeta) {
+    const isAll = candidatePseudoMod.pseudoKind === 'total_all_res';
+    const wEle = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxEle, 1.0);
+    const wChaos = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxChaos ?? 0, 1.0);
+    const rawTotal = isAll ? parsed.resistances.totalAllRes : parsed.resistances.totalEleRes;
+    const points = isAll
+      ? round1(parsed.resistances.totalEleRes * wEle + parsed.resistances.totalChaosRes * wChaos)
+      : round1(parsed.resistances.totalEleRes * wEle);
+
+    const rolledDisplay = isAll
+      ? `${formatNumberCompact(rawTotal)}% (${formatNumberCompact(
+          parsed.resistances.totalEleRes
+        )}% Ele + ${formatNumberCompact(parsed.resistances.totalChaosRes)}% Chaos)`
+      : parsed.resistances.implicitEleRes > 0
+        ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(
+            parsed.resistances.implicitEleRes
+          )}% impl)`
+        : `${formatNumberCompact(rawTotal)}%`;
+
+    addedModIds.add(candidatePseudoMod.id);
+    selectedMods.push({
+      modId: candidatePseudoMod.id,
+      multiplier: 1.0,
+      required: false,
+      reqMin: '',
+    });
+    rows.push({
+      mod: candidatePseudoMod,
+      multiplier: 1.0,
+      rolledValue: rawTotal,
+      rolledDisplay,
+      weight: wEle,
+      points,
+      isPseudo: true,
+      sourceTag: 'pseudo',
+    });
+  }
+
+  // Add matched individual mods from the pasted item
+  const availableInTarget = new Set(
+    [
+      ...filteredDbMods,
+      ...customMods.filter((cm) => cm.categoryId === targetCategoryId),
+    ].map((m) => m.id)
+  );
+
+  for (const m of parsed.matchedMods) {
+    if (shouldGroupRes && isIndividualResistanceMod(m.mod)) {
+      // Skip elemental res when grouped into Ele Res, and skip Ele+Chaos when grouped into All Res
+      const isChaosOnly = /chaos resistance/i.test(m.mod.text) && !/fire|cold|lightning|elemental/i.test(m.mod.text);
+      if (candidatePseudoMod?.pseudoKind === 'total_all_res' || !isChaosOnly) {
+        continue;
+      }
+    }
+
+    if (addedModIds.has(m.mod.id)) continue;
+    // Ensure mod exists in target category snapshot
+    if (parsed.categoryId === targetCategoryId && !availableInTarget.has(m.mod.id) && !m.mod.isCustom) {
+      continue;
+    }
+
+    const summary = computeModRollSummary(m.mod, maxIlvl, vmaxOverrides[m.mod.id]);
+    const weight = calculateFinalWeight(summary.vMax, 1.0);
+    const points = weight > 0 ? round1(m.rolledValue * weight) : 0;
+
+    addedModIds.add(m.mod.id);
+    selectedMods.push({
+      modId: m.mod.id,
+      multiplier: 1.0,
+      required: false,
+      reqMin: '',
+    });
+    rows.push({
+      mod: m.mod,
+      multiplier: 1.0,
+      rolledValue: m.rolledValue,
+      rolledDisplay: m.rolledDisplay,
+      weight,
+      points,
+      isPseudo: false,
+      sourceTag: m.tag,
+    });
+  }
+
+  // Compute item score & Top-N theoretical max for this loaded set
+  const itemScore = round1(rows.reduce((acc, r) => acc + r.points, 0));
+  const pseudoMultipliers = rows.filter((r) => r.isPseudo).map((r) => r.multiplier);
+  const nonPseudoCount = rows.filter((r) => !r.isPseudo).length;
+  const resSlotsRepresented = shouldGroupRes
+    ? Math.max(
+        1,
+        Math.min(
+          3,
+          parsed.resistances.explicitResLineCount + (parsed.resistances.implicitResLineCount > 0 ? 1 : 0)
+        )
+      )
+    : 0;
+  const targetN =
+    rows.length === 0
+      ? 1
+      : Math.max(1, Math.min(6, nonPseudoCount + resSlotsRepresented));
+
+  const autoCalc = calculateWeightedSumThreshold(
+    rows.map((r) => r.multiplier),
+    {
+      targetMatchedMods: targetN,
+      targetPerfectionPct: currentThresholdSettings.targetPerfectionPct,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    { pseudoResistanceMultipliers: pseudoMultipliers }
+  );
+
+  const topNMax = autoCalc.maxScoreN;
+  const perfectionPct = topNMax > 0 ? round1((itemScore / topNMax) * 100) : 0;
+
+  let manualMinOverride = '';
+  let resolvedMin: number | undefined = autoCalc.effectiveMin;
+
+  if (options.upgradeMode === 'match') {
+    const val = Math.round(itemScore);
+    manualMinOverride = String(val);
+    resolvedMin = val;
+  } else if (options.upgradeMode === 'plus10') {
+    const val = Math.round(itemScore * 1.1);
+    manualMinOverride = String(val);
+    resolvedMin = val;
+  } else if (options.upgradeMode === 'plus20') {
+    const val = Math.round(itemScore * 1.2);
+    manualMinOverride = String(val);
+    resolvedMin = val;
+  }
+
+  const canApplyMinSockets =
+    parsed.sockets > 0 && targetCategoryMeta.group !== 'jewellery' && targetCategoryMeta.id !== 'armour.quiver';
+
+  return {
+    targetCategoryId,
+    targetCategoryMeta,
+    targetDefenseSubtype,
+    targetBaseType: options.setBaseType && parsed.baseType ? parsed.baseType : '',
+    targetMinSockets: options.includeMinSockets && canApplyMinSockets ? String(parsed.sockets) : '',
+    selectedMods,
+    rows,
+    targetN,
+    itemScore,
+    topNMax,
+    perfectionPct,
+    autoMin: autoCalc.calculatedMin,
+    resolvedMin,
+    manualMinOverride,
+    canGroupResistances,
+    groupedPseudoKind: shouldGroupRes ? candidatePseudoMod?.pseudoKind ?? null : null,
+    canApplyMinSockets,
+  };
+}

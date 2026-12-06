@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BookmarkPlus,
   CheckCircle2,
+  ClipboardPaste,
   Database,
   HelpCircle,
   PanelLeft,
@@ -133,11 +134,17 @@ import {
   computeModRollSummary,
   isModEligibleForDefense,
 } from './utils/weightCalculator';
+import {
+  ItemLoadPlan,
+  ParsedPoe2Item,
+  looksLikePoe2ItemText,
+} from './utils/itemClipboardParser';
 import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
 import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
 import { ImportBackupModal } from './components/ImportBackupModal';
 import { ModListSections } from './components/ModListSections';
+import { PasteItemModal } from './components/PasteItemModal';
 import { PresetsSidebar } from './components/PresetsSidebar';
 import { SavePresetModal } from './components/SavePresetModal';
 import { ResolvedSelectedMod, SelectedModsStrip } from './components/SelectedModsStrip';
@@ -270,6 +277,8 @@ export default function App() {
   const [savePresetModalOpen, setSavePresetModalOpen] = useState(false);
   const [addCustomModModalOpen, setAddCustomModModalOpen] = useState(false);
   const [bulkPasteModalOpen, setBulkPasteModalOpen] = useState(false);
+  const [pasteItemModalOpen, setPasteItemModalOpen] = useState(false);
+  const [pasteItemInitialText, setPasteItemInitialText] = useState('');
   const [mappingMod, setMappingMod] = useState<ModDefinition | null>(null);
   const [pendingImportBackup, setPendingImportBackup] = useState<BackupPayload | null>(null);
   const [welcomeModalOpen, setWelcomeModalOpen] = useState<boolean>(
@@ -474,6 +483,33 @@ export default function App() {
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Global Ctrl+V shortcut: open Paste Item modal automatically when pasting a PoE 2 item outside inputs
+  useEffect(() => {
+    const onWindowPaste = (e: ClipboardEvent) => {
+      const target = (e.target ?? document.activeElement) as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          Boolean(target.closest('[contenteditable="true"]'))
+        ) {
+          return;
+        }
+      }
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      if (!looksLikePoe2ItemText(text)) return;
+      e.preventDefault();
+      setPasteItemInitialText(text);
+      setPasteItemModalOpen(true);
+    };
+
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
   }, []);
 
   // Apply pending shared setup once database hydration / first-visit auto-fetch finishes
@@ -913,6 +949,34 @@ export default function App() {
         setBaseType('');
       }
     }
+  };
+
+  const handleApplyPastedItem = (plan: ItemLoadPlan, parsed: ParsedPoe2Item) => {
+    setCategoryId(plan.targetCategoryId);
+    setDefenseSubtype(plan.targetDefenseSubtype);
+    setBaseType(plan.targetBaseType);
+    setSelectedMods(plan.selectedMods);
+    setQuickFilters((prev) => ({
+      ...prev,
+      minSockets: plan.targetMinSockets,
+    }));
+    setThresholdSettings((prev) => ({
+      ...prev,
+      targetMatchedMods: plan.targetN,
+      manualMinOverride: plan.manualMinOverride,
+      isMinCleared: false,
+    }));
+    setSearchQuery('');
+    setSharedSetupBannerVisible(false);
+    setPasteItemModalOpen(false);
+
+    const toastMsg = `Loaded ${parsed.baseType ?? parsed.itemName} (${plan.rows.length} ${
+      plan.rows.length === 1 ? 'mod' : 'mods'
+    }) into ${plan.targetCategoryMeta.label}.`;
+    setShareToastMessage(toastMsg);
+    window.setTimeout(() => {
+      setShareToastMessage((curr) => (curr === toastMsg ? null : curr));
+    }, 4000);
   };
 
   const handleToggleMod = (modId: string) => {
@@ -1901,33 +1965,52 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Defense / Base Subtype Selector (Armour & Shields) */}
-                {activeCategory.hasDefenseSubtypes && (
-                  <div className="pt-2.5 border-t border-[#22222c] flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-[#9c9990] mr-1">Defense Base:</span>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {DEFENSE_SUBTYPES.map((def) => {
-                        const active = defenseSubtype === def.id;
-                        return (
-                          <button
-                            key={def.id}
-                            type="button"
-                            onClick={() => handleDefenseSubtypeChange(def.id)}
-                            aria-pressed={active}
-                            title={def.label}
-                            className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                              active
-                                ? 'bg-[#c89b3c]/20 border-[#c89b3c] text-[#f2e8cf] font-semibold'
-                                : 'bg-[#0e0e13] border-[#262632] text-[#9c9990] hover:text-[#ecebe6] hover:border-[#38384a]'
-                            }`}
-                          >
-                            {def.shortLabel}
-                          </button>
-                        );
-                      })}
+                {/* Defense Base (Armour & Shields) + Paste Item (Ctrl+C) Action */}
+                <div className="pt-2.5 border-t border-[#22222c] flex flex-wrap items-center justify-between gap-2">
+                  {activeCategory.hasDefenseSubtypes ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-[#9c9990] mr-1">Defense Base:</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {DEFENSE_SUBTYPES.map((def) => {
+                          const active = defenseSubtype === def.id;
+                          return (
+                            <button
+                              key={def.id}
+                              type="button"
+                              onClick={() => handleDefenseSubtypeChange(def.id)}
+                              aria-pressed={active}
+                              title={def.label}
+                              className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                                active
+                                  ? 'bg-[#c89b3c]/20 border-[#c89b3c] text-[#f2e8cf] font-semibold'
+                                  : 'bg-[#0e0e13] border-[#262632] text-[#9c9990] hover:text-[#ecebe6] hover:border-[#38384a]'
+                              }`}
+                            >
+                              {def.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  ) : (
+                    <span className="text-[11px] text-[#7f7d75]">
+                      Press <span className="font-mono text-[#b7b4aa]">Ctrl+V</span> anywhere to evaluate or load a copied PoE 2 item
+                    </span>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="paste-item-open-btn"
+                    onClick={() => {
+                      setPasteItemInitialText('');
+                      setPasteItemModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-[#1b1b25] border border-[#c89b3c]/45 text-[#f0e6cc] hover:bg-[#c89b3c]/20 hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap ml-auto"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5 text-[#c89b3c]" />
+                    <span>Paste Item (Ctrl+C)</span>
+                  </button>
+                </div>
               </section>
 
               {/* Compact Selected Mods Strip */}
@@ -2087,6 +2170,23 @@ export default function App() {
         tradeStats={database.tradeStats}
         onClose={() => setBulkPasteModalOpen(false)}
         onImportCustomMods={handleBulkImportCustomMods}
+      />
+
+      <PasteItemModal
+        isOpen={pasteItemModalOpen}
+        initialText={pasteItemInitialText}
+        database={database}
+        customMods={customMods}
+        manualMappings={manualMappings}
+        activeCategory={activeCategory}
+        activeDefenseSubtype={defenseSubtype}
+        maxIlvl={maxIlvl}
+        vmaxOverrides={vmaxOverrides}
+        resolvedSelectedMods={resolvedSelectedMods}
+        thresholdSettings={thresholdSettings}
+        thresholdCalc={thresholdCalc}
+        onClose={() => setPasteItemModalOpen(false)}
+        onApplyLoadPlan={handleApplyPastedItem}
       />
     </div>
   );

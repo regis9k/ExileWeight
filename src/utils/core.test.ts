@@ -30,6 +30,7 @@ import {
   resolveModTradeStat,
 } from './statMatcher';
 import {
+  CURRENT_REPOE_SCHEMA_VERSION,
   applyIndexHandler,
   canModSpawnOnBaseItem,
   detectExactDefenseSubtypeFromTags,
@@ -40,6 +41,13 @@ import {
   resolveCategoryFromEssenceClass,
   scaleStatRange,
 } from './repoeParser';
+import {
+  buildItemLoadPlan,
+  cleanClipboardModLine,
+  evaluateItemInPreset,
+  looksLikePoe2ItemText,
+  parsePoe2ItemText,
+} from './itemClipboardParser';
 import {
   fetchPob2EssenceLua,
   fetchRepoeEssences,
@@ -4009,8 +4017,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.007 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.007');
+  // 3. APP_VERSION bumped to 1.008 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.008');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -4919,7 +4927,14 @@ test('Base Type indexing from RePoE base_items, progression sorting, defense fil
   assert.ok((starterDb.basesByCategory?.['armour.gloves']?.length ?? 0) > 0);
   const legacyRepoeDb = { ...starterDb, source: 'repoe' as const, basesByCategory: undefined };
   assert.equal(databaseNeedsBaseTypesMigration(legacyRepoeDb), true);
-  const migratedRepoeDb = { ...starterDb, source: 'repoe' as const, basesByCategory: extracted };
+  const v1RepoeDb = { ...starterDb, version: 1, source: 'repoe' as const, basesByCategory: extracted };
+  assert.equal(databaseNeedsBaseTypesMigration(v1RepoeDb), true);
+  const migratedRepoeDb = {
+    ...starterDb,
+    version: CURRENT_REPOE_SCHEMA_VERSION,
+    source: 'repoe' as const,
+    basesByCategory: extracted,
+  };
   assert.equal(databaseNeedsBaseTypesMigration(migratedRepoeDb), false);
 
   // 4. Socketable vs non-socketable categories & Trade Payload emission (`query.type` + `rune_sockets`)
@@ -5078,6 +5093,426 @@ test('Base Type indexing from RePoE base_items, progression sorting, defense fil
   assert.equal(decodedShare!.baseType, 'Expert Stone Greaves');
   assert.equal(decodedShare!.filters.minSockets, '2');
 });
+
+test('Enriched Base Type summaries for Sceptres, Wands, Staves, Rings, Amulets, Belts and schema v2 migration', () => {
+  const baseItems: Record<string, any> = {
+    RattlingSceptre: {
+      name: 'Rattling Sceptre',
+      item_class: 'Sceptre',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['sceptre', 'one_hand_weapon', 'weapon', 'default'],
+      properties: { spirit: 100 },
+      implicits: ['ImplicitSceptreSkeletalWarrior'],
+    },
+    OmenSceptre: {
+      name: 'Omen Sceptre',
+      item_class: 'Sceptre',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['sceptre', 'one_hand_weapon', 'weapon', 'default'],
+      properties: { spirit: 100 },
+      implicits: ['ImplicitSceptreMalice'],
+    },
+    StoicSceptre: {
+      name: 'Stoic Sceptre',
+      item_class: 'Sceptre',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['sceptre', 'one_hand_weapon', 'weapon', 'default'],
+      properties: { spirit: 100 },
+      implicits: ['ImplicitSceptreDiscipline'],
+    },
+    WitheredWand: {
+      name: 'Withered Wand',
+      item_class: 'Wand',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['wand', 'one_hand_weapon', 'weapon', 'default'],
+      implicits: ['ImplicitWandChaosBolt'],
+    },
+    RubyRing: {
+      name: 'Ruby Ring',
+      item_class: 'Ring',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 8,
+      tags: ['ring', 'default'],
+      implicits: ['ImplicitRingFireRes'],
+    },
+    LazuliRing: {
+      name: 'Lazuli Ring',
+      item_class: 'Ring',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['ring', 'default'],
+      implicits: ['ImplicitRingMana'],
+    },
+    AmberAmulet: {
+      name: 'Amber Amulet',
+      item_class: 'Amulet',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 5,
+      tags: ['amulet', 'default'],
+      implicits: ['ImplicitAmuletLongText'],
+    },
+  };
+
+  const mods: Record<string, any> = {
+    ImplicitSceptreSkeletalWarrior: {
+      stats: [{ id: 'local_display_grants_skill_skeletal_warrior', min: 1, max: 1 }],
+    },
+    ImplicitSceptreMalice: {
+      stats: [{ id: 'local_display_grants_skill_malice', min: 1, max: 1 }],
+    },
+    ImplicitSceptreDiscipline: {
+      grants_effects: [{ granted_effect_id: 'AuraDisciplinePlayer', level: 1 }],
+    },
+    ImplicitWandChaosBolt: {
+      stats: [{ id: 'local_display_grants_skill_chaos_bolt', min: 1, max: 1 }],
+    },
+    ImplicitRingFireRes: {
+      stats: [{ id: 'base_fire_damage_resistance_%', min: 20, max: 30 }],
+    },
+    ImplicitRingMana: {
+      stats: [{ id: 'base_maximum_mana', min: 20, max: 30 }],
+    },
+    ImplicitAmuletLongText: {
+      stats: [{ id: 'very_long_implicit_stat', min: 10, max: 20 }],
+    },
+  };
+
+  const statTranslations = [
+    {
+      ids: ['local_display_grants_skill_skeletal_warrior'],
+      English: [{ string: 'Grants Skill: Level {0} Skeletal Warrior', format: ['#'] }],
+    },
+    {
+      ids: ['local_display_grants_skill_malice'],
+      English: [{ string: 'Grants Skill: Malice', format: ['#'] }],
+    },
+    {
+      ids: ['local_display_grants_skill_chaos_bolt'],
+      English: [{ string: 'Grants Skill: Level {0} Chaos Bolt', format: ['#'] }],
+    },
+    {
+      ids: ['base_fire_damage_resistance_%'],
+      English: [{ string: '{0}% to Fire Resistance', format: ['+#'] }],
+    },
+    {
+      ids: ['base_maximum_mana'],
+      English: [{ string: '{0} to maximum Mana', format: ['+#'] }],
+    },
+    {
+      ids: ['very_long_implicit_stat'],
+      English: [{ string: '{0}% increased Elemental Ailment Threshold While Moving', format: ['#'] }],
+    },
+  ];
+
+  const extracted = extractCategoryBaseItems(baseItems, { mods, statTranslations });
+
+  const sceptres = extracted['weapon.sceptre'] ?? [];
+  assert.equal(sceptres.length, 3);
+  assert.equal(
+    sceptres.find((s) => s.name === 'Rattling Sceptre')?.summary,
+    'Lvl 1 · 100 Spirit · Skeletal Warrior'
+  );
+  assert.equal(
+    sceptres.find((s) => s.name === 'Omen Sceptre')?.summary,
+    'Lvl 1 · 100 Spirit · Malice'
+  );
+  assert.equal(
+    sceptres.find((s) => s.name === 'Stoic Sceptre')?.summary,
+    'Lvl 1 · 100 Spirit · Discipline'
+  );
+
+  const wands = extracted['weapon.wand'] ?? [];
+  assert.equal(wands[0].summary, 'Lvl 1 · Chaos Bolt');
+
+  const rings = extracted['accessory.ring'] ?? [];
+  assert.equal(rings.find((r) => r.name === 'Ruby Ring')?.summary, 'Lvl 8 · Fire Res');
+  assert.equal(rings.find((r) => r.name === 'Lazuli Ring')?.summary, 'Lvl 1 · +Mana');
+
+  // Long generic implicit text is truncated cleanly to <= 22 chars for the hint
+  const amulets = extracted['accessory.amulet'] ?? [];
+  assert.ok(amulets[0].summary.startsWith('Lvl 5 · '));
+  assert.ok(amulets[0].summary.endsWith('…'));
+  assert.ok(amulets[0].summary.length <= 'Lvl 5 · '.length + 22);
+
+  // Full parseRepoeToDatabase emits version === CURRENT_REPOE_SCHEMA_VERSION (2)
+  const parsedDb = parseRepoeToDatabase({
+    baseItems,
+    mods,
+    statTranslations,
+    tradeStats: [],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+  assert.equal(parsedDb.version, CURRENT_REPOE_SCHEMA_VERSION);
+  assert.equal(databaseNeedsBaseTypesMigration(parsedDb), false);
+});
+
+test('PoE 2 Clipboard Item Parser (Ctrl+C & Ctrl+Alt+C): headers, base detection, runes/enchants/implicits/desecrated, and range averaging', () => {
+  const starterDb = createStarterDatabase();
+
+  assert.equal(looksLikePoe2ItemText('Just some random text'), false);
+  assert.equal(looksLikePoe2ItemText('Item Class: Gloves\nRarity: Rare\nTest'), true);
+
+  // Ctrl+Alt+C line cleaning
+  assert.equal(cleanClipboardModLine('{ Prefix Modifier "Vigorous" (Tier: 1) — Life }').isAdvancedMetaLine, true);
+  assert.equal(cleanClipboardModLine('+118(115-139) to maximum Life').cleaned, '+118 to maximum Life');
+  assert.equal(
+    cleanClipboardModLine('Adds 18(17-24) to 36(30-42) Fire Damage to Attacks').cleaned,
+    'Adds 18 to 36 Fire Damage to Attacks'
+  );
+  assert.equal(cleanClipboardModLine('+12% to Fire Resistance (rune)').tag, 'rune');
+  assert.equal(cleanClipboardModLine('+16% increased Attack Speed (desecrated)').tag, 'desecrated');
+
+  // Rare Gloves with Ctrl+Alt+C ranges, sockets, rune, enchant, desecrated, and explicit mods
+  const rareGlovesClipboard = [
+    'Item Class: Gloves',
+    'Rarity: Rare',
+    'Grim Grip',
+    'Expert Riveted Mitts',
+    '--------',
+    'Quality: +20% (augmented)',
+    'Armour: 248 (augmented)',
+    '--------',
+    'Requirements:',
+    'Level: 54',
+    'Str: 78',
+    '--------',
+    'Sockets: S S',
+    '--------',
+    'Item Level: 81',
+    '--------',
+    '+12% to Fire Resistance (rune)',
+    '--------',
+    '10% increased Light Radius (enchant)',
+    '--------',
+    '{ Prefix Modifier "Vigorous" (Tier: 1) — Life }',
+    '+115(115-139) to maximum Life',
+    '{ Prefix Modifier "Carbonising" (Tier: 1) — Damage, Elemental, Fire, Attack }',
+    'Adds 20(17-24) to 40(30-42) Fire Damage to Attacks',
+    '{ Suffix Modifier "of Tzteosh" (Tier: 1) — Elemental, Fire, Resistance }',
+    '+40(41-45)% to Fire Resistance',
+    '{ Suffix Modifier "of Haast" (Tier: 1) — Elemental, Cold, Resistance }',
+    '+36% to Cold Resistance',
+    '{ Suffix Modifier "of the Abyssal Hand" (Tier: 1) — Attack, Speed }',
+    '16(15-18)% increased Attack Speed (desecrated)',
+    'Some unrecognized custom line +5 to Luck',
+  ].join('\n');
+
+  const parsed = parsePoe2ItemText(rareGlovesClipboard, starterDb);
+  assert.equal(parsed.isValid, true);
+  assert.equal(parsed.categoryId, 'armour.gloves');
+  assert.equal(parsed.itemName, 'Grim Grip');
+  assert.equal(parsed.baseType, 'Expert Riveted Mitts');
+  assert.equal(parsed.defenseSubtype, 'str');
+  assert.equal(parsed.itemLevel, 81);
+  assert.equal(parsed.sockets, 2);
+  assert.equal(parsed.isCorrupted, false);
+
+  // 5 explicit/desecrated mods matched (Life, Adds Fire Dmg, Fire Res, Cold Res, Desecrated Attack Speed)
+  assert.equal(parsed.matchedMods.length, 5);
+  const lifeMod = parsed.matchedMods.find((m) => m.mod.id === 'starter::armour.gloves::max_life')!;
+  assert.equal(lifeMod.rolledValue, 115);
+
+  // Range mod averaged: (20 + 40) / 2 = 30
+  const fireDmgMod = parsed.matchedMods.find((m) => m.mod.id === 'starter::armour.gloves::add_fire_attacks')!;
+  assert.equal(fireDmgMod.rolledValue, 30);
+
+  // Desecrated tag matched to desecrated pool mod
+  const desecIas = parsed.matchedMods.find((m) => m.mod.id === 'starter::armour.gloves::desecrated_ias')!;
+  assert.ok(desecIas);
+  assert.equal(desecIas.rolledValue, 16);
+
+  // Rune (+12% Fire Res) is EXCLUDED from resistance totals & explicit matches!
+  assert.equal(parsed.resistances.explicitEleRes, 76); // 40 + 36, NOT 88
+  assert.equal(parsed.resistances.totalEleRes, 76);
+
+  // Ignored drawer captures rune, enchant, and unrecognized line with clear reasons
+  assert.equal(parsed.ignoredLines.length, 3);
+  assert.equal(parsed.ignoredLines.filter((l) => l.reason === 'rune').length, 1);
+  assert.equal(parsed.ignoredLines.filter((l) => l.reason === 'enchant').length, 1);
+  assert.equal(parsed.ignoredLines.filter((l) => l.reason === 'unmatched').length, 1);
+
+  // Magic Ruby Ring with implicit Fire Res + explicit All Ele Res
+  const magicRingClipboard = [
+    'Item Class: Rings',
+    'Rarity: Magic',
+    'Vigorous Ruby Ring of the Rainbow',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '+28% to Fire Resistance (implicit)',
+    '--------',
+    '+120 to maximum Life',
+    '+15% to all Elemental Resistances',
+  ].join('\n');
+
+  const parsedRing = parsePoe2ItemText(magicRingClipboard, starterDb);
+  assert.equal(parsedRing.categoryId, 'accessory.ring');
+  assert.equal(parsedRing.baseType, 'Ruby Ring');
+  // Implicit Fire Res (28%) is counted in Pseudo totalEleRes (28 + 3*15 = 73%) without polluting explicit mods
+  assert.equal(parsedRing.resistances.implicitEleRes, 28);
+  assert.equal(parsedRing.resistances.explicitEleRes, 45);
+  assert.equal(parsedRing.resistances.totalEleRes, 73);
+  assert.equal(parsedRing.matchedMods.length, 2); // Life + All Ele Res (implicit not in explicit list)
+});
+
+test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base & Stats with Pseudo Res & Upgrade Thresholds)', () => {
+  const starterDb = createStarterDatabase();
+  const glovesMods = starterDb.modsByCategory['armour.gloves'];
+  const pseudoMods = buildPseudoResistanceMods({
+    categoryId: 'armour.gloves',
+    categoryMods: glovesMods,
+    maxIlvl: 82,
+    tradeStats: starterDb.tradeStats,
+  });
+  const totalAllResMod = pseudoMods.find((m) => m.pseudoKind === 'total_all_res')!;
+  const lifeMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::max_life')!;
+  const iasMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::attack_speed')!;
+
+  const glovesClipboard = [
+    'Item Class: Gloves',
+    'Rarity: Rare',
+    'Storm Knuckle',
+    'Expert Moulded Mitts',
+    '--------',
+    'Sockets: S S',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '+139 to maximum Life',
+    '16% increased Attack Speed',
+    '+45% to Fire Resistance',
+    '+27% to Chaos Resistance',
+  ].join('\n');
+
+  const parsed = parsePoe2ItemText(glovesClipboard, starterDb);
+
+  // Tab 1: Active preset has Life (REQ min 120), Attack Speed, and Pseudo Total All Res (N=4, 85% -> Min 340)
+  const thresholdCalc = calculateWeightedSumThreshold(
+    [1, 1, 1],
+    { targetMatchedMods: 4, targetPerfectionPct: 85, manualMinOverride: '', isMinCleared: false },
+    { pseudoResistanceMultipliers: [1] }
+  );
+
+  const evalPass = evaluateItemInPreset({
+    parsed,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: lifeMod, multiplier: 1.0, required: true, reqMin: '120', resolvedStatId: lifeMod.tradeStatId },
+      { mod: iasMod, multiplier: 1.0, required: false, reqMin: '', resolvedStatId: iasMod.tradeStatId },
+      { mod: totalAllResMod, multiplier: 1.0, required: true, reqMin: '60', resolvedStatId: undefined },
+    ],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc,
+    database: starterDb,
+    manualMappings: {},
+  });
+
+  // Perfect T1 rolls on Life (139 * 0.719 = 99.9), IAS (16 * 6.25 = 100), Fire Res (45 * 2.222 = 100), Chaos Res (27 * 3.704 = 100)
+  // Total ~= 399.9 pts out of 400 max -> ~100.0% perfection, passes Min 340 & both REQs!
+  assert.equal(evalPass.categoryMismatch, false);
+  assert.ok(evalPass.itemScore >= 399 && evalPass.itemScore <= 400.2);
+  assert.ok(evalPass.perfectionPct >= 99.8);
+  assert.equal(evalPass.passesThreshold, true);
+  assert.equal(evalPass.allReqsPassed, true);
+  assert.equal(evalPass.overallPassed, true);
+
+  // Failing REQ check when Life min is set above item's roll (140 > 139)
+  const evalFailReq = evaluateItemInPreset({
+    parsed,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: lifeMod, multiplier: 1.0, required: true, reqMin: '140', resolvedStatId: lifeMod.tradeStatId },
+    ],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold([1], DEFAULT_THRESHOLD_SETTINGS),
+    database: starterDb,
+    manualMappings: {},
+  });
+  assert.equal(evalFailReq.allReqsPassed, false);
+  assert.equal(evalFailReq.overallPassed, false);
+
+  // Category mismatch detection when active preset is Ring but pasted item is Gloves
+  const evalMismatch = evaluateItemInPreset({
+    parsed,
+    activeCategoryId: 'accessory.ring',
+    activeCategoryLabel: 'Ring',
+    resolvedSelectedMods: [],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold([], DEFAULT_THRESHOLD_SETTINGS),
+    database: starterDb,
+    manualMappings: {},
+  });
+  assert.equal(evalMismatch.categoryMismatch, true);
+
+  // Tab 2: Build load plan with Pseudo Resistance grouping + Base Type + Min Sockets + Upgrade (+10%)
+  const loadPlanPlus10 = buildItemLoadPlan({
+    parsed,
+    fallbackCategoryId: 'accessory.ring',
+    fallbackDefenseSubtype: 'all',
+    database: starterDb,
+    customMods: [],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    currentThresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    options: {
+      groupResistancesIntoPseudo: true,
+      setBaseType: true,
+      includeMinSockets: true,
+      upgradeMode: 'plus10',
+    },
+  });
+
+  assert.equal(loadPlanPlus10.targetCategoryId, 'armour.gloves');
+  assert.equal(loadPlanPlus10.targetDefenseSubtype, 'str');
+  assert.equal(loadPlanPlus10.targetBaseType, 'Expert Moulded Mitts');
+  assert.equal(loadPlanPlus10.targetMinSockets, '2');
+  assert.equal(loadPlanPlus10.groupedPseudoKind, 'total_all_res');
+  // 3 rows: Pseudo Total All Res + Life + Attack Speed (Fire & Chaos Res grouped!)
+  assert.equal(loadPlanPlus10.rows.length, 3);
+  assert.equal(loadPlanPlus10.targetN, 4); // 2 non-pseudo + 2 resistance affixes
+  assert.equal(loadPlanPlus10.manualMinOverride, String(Math.round(loadPlanPlus10.itemScore * 1.1)));
+
+  // Tab 2 without Pseudo grouping keeps all 4 individual mods & Upgrade (+20%)
+  const loadPlanRawPlus20 = buildItemLoadPlan({
+    parsed,
+    fallbackCategoryId: 'armour.gloves',
+    fallbackDefenseSubtype: 'str',
+    database: starterDb,
+    customMods: [],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    currentThresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    options: {
+      groupResistancesIntoPseudo: false,
+      setBaseType: false,
+      includeMinSockets: false,
+      upgradeMode: 'plus20',
+    },
+  });
+  assert.equal(loadPlanRawPlus20.rows.length, 4);
+  assert.equal(loadPlanRawPlus20.targetBaseType, '');
+  assert.equal(loadPlanRawPlus20.targetMinSockets, '');
+  assert.equal(loadPlanRawPlus20.manualMinOverride, String(Math.round(loadPlanRawPlus20.itemScore * 1.2)));
+});
+
 
 
 

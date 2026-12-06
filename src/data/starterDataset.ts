@@ -915,14 +915,14 @@ const STARTER_BASES_BY_CATEGORY: Record<string, BaseItemEntry[]> = {
     { name: 'Expert Dualstring Bow', dropLevel: 78, sortPower: 132, summary: 'Lvl 78 · 61-114 dmg' },
   ],
   'accessory.ring': [
-    { name: 'Iron Ring', dropLevel: 1, sortPower: 0, summary: 'Lvl 1' },
-    { name: 'Lazuli Ring', dropLevel: 1, sortPower: 0, summary: 'Lvl 1' },
-    { name: 'Ruby Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8' },
-    { name: 'Sapphire Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8' },
-    { name: 'Topaz Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8' },
-    { name: 'Amethyst Ring', dropLevel: 20, sortPower: 0, summary: 'Lvl 20' },
-    { name: 'Prismatic Ring', dropLevel: 35, sortPower: 0, summary: 'Lvl 35' },
-    { name: 'Breach Ring', dropLevel: 65, sortPower: 0, summary: 'Lvl 65' },
+    { name: 'Iron Ring', dropLevel: 1, sortPower: 0, summary: 'Lvl 1 · Phys Dmg' },
+    { name: 'Lazuli Ring', dropLevel: 1, sortPower: 0, summary: 'Lvl 1 · +Mana' },
+    { name: 'Ruby Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8 · Fire Res' },
+    { name: 'Sapphire Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8 · Cold Res' },
+    { name: 'Topaz Ring', dropLevel: 8, sortPower: 0, summary: 'Lvl 8 · Light Res' },
+    { name: 'Amethyst Ring', dropLevel: 20, sortPower: 0, summary: 'Lvl 20 · Chaos Res' },
+    { name: 'Prismatic Ring', dropLevel: 35, sortPower: 0, summary: 'Lvl 35 · All Ele Res' },
+    { name: 'Breach Ring', dropLevel: 65, sortPower: 0, summary: 'Lvl 65 · Max 50% Qual' },
   ],
 };
 

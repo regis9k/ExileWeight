@@ -12,7 +12,7 @@ import {
   fetchRepoeStatTranslations,
   fetchTradeStatsMirror,
 } from './repoeFetcher';
-import { parseRepoeToDatabase } from './repoeParser';
+import { CURRENT_REPOE_SCHEMA_VERSION, parseRepoeToDatabase } from './repoeParser';
 
 export const STALE_DATABASE_DAYS = 7;
 
@@ -48,11 +48,13 @@ export function isDatabaseStale(
 }
 
 /**
- * Returns true when an IndexedDB-cached RePoE database was built before `basesByCategory`
- * existed, so the app can quietly trigger a background RePoE refresh without blocking the UI.
+ * Returns true when an IndexedDB-cached RePoE database is missing `basesByCategory` or
+ * uses an older schema version (`< CURRENT_REPOE_SCHEMA_VERSION`), so the app can quietly
+ * trigger a background RePoE refresh without blocking the UI or touching user presets/folders.
  */
 export function databaseNeedsBaseTypesMigration(db: ModDatabase | null | undefined): boolean {
   if (!db || db.source !== 'repoe') return false;
+  if ((db.version ?? 1) < CURRENT_REPOE_SCHEMA_VERSION) return true;
   if (!db.basesByCategory || typeof db.basesByCategory !== 'object') return true;
   return Object.keys(db.basesByCategory).length === 0;
 }

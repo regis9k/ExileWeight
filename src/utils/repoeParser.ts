@@ -24,6 +24,8 @@ import {
   stripLocalSuffix,
 } from './statMatcher';
 
+export const CURRENT_REPOE_SCHEMA_VERSION = 2;
+
 type RepoePropValue = number | { min?: number; max?: number };
 
 export interface RepoeBaseItem {
@@ -33,6 +35,11 @@ export interface RepoeBaseItem {
   domain?: string;
   release_state?: string;
   drop_level?: number;
+  implicits?: string[];
+  grants_buff?: {
+    id?: string;
+    stats?: Record<string, number>;
+  } | null;
   requirements?: {
     level?: number;
     lvl?: number;
@@ -74,7 +81,7 @@ interface RepoeSpawnWeight {
   weight: number;
 }
 
-interface RepoeMod {
+export interface RepoeMod {
   name?: string;
   domain?: string;
   generation_type?: string;
@@ -82,6 +89,10 @@ interface RepoeMod {
   group?: string;
   required_level?: number;
   stats?: RepoeModStat[];
+  grants_effects?: Array<{
+    granted_effect_id?: string;
+    level?: number;
+  }>;
   spawn_weights?: RepoeSpawnWeight[];
   generation_weights?: RepoeSpawnWeight[];
   implicit_tags?: string[];
@@ -685,6 +696,192 @@ function detectDefenseSubtypeFromBaseProperties(
   return undefined;
 }
 
+const IMPLICIT_SUMMARY_CATEGORIES = new Set([
+  'weapon.sceptre',
+  'weapon.wand',
+  'weapon.staff',
+  'accessory.ring',
+  'accessory.amulet',
+  'accessory.belt',
+]);
+
+function truncateImplicitHint(text: string, maxLen = 22): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function humanizeGrantedEffectId(rawId: string): string {
+  let cleaned = rawId.trim();
+  // Strip common internal prefixes/suffixes in RePoE granted_effect_id names
+  cleaned = cleaned
+    .replace(/^(?:Skill|Item|Unique|Granted|Player|Base|Aura|Sceptre|Wand|Staff)_?/i, '')
+    .replace(/(?:Player|Item|Aura|Skill|Implicit)$/i, '');
+  cleaned = cleaned
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned;
+}
+
+function stripGrantsSkillPrefix(rawText: string): string | null {
+  const clean = cleanPoe2Markup(rawText).trim();
+  if (!/^grants\s+(?:skill|level)/i.test(clean)) return null;
+  let stripped = clean
+    .replace(/^grants\s+skill:\s*(?:level\s+(?:#|\d+)\s+)?/i, '')
+    .replace(/^grants\s+level\s+(?:#|\d+)\s+/i, '')
+    .replace(/\s+skill$/i, '')
+    .trim();
+  if (!stripped) return null;
+  // Remove leading punctuation/colons if any
+  stripped = stripped.replace(/^[:\-\s]+/, '').trim();
+  return stripped || null;
+}
+
+function abbreviateImplicitText(rawText: string): string {
+  const clean = cleanPoe2Markup(rawText).replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+
+  // Check Grants Skill first (Sceptres, Wands, Staves)
+  const grantedSkill = stripGrantsSkillPrefix(clean);
+  if (grantedSkill) {
+    return truncateImplicitHint(grantedSkill, 22);
+  }
+
+  const lower = clean.toLowerCase();
+
+  // Common PoE 2 Ring / Amulet / Belt / Caster implicit abbreviations
+  if (/all elemental resistances/.test(lower)) return 'All Ele Res';
+  if (/fire and cold resistance/.test(lower)) return 'Fire/Cold Res';
+  if (/fire and lightning resistance/.test(lower)) return 'Fire/Light Res';
+  if (/cold and lightning resistance/.test(lower)) return 'Cold/Light Res';
+  if (/to fire resistance/.test(lower)) return 'Fire Res';
+  if (/to cold resistance/.test(lower)) return 'Cold Res';
+  if (/to lightning resistance/.test(lower)) return 'Light Res';
+  if (/to chaos resistance/.test(lower)) return 'Chaos Res';
+  if (/to maximum life/.test(lower)) return '+Life';
+  if (/to maximum mana/.test(lower)) return '+Mana';
+  if (/to spirit/.test(lower)) return '+Spirit';
+  if (/to all attributes/.test(lower)) return '+All Attr';
+  if (/to strength and dexterity/.test(lower)) return '+Str/Dex';
+  if (/to strength and intelligence/.test(lower)) return '+Str/Int';
+  if (/to dexterity and intelligence/.test(lower)) return '+Dex/Int';
+  if (/to strength\b/.test(lower)) return '+Str';
+  if (/to dexterity\b/.test(lower)) return '+Dex';
+  if (/to intelligence\b/.test(lower)) return '+Int';
+  if (/physical damage to attacks/.test(lower)) return 'Phys Dmg';
+  if (/increased cast speed/.test(lower)) return 'Cast Speed';
+  if (/increased attack speed/.test(lower)) return 'Atk Speed';
+  if (/increased spell damage/.test(lower)) return 'Spell Dmg';
+  if (/rarity of items found/.test(lower)) return 'Rarity';
+  if (/mana regeneration rate/.test(lower)) return 'Mana Regen';
+  if (/regenerate .* life per second/.test(lower)) return 'Life Regen';
+  if (/charm slot/.test(lower)) return 'Charm Slot';
+  if (/reduced charm charges used/.test(lower)) return 'Charm Charges';
+  if (/increased charm effect duration/.test(lower)) return 'Charm Dur';
+  if (/life recovery from flasks/.test(lower)) return 'Flask Life';
+  if (/mana recovery from flasks/.test(lower)) return 'Flask Mana';
+  if (/increased movement speed/.test(lower)) return 'Move Speed';
+  if (/critical (?:hit|strike) chance/.test(lower)) return 'Crit Chance';
+  if (/to maximum energy shield/.test(lower)) return '+ES';
+  if (/to evasion rating/.test(lower)) return '+Evasion';
+  if (/to armour/.test(lower)) return '+Armour';
+  if (/stun threshold/.test(lower)) return 'Stun Thresh';
+  if (/item quantity|gold found/.test(lower)) return 'Gold Found';
+
+  // Generic cleanup: strip boilerplate prefixes so concise keywords remain
+  const simplified = clean
+    .replace(/^(?:\+#%?|#%?)\s+(?:to|increased|reduced|more)\s+/i, '')
+    .replace(/^adds\s+#\s+to\s+#\s+/i, '')
+    .replace(/\bresistances?\b/gi, 'Res')
+    .replace(/\bmaximum\b/gi, 'Max')
+    .replace(/\bregeneration\b/gi, 'Regen')
+    .replace(/\bdamage\b/gi, 'Dmg')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return truncateImplicitHint(simplified || clean, 22);
+}
+
+function resolveImplicitSummaryInfo(
+  item: RepoeBaseItem,
+  mods?: Record<string, RepoeMod>,
+  translations?: {
+    byCombo: Map<string, CompiledEnglishVariant[]>;
+    bySingle: Map<string, CompiledEnglishVariant[]>;
+  }
+): { implicitSpirit: number; implicitHint: string | null } {
+  let implicitSpirit = 0;
+  let skillHint: string | null = null;
+  let statHint: string | null = null;
+
+  if (!mods || !Array.isArray(item.implicits) || item.implicits.length === 0) {
+    return { implicitSpirit, implicitHint: null };
+  }
+
+  for (const modId of item.implicits) {
+    const mod = mods[modId];
+    if (!mod) continue;
+
+    // 1. Translate stats if present
+    if (Array.isArray(mod.stats) && mod.stats.length > 0 && translations) {
+      for (const s of mod.stats) {
+        if (/^(?:local_|base_)?spirit$/i.test(s.id) || s.id === 'base_spirit') {
+          const val = Math.max(s.min, s.max);
+          if (val > implicitSpirit) implicitSpirit = Math.round(val);
+        }
+      }
+
+      const formatted = formatModTextAndScale(mod.stats, translations);
+      for (const line of formatted.statTexts) {
+        const granted = stripGrantsSkillPrefix(line);
+        if (granted && !skillHint) {
+          skillHint = truncateImplicitHint(granted, 22);
+          continue;
+        }
+        // Skip pure Spirit implicit text if we already capture numeric Spirit separately
+        if (/\+#\s+to\s+spirit\b/i.test(line)) {
+          const spiritStat = mod.stats[0];
+          if (spiritStat && implicitSpirit === 0) {
+            implicitSpirit = Math.max(0, Math.round(Math.max(spiritStat.min, spiritStat.max)));
+          }
+          continue;
+        }
+        if (!formatted.isFallbackText && !statHint) {
+          const abbr = abbreviateImplicitText(line);
+          if (abbr) statHint = abbr;
+        }
+      }
+    }
+
+    // 2. Fallback to `grants_effects` when RePoE mod uses granted_effect_id without a translated string
+    if (!skillHint && Array.isArray(mod.grants_effects) && mod.grants_effects.length > 0) {
+      const geId = mod.grants_effects[0]?.granted_effect_id;
+      if (typeof geId === 'string' && geId.trim()) {
+        const humanized = humanizeGrantedEffectId(geId);
+        if (humanized) {
+          skillHint = truncateImplicitHint(humanized, 22);
+        }
+      }
+    }
+  }
+
+  return {
+    implicitSpirit,
+    implicitHint: skillHint ?? statHint,
+  };
+}
+
+export interface ExtractBaseItemsOptions {
+  mods?: Record<string, RepoeMod>;
+  statTranslations?: RepoeTranslationEntry[];
+  compiledTranslations?: {
+    byCombo: Map<string, CompiledEnglishVariant[]>;
+    bySingle: Map<string, CompiledEnglishVariant[]>;
+  };
+}
+
 /**
  * Extracts all released equippable base items per equipment category from RePoE `base_items.min.json`,
  * deduplicated by exact `name` and sorted strictly ascending by progression:
@@ -693,12 +890,18 @@ function detectDefenseSubtypeFromBaseProperties(
  *   3. `name` asc
  */
 export function extractCategoryBaseItems(
-  baseItems: Record<string, RepoeBaseItem>
+  baseItems: Record<string, RepoeBaseItem>,
+  options?: ExtractBaseItemsOptions
 ): Record<string, BaseItemEntry[]> {
   const result: Record<string, BaseItemEntry[]> = {};
   if (!baseItems || typeof baseItems !== 'object') {
     return result;
   }
+
+  const mods = options?.mods;
+  const translations =
+    options?.compiledTranslations ??
+    (options?.statTranslations ? buildTranslationMap(options.statTranslations) : undefined);
 
   const categoryById = new Map<string, ItemCategoryMeta>();
   const dedupByCategory = new Map<string, Map<string, BaseItemEntry>>();
@@ -741,6 +944,10 @@ export function extractCategoryBaseItems(
 
     const defenseSubtype = detectDefenseSubtypeFromBaseProperties(item, catMeta);
     const props = item.properties;
+    const implicitInfo = IMPLICIT_SUMMARY_CATEGORIES.has(catId)
+      ? resolveImplicitSummaryInfo(item, mods, translations)
+      : { implicitSpirit: 0, implicitHint: null };
+
     let sortPower = 0;
     let summary = `Lvl ${dropLevel}`;
 
@@ -760,7 +967,8 @@ export function extractCategoryBaseItems(
         summary = `Lvl ${dropLevel} · ${statParts.join(' / ')}`;
       }
     } else if (catMeta.isWeapon) {
-      const spirit = readRepoePropNumber(props?.spirit);
+      const propSpirit = readRepoePropNumber(props?.spirit);
+      const spirit = propSpirit > 0 ? propSpirit : implicitInfo.implicitSpirit;
       const physMin = readRepoePropNumber(props?.physical_damage_min);
       const physMax = readRepoePropNumber(props?.physical_damage_max);
       const fireMin = readRepoePropNumber(props?.fire_damage_min);
@@ -778,18 +986,28 @@ export function extractCategoryBaseItems(
       const attackTimeMs =
         typeof props?.attack_time === 'number' && props.attack_time > 0 ? props.attack_time : 0;
 
-      if (catId === 'weapon.sceptre' && spirit > 0) {
+      if (catId === 'weapon.sceptre') {
         sortPower = spirit;
-        summary = `Lvl ${dropLevel} · ${spirit} Spirit`;
+        const sceptreParts: string[] = [`Lvl ${dropLevel}`];
+        if (spirit > 0) sceptreParts.push(`${spirit} Spirit`);
+        if (implicitInfo.implicitHint) sceptreParts.push(implicitInfo.implicitHint);
+        summary = sceptreParts.join(' · ');
       } else if (totalMax > 0) {
         sortPower =
           attackTimeMs > 0
             ? Math.round(((avgDmg * 1000) / attackTimeMs) * 10) / 10
             : Math.round(avgDmg * 10) / 10;
         summary = `Lvl ${dropLevel} · ${Math.round(totalMin)}-${Math.round(totalMax)} dmg`;
-      } else if (spirit > 0) {
+      } else if (spirit > 0 || implicitInfo.implicitHint) {
         sortPower = spirit;
-        summary = `Lvl ${dropLevel} · ${spirit} Spirit`;
+        const casterParts: string[] = [`Lvl ${dropLevel}`];
+        if (spirit > 0) casterParts.push(`${spirit} Spirit`);
+        if (implicitInfo.implicitHint) casterParts.push(implicitInfo.implicitHint);
+        summary = casterParts.join(' · ');
+      }
+    } else if (IMPLICIT_SUMMARY_CATEGORIES.has(catId)) {
+      if (implicitInfo.implicitHint) {
+        summary = `Lvl ${dropLevel} · ${implicitInfo.implicitHint}`;
       }
     }
 
@@ -1373,7 +1591,10 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
   const translations = buildTranslationMap(statTranslations);
   const baseProfiles = buildCategoryBaseProfiles(baseItems);
-  const basesByCategory = extractCategoryBaseItems(baseItems);
+  const basesByCategory = extractCategoryBaseItems(baseItems, {
+    mods,
+    compiledTranslations: translations,
+  });
   const statIndex = buildStatLookupIndex(tradeStats);
 
   const hasPob2EssenceMap = Boolean(
@@ -1863,7 +2084,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       : undefined;
 
   return {
-    version: 1,
+    version: CURRENT_REPOE_SCHEMA_VERSION,
     source: 'repoe',
     updatedAt: new Date().toISOString(),
     repoeBaseUrl,
