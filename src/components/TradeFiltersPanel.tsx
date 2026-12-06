@@ -158,10 +158,10 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
     <aside
       aria-label="Weighted Sum Threshold and Quick Trade Filters"
       data-testid="trade-filters-aside"
-      className="space-y-2"
+      className="space-y-1.5"
     >
       {/* Weighted Sum Threshold Card */}
-      <div className="rounded-lg border border-[#272731] bg-[#131318] p-2.5 space-y-1.5">
+      <div className="rounded-lg border border-[#272731] bg-[#131318] p-2 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-[13px] font-semibold text-[#e5d8b8] tracking-wide">
             Weighted Sum Min
@@ -343,7 +343,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
       </div>
 
       {/* Quick Trade Filters Card */}
-      <div className="rounded-lg border border-[#272731] bg-[#131318] p-2.5 space-y-1.5">
+      <div className="rounded-lg border border-[#272731] bg-[#131318] p-2 space-y-1.5">
         <h2 className="font-display text-[13px] font-semibold text-[#e5d8b8] tracking-wide">
           Quick Trade Filters
         </h2>

@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FolderPlus,
   GripVertical,
+  PanelLeftClose,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -66,6 +67,7 @@ interface PresetsSidebarProps {
   activeLeague: string;
   backupStatus: { type: 'success' | 'error'; message: string } | null;
   onCloseMobile: () => void;
+  onCollapseDesktop: () => void;
   onCreateFolder: (name: string, parentId?: string | null) => string;
   onUpdateFolder: (
     folderId: string,
@@ -98,6 +100,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   activeLeague,
   backupStatus,
   onCloseMobile,
+  onCollapseDesktop,
   onCreateFolder,
   onUpdateFolder,
   onToggleFolder,
@@ -882,9 +885,37 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
 
   const sidebarContent = (
     <div className="h-full flex flex-col bg-[#111116] border-r border-[#24242f]">
-      {/* Sidebar Header */}
-      <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#22222c]">
-        <h2 className="font-display text-xs font-semibold tracking-wider text-[#e5d8b8] uppercase truncate">
+      {/* Brand Top Slot (48px — aligns flush with Center Sticky Top Bar) */}
+      <div className="h-[48px] shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[#24242f] bg-[#111116]">
+        <span
+          data-testid="sidebar-brand-title"
+          className="font-display text-[15px] font-bold tracking-wider text-[#f0e6cc] uppercase whitespace-nowrap truncate"
+        >
+          ExileWeight
+        </span>
+        <button
+          type="button"
+          data-testid="sidebar-collapse-btn"
+          onClick={onCollapseDesktop}
+          aria-label="Hide Saved Presets sidebar"
+          title="Collapse Saved Presets sidebar"
+          className="hidden lg:inline-flex p-1.5 rounded text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] transition-colors cursor-pointer shrink-0"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onCloseMobile}
+          aria-label="Close Saved Presets sidebar"
+          className="lg:hidden p-1.5 rounded text-[#a8a49a] hover:text-[#ecebe6] hover:bg-[#1c1c25] cursor-pointer shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Saved Presets Section Header */}
+      <div className="flex items-center justify-between px-3 py-2 border-b border-[#22222c]">
+        <h2 className="font-display text-[11px] font-semibold tracking-wider text-[#e5d8b8] uppercase truncate">
           Saved Presets
         </h2>
         <div className="flex items-center gap-0.5 shrink-0">
@@ -893,17 +924,9 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             onClick={() => setIsCreatingRootFolder((prev) => !prev)}
             aria-label="Create new folder"
             title="New Root Folder"
-            className="p-1.5 rounded text-[#a8a49a] hover:text-[#e0b455] hover:bg-[#1c1c25] transition-colors cursor-pointer"
+            className="p-1 rounded text-[#a8a49a] hover:text-[#e0b455] hover:bg-[#1c1c25] transition-colors cursor-pointer"
           >
-            <FolderPlus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onCloseMobile}
-            aria-label="Close Saved Presets sidebar"
-            className="lg:hidden p-1.5 rounded text-[#a8a49a] hover:text-[#ecebe6] hover:bg-[#1c1c25] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
+            <FolderPlus className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -1089,10 +1112,11 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
         aria-hidden="true"
       />
 
-      {/* Single Mounted Responsive Sidebar / Drawer */}
+      {/* Single Mounted Responsive Sidebar / Drawer (full viewport height from top-0 on lg+) */}
       <aside
         aria-label="Saved Presets and Folders"
-        className="fixed inset-y-0 left-0 z-50 w-[264px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-20 lg:sticky lg:top-[52px] lg:h-[calc(100vh-52px)] lg:w-[220px] shrink-0"
+        data-testid="presets-sidebar"
+        className="fixed inset-y-0 left-0 z-50 w-[264px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-30 lg:sticky lg:top-0 lg:h-screen lg:w-[220px] shrink-0"
       >
         {sidebarContent}
       </aside>

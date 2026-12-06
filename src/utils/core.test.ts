@@ -4026,8 +4026,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.012 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.012');
+  // 3. APP_VERSION bumped to 1.013 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.013');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'

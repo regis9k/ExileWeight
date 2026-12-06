@@ -1697,135 +1697,193 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0c0c0e] text-[#ecebe6]">
-      {/* Top Sticky Action Bar (52px single-row on 1080p) */}
-      <header
-        data-testid="top-sticky-header"
-        className="sticky top-0 z-40 h-[52px] flex items-center justify-between gap-3 px-3 sm:px-4 bg-[#111116]/95 backdrop-blur-xs border-b border-[#24242f]"
-      >
-        {/* Left: Sidebar Toggle + Brand + Compact DB Status Pill (timestamp in hover tooltip) */}
-        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((prev) => !prev)}
-            aria-label={sidebarOpen ? 'Hide Saved Presets sidebar' : 'Show Saved Presets sidebar'}
-            aria-expanded={sidebarOpen}
-            className="p-1.5 rounded text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] transition-colors cursor-pointer shrink-0"
-          >
-            <PanelLeft className="w-4 h-4" />
-          </button>
-          <span className="font-display text-[17px] font-bold tracking-wide text-[#f0e6cc] whitespace-nowrap shrink-0">
-            ExileWeight
-          </span>
-          <div
-            data-testid="header-db-badge"
-            title={`${database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'} · ${totalDbMods.toLocaleString()} mods · Updated: ${formatUpdatedTimestamp(database.updatedAt)}`}
-            className="hidden lg:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#171720] border border-[#272734] text-[11px] text-[#9c9990] whitespace-nowrap shrink-0"
-          >
-            <span className={database.source === 'starter' ? 'text-[#e0b455] font-medium' : 'text-[#34d399] font-medium'}>
-              {database.source === 'starter' ? 'Starter Demo' : 'Full RePoE'}
-            </span>
-            <span aria-hidden="true" className="text-[#54524c]">·</span>
-            <span className="font-mono tabular-nums text-[#c4c1b8]">{totalDbMods.toLocaleString()} mods</span>
-          </div>
+    <div className="min-h-screen bg-[#0c0c0e] text-[#ecebe6]">
+      {/* Global Status / Confirmation Toast */}
+      {shareToastMessage && (
+        <div
+          role="status"
+          data-testid="share-toast"
+          className="fixed bottom-14 right-5 z-[60] flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#11261e] border border-[#2c6b50] text-xs font-medium text-[#bbf7d0] shadow-2xl"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+          <span>{shareToastMessage}</span>
         </div>
+      )}
 
-        {/* Center-Right: Trade & Preset Action Cluster + Divider + Help & Update DB */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <a
-            href={tradeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="header-open-trade-btn"
-            className={`h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              activeMappedCount > 0
-                ? 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c]'
-                : 'bg-[#2a2720] text-[#b4a075] border border-[#4a3d24] hover:bg-[#332e24] hover:text-[#e5d8b8]'
-            }`}
+      {/* True Full-Height 3-Column Shell: Left Sidebar | Center + Sticky Top Bar | Right Sidebar */}
+      <div className="min-h-screen w-full max-w-[1920px] mx-auto flex flex-col lg:flex-row">
+        {/* Column 1: Left Presets Sidebar (top-0 to bottom-0 on lg+) */}
+        <PresetsSidebar
+          isOpen={sidebarOpen}
+          folders={folders}
+          presets={presets}
+          categories={database.categories}
+          activeLeague={quickFilters.league}
+          backupStatus={backupStatus}
+          onCloseMobile={() => setSidebarOpen(false)}
+          onCollapseDesktop={() => setSidebarOpen(false)}
+          onCreateFolder={handleCreateFolder}
+          onUpdateFolder={handleUpdateFolder}
+          onToggleFolder={handleToggleFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onMoveFolder={handleMoveFolder}
+          onMovePreset={handleMovePreset}
+          onLoadPreset={handleLoadPreset}
+          onEditPreset={(preset) => setPresetModalState({ mode: 'edit', preset })}
+          onOverwritePreset={handleOpenOverwritePresetModal}
+          onDuplicatePreset={handleDuplicatePreset}
+          onDeletePreset={handleDeletePreset}
+          onOpenSavePreset={() => setPresetModalState({ mode: 'create' })}
+          onExportBackup={handleExportBackup}
+          onExportFolder={handleExportFolder}
+          onImportBackup={handleImportBackup}
+        />
+
+        {/* Column 2: Center Column (Sticky 48px Top Action Bar + Banners + Scrollable Main + Footer) */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Center Sticky Top Action Bar (48px — aligned flush with Left Sidebar brand slot) */}
+          <header
+            data-testid="top-sticky-header"
+            className="sticky top-0 z-40 h-[48px] flex items-center justify-between gap-2 px-3 bg-[#111116]/95 backdrop-blur-xs border-b border-[#24242f]"
           >
-            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-            <span>Open in PoE 2 Trade</span>
-          </a>
+            {/* Left: Expand Sidebar + EXILEWEIGHT Badge (shown on mobile or when desktop sidebar is collapsed) + Compact DB Status Pill */}
+            <div className="flex items-center gap-2 min-w-0">
+              <div
+                className={`items-center gap-1.5 shrink-0 ${
+                  sidebarOpen ? 'inline-flex lg:hidden' : 'inline-flex'
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid="header-expand-sidebar-btn"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label="Show Saved Presets sidebar"
+                  aria-expanded={sidebarOpen}
+                  title="Expand Saved Presets sidebar"
+                  className="p-1.5 rounded text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] transition-colors cursor-pointer shrink-0"
+                >
+                  <PanelLeft className="w-4 h-4" />
+                </button>
+                <span
+                  data-testid="header-brand-badge"
+                  className="font-display text-[15px] font-bold tracking-wider text-[#f0e6cc] uppercase whitespace-nowrap shrink-0"
+                >
+                  ExileWeight
+                </span>
+              </div>
 
-          <button
-            type="button"
-            data-testid="header-copy-link-btn"
-            onClick={() => void handleCopyTradeLink()}
-            title="Copy PoE 2 Trade search URL"
-            className="h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#ecebe6] hover:bg-[#242430] hover:border-[#424254] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            {copiedHeaderLink ? (
-              <Check className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
-            ) : (
-              <Copy className="w-3.5 h-3.5 text-[#a8a49a] shrink-0" />
-            )}
-            <span>{copiedHeaderLink ? 'Copied' : 'Copy Link'}</span>
-          </button>
+              <div
+                data-testid="header-db-badge"
+                title={`${database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'} · ${totalDbMods.toLocaleString()} mods · Updated: ${formatUpdatedTimestamp(database.updatedAt)}`}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#171720] border border-[#272734] text-[11px] text-[#9c9990] whitespace-nowrap shrink-0"
+              >
+                <span className={database.source === 'starter' ? 'text-[#e0b455] font-medium' : 'text-[#34d399] font-medium'}>
+                  {database.source === 'starter' ? 'Starter Demo' : 'Full RePoE'}
+                </span>
+                <span aria-hidden="true" className="text-[#54524c]">·</span>
+                <span className="font-mono tabular-nums text-[#c4c1b8]">{totalDbMods.toLocaleString()} mods</span>
+              </div>
+            </div>
 
-          <button
-            type="button"
-            data-testid="header-share-setup-btn"
-            onClick={() => void handleShareSetup()}
-            title="Copy shareable ExileWeight setup link (#s=...)"
-            className="h-8 hidden md:inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#dbeafe] hover:border-[#60a5fa]/60 hover:bg-[#242430] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            {sharedHeaderSetup ? (
-              <Check className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
-            ) : (
-              <Share2 className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />
-            )}
-            <span>{sharedHeaderSetup ? 'Copied!' : 'Share Setup'}</span>
-          </button>
+            {/* Right: Trade & Preset Action Cluster + Divider + Help & Update DB */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <a
+                href={tradeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="header-open-trade-btn"
+                className={`h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeMappedCount > 0
+                    ? 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c]'
+                    : 'bg-[#2a2720] text-[#b4a075] border border-[#4a3d24] hover:bg-[#332e24] hover:text-[#e5d8b8]'
+                }`}
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span>Open in PoE 2 Trade</span>
+              </a>
 
-          <button
-            type="button"
-            data-testid="header-save-preset-btn"
-            onClick={() => setPresetModalState({ mode: 'create' })}
-            title="Save current setup to a folder"
-            className="h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#e5d8b8] hover:border-[#c89b3c]/60 hover:bg-[#242430] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <BookmarkPlus className="w-3.5 h-3.5 text-[#c89b3c] shrink-0" />
-            <span>Save Preset</span>
-          </button>
+              <button
+                type="button"
+                data-testid="header-copy-link-btn"
+                onClick={() => void handleCopyTradeLink()}
+                aria-label="Copy Link"
+                title="Copy PoE 2 Trade search URL"
+                className="h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2 xl:px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#ecebe6] hover:bg-[#242430] hover:border-[#424254] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {copiedHeaderLink ? (
+                  <Check className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-[#a8a49a] shrink-0" />
+                )}
+                <span className="hidden xl:inline">{copiedHeaderLink ? 'Copied' : 'Copy Link'}</span>
+              </button>
 
-          <span aria-hidden="true" className="hidden sm:block h-5 w-px bg-[#282834] mx-1 shrink-0" />
+              <button
+                type="button"
+                data-testid="header-share-setup-btn"
+                onClick={() => void handleShareSetup()}
+                aria-label="Share Setup"
+                title="Copy shareable ExileWeight setup link (#s=...)"
+                className="h-8 hidden md:inline-flex items-center justify-center gap-1.5 px-2 xl:px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#dbeafe] hover:border-[#60a5fa]/60 hover:bg-[#242430] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {sharedHeaderSetup ? (
+                  <Check className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />
+                )}
+                <span className="hidden xl:inline">{sharedHeaderSetup ? 'Copied!' : 'Share Setup'}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setWelcomeOpenedManually(true);
-              setWelcomeModalOpen(true);
-            }}
-            aria-label="Open Quick Start Guide"
-            title="Quick Start Guide"
-            className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] border border-transparent hover:border-[#2d2d39] transition-colors cursor-pointer shrink-0"
-          >
-            <HelpCircle className="w-4 h-4" />
-          </button>
+              <button
+                type="button"
+                data-testid="header-save-preset-btn"
+                onClick={() => setPresetModalState({ mode: 'create' })}
+                aria-label="Save Preset"
+                title="Save current setup to a folder"
+                className="h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2 xl:px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#e5d8b8] hover:border-[#c89b3c]/60 hover:bg-[#242430] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5 text-[#c89b3c] shrink-0" />
+                <span className="hidden xl:inline">Save Preset</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setUpdateModalOpen(true)}
-            title={
-              dbIsStale
-                ? 'Database is over 7 days old — click to fetch the latest PoE 2 patch data'
-                : 'Update PoE 2 mod database (RePoE + PoB2 + Trade)'
-            }
-            className="relative h-8 inline-flex items-center gap-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/50 text-[#f0e6cc] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Database className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden xl:inline">Update Database</span>
-            <span className="xl:hidden">Update DB</span>
-            {dbIsStale && (
-              <span
-                data-testid="stale-db-indicator"
-                aria-label="Database is older than 7 days"
-                className="w-2 h-2 rounded-full bg-[#f59e0b] ring-2 ring-[#f59e0b]/35 shrink-0"
-              />
-            )}
-          </button>
-        </div>
-      </header>
+              <span aria-hidden="true" className="hidden sm:block h-5 w-px bg-[#282834] mx-0.5 shrink-0" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setWelcomeOpenedManually(true);
+                  setWelcomeModalOpen(true);
+                }}
+                aria-label="Open Quick Start Guide"
+                title="Quick Start Guide"
+                className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] border border-transparent hover:border-[#2d2d39] transition-colors cursor-pointer shrink-0"
+              >
+                <HelpCircle className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setUpdateModalOpen(true)}
+                title={
+                  dbIsStale
+                    ? 'Database is over 7 days old — click to fetch the latest PoE 2 patch data'
+                    : 'Update PoE 2 mod database (RePoE + PoB2 + Trade)'
+                }
+                className="relative h-8 inline-flex items-center gap-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/50 text-[#f0e6cc] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Database className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">Update Database</span>
+                <span className="xl:hidden">Update DB</span>
+                {dbIsStale && (
+                  <span
+                    data-testid="stale-db-indicator"
+                    aria-label="Database is older than 7 days"
+                    className="w-2 h-2 rounded-full bg-[#f59e0b] ring-2 ring-[#f59e0b]/35 shrink-0"
+                  />
+                )}
+              </button>
+            </div>
+          </header>
 
       {/* First-Visit Auto-Fetch Progress / Error Banner */}
       {autoFetchState.status === 'loading' && (
@@ -1941,49 +1999,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Global Status / Confirmation Toast */}
-      {shareToastMessage && (
-        <div
-          role="status"
-          data-testid="share-toast"
-          className="fixed bottom-14 right-5 z-[60] flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#11261e] border border-[#2c6b50] text-xs font-medium text-[#bbf7d0] shadow-2xl"
-        >
-          <CheckCircle2 className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
-          <span>{shareToastMessage}</span>
-        </div>
-      )}
-
-      {/* Main Workspace: Collapsible Presets Sidebar + Full-Width Unified-Scroll Center & Right Panel */}
-      <div className="flex-1 flex min-w-0 w-full max-w-[1920px] mx-auto">
-        <PresetsSidebar
-          isOpen={sidebarOpen}
-          folders={folders}
-          presets={presets}
-          categories={database.categories}
-          activeLeague={quickFilters.league}
-          backupStatus={backupStatus}
-          onCloseMobile={() => setSidebarOpen(false)}
-          onCreateFolder={handleCreateFolder}
-          onUpdateFolder={handleUpdateFolder}
-          onToggleFolder={handleToggleFolder}
-          onDeleteFolder={handleDeleteFolder}
-          onMoveFolder={handleMoveFolder}
-          onMovePreset={handleMovePreset}
-          onLoadPreset={handleLoadPreset}
-          onEditPreset={(preset) => setPresetModalState({ mode: 'edit', preset })}
-          onOverwritePreset={handleOpenOverwritePresetModal}
-          onDuplicatePreset={handleDuplicatePreset}
-          onDeletePreset={handleDeletePreset}
-          onOpenSavePreset={() => setPresetModalState({ mode: 'create' })}
-          onExportBackup={handleExportBackup}
-          onExportFolder={handleExportFolder}
-          onImportBackup={handleImportBackup}
-        />
-
-        <main className="flex-1 min-w-0 px-3 py-3">
-          <div className="w-full grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_316px] gap-3.5 items-start">
-            {/* Left/Center Scrollable Mod Builder */}
-            <div className="min-w-0 space-y-2.5">
+          {/* Center Scrollable Mod Builder Workspace */}
+          <main className="flex-1 min-w-0 px-3 py-2.5 space-y-2.5">
               {/* Top Item Selection Bar */}
               <section
                 aria-label="Item Selection Controls"
@@ -2184,57 +2201,63 @@ export default function App() {
                 onClearVmaxOverride={handleClearVmaxOverride}
                 onDeleteCustomMod={handleDeleteCustomMod}
               />
-            </div>
+          </main>
 
-            {/* Right Trade Filters & Weighted Sum Column (sticky on 1080p desktop, zero inner scrollbar) */}
-            <div
-              className="min-w-0 xl:sticky xl:top-[56px] xl:self-start xl:max-h-[calc(100vh-62px)] xl:overflow-y-auto"
-              data-testid="right-trade-panel-wrapper"
-            >
-              <TradeFiltersPanel
-                category={activeCategory}
-                maxIlvl={maxIlvl}
-                mappedSelectedCount={activeMappedCount}
-                weightedModCount={mappedSelectedEntries.length}
-                requiredModCount={requiredConstraintData.requiredModCount}
-                totalSelectedCount={resolvedSelectedMods.length}
-                thresholdSettings={thresholdSettings}
-                thresholdCalc={thresholdCalc}
-                filters={quickFilters}
-                availableLeagues={availableLeagues}
-                isRefreshingLeagues={isRefreshingLeagues}
-                leagueFeedback={leagueFeedback}
-                hasEmptyPrefixStat={Boolean(database.emptyPrefixStatId)}
-                hasEmptySuffixStat={Boolean(database.emptySuffixStatId)}
-                payload={tradePayload}
-                tradeUrl={tradeUrl}
-                onThresholdChange={(patch) =>
-                  setThresholdSettings((prev) => ({ ...prev, ...patch }))
-                }
-                onFiltersChange={(patch) => {
-                  setQuickFilters((prev) => ({ ...prev, ...patch }));
-                  if ('maxReqLvl' in patch) {
-                    const nextRawLvl = patch.maxReqLvl ?? '';
-                    if (nextRawLvl.trim() === '') {
-                      setMaxIlvl(DEFAULT_MAX_ILVL);
-                    } else {
-                      const derived = deriveMaxIlvlFromCharLevel(nextRawLvl);
-                      if (derived !== null) {
-                        setMaxIlvl(derived);
-                      }
-                    }
-                  }
-                }}
-                onRefreshLeagues={handleRefreshLeagues}
-                onAddCustomLeague={handleAddCustomLeague}
-              />
-            </div>
+          {/* Desktop Center-Column Footer (keeps Left & Right Sidebars anchored full-height top-0 to bottom-0) */}
+          <div className="hidden lg:block">
+            <AppFooter />
           </div>
-        </main>
-      </div>
+        </div>
 
-      {/* Subtle App Footer with Credits & Maintainer Tools */}
-      <AppFooter />
+        {/* Column 3: Right Trade Filters & Weighted Sum Sidebar (full-height from top-0, zero scrollbar on 1080p) */}
+        <div
+          className="w-full lg:w-[315px] shrink-0 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto border-t lg:border-t-0 lg:border-l border-[#24242f] bg-[#0f0f14] p-2.5"
+          data-testid="right-trade-panel-wrapper"
+        >
+          <TradeFiltersPanel
+            category={activeCategory}
+            maxIlvl={maxIlvl}
+            mappedSelectedCount={activeMappedCount}
+            weightedModCount={mappedSelectedEntries.length}
+            requiredModCount={requiredConstraintData.requiredModCount}
+            totalSelectedCount={resolvedSelectedMods.length}
+            thresholdSettings={thresholdSettings}
+            thresholdCalc={thresholdCalc}
+            filters={quickFilters}
+            availableLeagues={availableLeagues}
+            isRefreshingLeagues={isRefreshingLeagues}
+            leagueFeedback={leagueFeedback}
+            hasEmptyPrefixStat={Boolean(database.emptyPrefixStatId)}
+            hasEmptySuffixStat={Boolean(database.emptySuffixStatId)}
+            payload={tradePayload}
+            tradeUrl={tradeUrl}
+            onThresholdChange={(patch) =>
+              setThresholdSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onFiltersChange={(patch) => {
+              setQuickFilters((prev) => ({ ...prev, ...patch }));
+              if ('maxReqLvl' in patch) {
+                const nextRawLvl = patch.maxReqLvl ?? '';
+                if (nextRawLvl.trim() === '') {
+                  setMaxIlvl(DEFAULT_MAX_ILVL);
+                } else {
+                  const derived = deriveMaxIlvlFromCharLevel(nextRawLvl);
+                  if (derived !== null) {
+                    setMaxIlvl(derived);
+                  }
+                }
+              }
+            }}
+            onRefreshLeagues={handleRefreshLeagues}
+            onAddCustomLeague={handleAddCustomLeague}
+          />
+        </div>
+
+        {/* Mobile / Narrow-Screen Footer (below stacked Right Sidebar) */}
+        <div className="lg:hidden">
+          <AppFooter />
+        </div>
+      </div>
 
       {/* Modals */}
       <WelcomeGuideModal
