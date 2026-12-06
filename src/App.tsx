@@ -119,7 +119,6 @@ import {
 } from './utils/statMatcher';
 import {
   filterBaseItemsForCategory,
-  formatBaseTypeOptionLabel,
 } from './utils/repoeParser';
 import {
   RequiredFilterEntry,
@@ -141,6 +140,7 @@ import {
 } from './utils/itemClipboardParser';
 import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
+import { BaseTypeDropdown } from './components/BaseTypeDropdown';
 import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
 import { ImportBackupModal } from './components/ImportBackupModal';
 import { ModListSections } from './components/ModListSections';
@@ -1621,7 +1621,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#0c0c0e] text-[#ecebe6]">
       {/* Top Bar (3-zone contract) */}
-      <header className="sticky top-0 z-30 h-[57px] flex items-center justify-between gap-4 px-4 sm:px-6 bg-[#111116]/95 backdrop-blur-xs border-b border-[#24242f]">
+      <header className="sticky top-0 z-30 h-[57px] flex items-center justify-between gap-4 px-3 sm:px-4 bg-[#111116]/95 backdrop-blur-xs border-b border-[#24242f]">
         {/* Zone 1: Brand + Sidebar Toggle */}
         <div className="flex items-center gap-3 shrink-0">
           <button
@@ -1813,8 +1813,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Workspace: Collapsible Presets Sidebar + Scrollable Center + Sticky Right Trade Panel */}
-      <div className="flex-1 flex min-w-0">
+      {/* Main Workspace: Collapsible Presets Sidebar + Full-Width Unified-Scroll Center & Right Panel */}
+      <div className="flex-1 flex min-w-0 w-full max-w-[1920px] mx-auto">
         <PresetsSidebar
           isOpen={sidebarOpen}
           folders={folders}
@@ -1840,16 +1840,16 @@ export default function App() {
           onImportBackup={handleImportBackup}
         />
 
-        <main className="flex-1 min-w-0 px-4 sm:px-6 py-5">
-          <div className="max-w-[1380px] mx-auto grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_348px] gap-6 items-start">
+        <main className="flex-1 min-w-0 px-3 py-3">
+          <div className="w-full grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_316px] gap-3.5 items-start">
             {/* Left/Center Scrollable Mod Builder */}
-            <div className="min-w-0 space-y-4">
+            <div className="min-w-0 space-y-2.5">
               {/* Top Item Selection Bar */}
               <section
                 aria-label="Item Selection Controls"
-                className="rounded-lg border border-[#272731] bg-[#131318] p-4 space-y-3.5"
+                className="rounded-lg border border-[#272731] bg-[#131318] p-3 space-y-2.5"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
                   {/* Item Category */}
                   <div className="lg:col-span-3">
                     <label htmlFor="item-category-select" className="block text-xs text-[#b7b4aa] mb-1">
@@ -1878,31 +1878,21 @@ export default function App() {
                     </select>
                   </div>
 
-                  {/* Base Type */}
+                  {/* Base Type (Custom PoE 2 Dropdown with Full Hover Tooltip) */}
                   <div className="lg:col-span-3">
                     <label htmlFor="base-type-select" className="block text-xs text-[#b7b4aa] mb-1">
                       Base Type
                     </label>
-                    <select
+                    <BaseTypeDropdown
                       id="base-type-select"
-                      aria-label="Base Type"
                       value={baseType}
-                      onChange={(e) => setBaseType(e.target.value)}
-                      className="w-full px-2.5 py-2 text-sm rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
-                    >
-                      <option value="">Any Base</option>
-                      {baseType && !availableBaseItems.some((b) => b.name === baseType) && (
-                        <option value={baseType}>{baseType}</option>
+                      items={availableBaseItems}
+                      categoryLabel={activeCategory.label}
+                      showDefenseBadge={Boolean(
+                        activeCategory.hasDefenseSubtypes && defenseSubtype === 'all'
                       )}
-                      {availableBaseItems.map((entry) => (
-                        <option key={entry.name} value={entry.name}>
-                          {formatBaseTypeOptionLabel(
-                            entry,
-                            Boolean(activeCategory.hasDefenseSubtypes && defenseSubtype === 'all')
-                          )}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setBaseType}
+                    />
                   </div>
 
                   {/* Max ilvl Slider + Numeric Input */}
@@ -2054,8 +2044,8 @@ export default function App() {
               />
             </div>
 
-            {/* Right Sticky Trade Filters & Weighted Sum Column */}
-            <div className="xl:sticky xl:top-[73px] xl:max-h-[calc(100vh-89px)] xl:overflow-y-auto xl:pr-1">
+            {/* Right Trade Filters & Weighted Sum Column (unified single page scroll) */}
+            <div className="min-w-0" data-testid="right-trade-panel-wrapper">
               <TradeFiltersPanel
                 category={activeCategory}
                 maxIlvl={maxIlvl}

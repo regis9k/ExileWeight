@@ -135,14 +135,14 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {/* SECTION 1: BASE MODS (Prefixes / Suffixes 2-column split on wide screens) */}
       <section aria-label="Base Mods" className="rounded-lg border border-[#272731] bg-[#131318] overflow-hidden">
         <button
           type="button"
           onClick={() => setBaseExpanded((prev) => !prev)}
           aria-expanded={baseExpanded}
-          className="w-full flex items-center justify-between px-4 py-3 bg-[#17171f] border-b border-[#24242f] hover:bg-[#1c1c26] transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between px-3.5 py-2.5 bg-[#17171f] border-b border-[#24242f] hover:bg-[#1c1c26] transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-2.5">
             {baseExpanded ? (
@@ -166,7 +166,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
           <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[#24242f]">
             {/* Prefixes Column */}
             <div>
-              <div className="flex items-center justify-between px-3 py-2 bg-[#111117] border-b border-[#22222c]">
+              <div className="flex items-center justify-between px-3 py-1.5 bg-[#111117] border-b border-[#22222c]">
                 <div className="flex items-center gap-2">
                   <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#17253d] text-[#60a5fa] border border-[#253b61]">
                     PRE
@@ -186,7 +186,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
 
             {/* Suffixes Column */}
             <div>
-              <div className="flex items-center justify-between px-3 py-2 bg-[#111117] border-b border-[#22222c]">
+              <div className="flex items-center justify-between px-3 py-1.5 bg-[#111117] border-b border-[#22222c]">
                 <div className="flex items-center gap-2">
                   <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#102a22] text-[#34d399] border border-[#1d4c3d]">
                     SUF
@@ -217,7 +217,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
             type="button"
             onClick={() => setDesecratedExpanded((prev) => !prev)}
             aria-expanded={desecratedExpanded}
-            className="w-full flex items-center justify-between px-4 py-3 bg-[#1c1628] border-b border-[#3a2554]/70 hover:bg-[#231b32] transition-colors cursor-pointer"
+            className="w-full flex items-center justify-between px-3.5 py-2.5 bg-[#1c1628] border-b border-[#3a2554]/70 hover:bg-[#231b32] transition-colors cursor-pointer"
           >
             <div className="flex flex-wrap items-center gap-2.5">
               {desecratedExpanded ? (
@@ -274,7 +274,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
         aria-label="Essence and Custom Mods"
         className="rounded-lg border border-[#1d5464]/80 bg-[#10161a] overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-2.5 bg-[#132028] border-b border-[#1d4554]/80">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-2 bg-[#132028] border-b border-[#1d4554]/80">
           <button
             type="button"
             onClick={() => setEssenceExpanded((prev) => !prev)}
@@ -428,7 +428,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
             type="button"
             onClick={() => setVaalExpanded((prev) => !prev)}
             aria-expanded={vaalExpanded}
-            className="w-full flex items-center justify-between px-4 py-3 bg-[#241318] border-b border-[#5e1925]/80 hover:bg-[#2c171d] transition-colors cursor-pointer"
+            className="w-full flex items-center justify-between px-3.5 py-2.5 bg-[#241318] border-b border-[#5e1925]/80 hover:bg-[#2c171d] transition-colors cursor-pointer"
           >
             <div className="flex flex-wrap items-center gap-2.5">
               {vaalExpanded ? (
@@ -480,7 +480,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
             type="button"
             onClick={() => setSpecialExpanded((prev) => !prev)}
             aria-expanded={specialExpanded}
-            className="w-full flex items-center justify-between px-4 py-3 bg-[#1e1a13] border-b border-[#3d311b]/80 hover:bg-[#262017] transition-colors cursor-pointer"
+            className="w-full flex items-center justify-between px-3.5 py-2.5 bg-[#1e1a13] border-b border-[#3d311b]/80 hover:bg-[#262017] transition-colors cursor-pointer"
           >
             <div className="flex flex-wrap items-center gap-2.5">
               {specialExpanded ? (

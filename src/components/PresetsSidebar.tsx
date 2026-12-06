@@ -581,14 +581,14 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-2 gap-1">
           <button
             type="button"
             onClick={() => onLoadPreset(preset)}
             aria-label={`Load preset ${preset.name}`}
-            className="inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded text-[11px] font-medium bg-[#1f1f29] border border-[#2f2f3d] text-[#dcd9d0] hover:border-[#c89b3c]/60 hover:text-[#f5e6c4] transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#1f1f29] border border-[#2f2f3d] text-[#dcd9d0] hover:border-[#c89b3c]/60 hover:text-[#f5e6c4] transition-colors cursor-pointer whitespace-nowrap"
           >
-            <RotateCcw className="w-3 h-3 shrink-0" />
+            <RotateCcw className="w-2.5 h-2.5 shrink-0" />
             <span>Load</span>
           </button>
 
@@ -598,9 +598,9 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             rel="noopener noreferrer"
             aria-label={`Open Trade for preset ${preset.name}`}
             title={`Open in PoE 2 Trade (${activeLeague})`}
-            className="inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded text-[11px] font-medium bg-[#c89b3c]/15 border border-[#c89b3c]/40 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#c89b3c]/15 border border-[#c89b3c]/40 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors whitespace-nowrap"
           >
-            <ExternalLink className="w-3 h-3 shrink-0" />
+            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
             <span>Open Trade</span>
           </a>
         </div>
@@ -841,8 +841,8 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
         {/* Expanded Children (Nested Subfolders + Direct Presets) */}
         {folder.isExpanded && (
           <div
-            className="ml-2 pl-2.5 border-l border-[#232330] space-y-1.5"
-            style={{ marginLeft: '10px', paddingLeft: '10px' }}
+            className="ml-1.5 pl-2 border-l border-[#232330] space-y-1.5"
+            style={{ marginLeft: '7px', paddingLeft: '8px' }}
           >
             {childFolders.map((child) => renderFolderNode(child, depth + 1))}
 
@@ -864,11 +864,11 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   const sidebarContent = (
     <div className="h-full flex flex-col bg-[#111116] border-r border-[#24242f]">
       {/* Sidebar Header */}
-      <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#22222c]">
-        <h2 className="font-display text-xs font-semibold tracking-wider text-[#e5d8b8] uppercase">
+      <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#22222c]">
+        <h2 className="font-display text-xs font-semibold tracking-wider text-[#e5d8b8] uppercase truncate">
           Saved Presets
         </h2>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={() => setIsCreatingRootFolder((prev) => !prev)}
@@ -890,13 +890,13 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       </div>
 
       {/* Save Current Button + New Root Folder Input */}
-      <div className="p-3 space-y-2.5 border-b border-[#22222c]">
+      <div className="p-2.5 space-y-2 border-b border-[#22222c]">
         <button
           type="button"
           onClick={onOpenSavePreset}
-          className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/45 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap"
+          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/45 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap"
         >
-          <BookmarkPlus className="w-3.5 h-3.5" />
+          <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
           <span>Save Current Setup</span>
         </button>
 
@@ -915,7 +915,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
               }}
               placeholder="Folder name..."
               aria-label="New folder name"
-              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded bg-[#0c0c10] border border-[#343444] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
+              className="flex-1 min-w-0 px-2 py-1.5 text-xs rounded bg-[#0c0c10] border border-[#343444] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
             />
             <button
               type="submit"
@@ -929,7 +929,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       </div>
 
       {/* Folders & Presets Tree */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-2">
+      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5">
         {/* Top Root Drop Zone (visible only when dragging a nested subfolder) */}
         {isDraggingNestedFolder && (
           <div
@@ -1012,11 +1012,11 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       </div>
 
       {/* Backup Export / Import Footer */}
-      <div className="p-3 border-t border-[#22222c] space-y-2 bg-[#0e0e13]">
+      <div className="p-2.5 border-t border-[#22222c] space-y-1.5 bg-[#0e0e13]">
         {backupStatus && (
           <div
             role="status"
-            className={`text-[11px] px-2.5 py-1.5 rounded border ${
+            className={`text-[11px] px-2 py-1.5 rounded border ${
               backupStatus.type === 'success'
                 ? 'bg-[#11261e] border-[#245943] text-[#bbf7d0]'
                 : 'bg-[#2a1414] border-[#6e2b2b] text-[#fecaca]'
@@ -1030,9 +1030,9 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
           <button
             type="button"
             onClick={onExportBackup}
-            className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[11px] font-medium bg-[#181820] border border-[#2a2a36] text-[#c9c6bc] hover:text-[#ecebe6] hover:border-[#3b3b4c] transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded text-[10.5px] font-medium bg-[#181820] border border-[#2a2a36] text-[#c9c6bc] hover:text-[#ecebe6] hover:border-[#3b3b4c] transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Download className="w-3 h-3" />
+            <Download className="w-3 h-3 shrink-0" />
             <span>Export .json</span>
           </button>
 
@@ -1046,9 +1046,9 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
           <button
             type="button"
             onClick={() => importInputRef.current?.click()}
-            className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[11px] font-medium bg-[#181820] border border-[#2a2a36] text-[#c9c6bc] hover:text-[#ecebe6] hover:border-[#3b3b4c] transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded text-[10.5px] font-medium bg-[#181820] border border-[#2a2a36] text-[#c9c6bc] hover:text-[#ecebe6] hover:border-[#3b3b4c] transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Upload className="w-3 h-3" />
+            <Upload className="w-3 h-3 shrink-0" />
             <span>Import .json</span>
           </button>
         </div>
@@ -1070,7 +1070,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       {/* Single Mounted Responsive Sidebar / Drawer */}
       <aside
         aria-label="Saved Presets and Folders"
-        className="fixed inset-y-0 left-0 z-50 w-[288px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-20 lg:sticky lg:top-[57px] lg:h-[calc(100vh-57px)] lg:w-[276px] shrink-0"
+        className="fixed inset-y-0 left-0 z-50 w-[264px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-20 lg:sticky lg:top-[57px] lg:h-[calc(100vh-57px)] lg:w-[220px] shrink-0"
       >
         {sidebarContent}
       </aside>

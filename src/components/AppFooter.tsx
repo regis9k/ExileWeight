@@ -50,8 +50,8 @@ export const AppFooter: React.FC = () => {
   }, [devOpen]);
 
   return (
-    <footer className="border-t border-[#20202b] bg-[#101015] px-4 sm:px-6 py-2.5 text-[11px] text-[#7a7870]">
-      <div className="max-w-[1680px] mx-auto flex flex-wrap items-center justify-between gap-2">
+    <footer className="border-t border-[#20202b] bg-[#101015] px-3 sm:px-4 py-2 text-[11px] text-[#7a7870]">
+      <div className="max-w-[1920px] mx-auto flex flex-wrap items-center justify-between gap-2">
         <p className="leading-snug">
           Data via RePoE, Path of Building PoE 2 &amp; Exiled Exchange 2 · Not affiliated with
           Grinding Gear Games.

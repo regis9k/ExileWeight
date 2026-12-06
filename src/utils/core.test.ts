@@ -4020,8 +4020,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.009 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.009');
+  // 3. APP_VERSION bumped to 1.010 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.010');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -4881,7 +4881,7 @@ test('Base Type indexing from RePoE base_items, progression sorting, defense fil
   assert.equal(chestBases[2].defenseSubtype, 'dex_int');
   assert.equal(chestBases[2].summary, 'Lvl 52 · 110 EV / 45 ES');
   assert.equal(chestBases[3].sortPower, 245);
-  assert.equal(chestBases[3].summary, 'Lvl 65 · 245 AR');
+  assert.equal(chestBases[3].summary, 'Lvl 65 · 230-260 AR');
 
   const sceptreBases = extracted['weapon.sceptre'] ?? [];
   assert.equal(sceptreBases.length, 1);
@@ -4892,7 +4892,7 @@ test('Base Type indexing from RePoE base_items, progression sorting, defense fil
     bowBases.map((b) => b.name),
     ['Crude Bow', 'Expert Dualstring Bow']
   );
-  assert.equal(bowBases[1].summary, 'Lvl 78 · 50-90 dmg');
+  assert.equal(bowBases[1].summary, 'Lvl 78 · 50-90 dmg · 1.18 APS');
 
   const ringBases = extracted['accessory.ring'] ?? [];
   assert.deepEqual(
@@ -4917,7 +4917,7 @@ test('Base Type indexing from RePoE base_items, progression sorting, defense fil
   assert.equal(allChestBases.length, 4);
   assert.equal(
     formatBaseTypeOptionLabel(chestBases[3], false),
-    'Expert Steel Plate (Lvl 65 · 245 AR)'
+    'Expert Steel Plate (Lvl 65 · 230-260 AR)'
   );
   assert.equal(
     formatBaseTypeOptionLabel(chestBases[2], true),
@@ -5516,8 +5516,8 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
   assert.equal(loadPlanRawPlus20.manualMinOverride, String(Math.round(loadPlanRawPlus20.itemScore * 1.2)));
 });
 
-test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema v3', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 3);
+test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 4);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -5700,7 +5700,7 @@ test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, g
     repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
     tradeStatsSource: 'Test',
   });
-  assert.equal(db.version, 3);
+  assert.equal(db.version, CURRENT_REPOE_SCHEMA_VERSION);
   assert.equal(db.repoeDiagnostics?.casterBaseSamples?.length, 3);
   assert.equal(db.repoeDiagnostics?.casterBaseSamples?.[0].resolvedSummary, 'Lvl 1 · 100 Spirit · Skeletal Warrior');
 });
@@ -5849,3 +5849,183 @@ test('v1.009 Paste Item: single-line Requires: header ignored cleanly, and Tab 1
   assert.equal(evalIasRow.presetMultiplier, 1.0);
   assert.ok(evalIasRow.points >= 149.8 && evalIasRow.points <= 150.2);
 });
+
+test('v1.010 Full Base Item Properties: requirements, defences (AR/EV/ES/Block/MS), weapon (dmg/Crit/APS/Range/Reload), Spirit, untruncated implicitsFull & v3->v4 auto-reindex', () => {
+  const baseItems: Record<string, any> = {
+    'Metadata/Items/Armours/BodyArmours/BodyStrEndgame': {
+      name: 'Expert Steel Plate',
+      item_class: 'Body Armours',
+      release_state: 'released',
+      drop_level: 65,
+      requirements: { level: 65, strength: 148, dexterity: 0, intelligence: 0 },
+      properties: {
+        armour: { min: 340, max: 392 },
+        movement_speed: -500, // basis points -> -5%
+      },
+      implicits: ['BodyArmourMovementPenaltyImplicit'],
+      tags: ['body_armour', 'str_armour', 'default'],
+    },
+    'Metadata/Items/Armours/Shields/ShieldStrDex1': {
+      name: 'Expert Crest Shield',
+      item_class: 'Shields',
+      release_state: 'released',
+      drop_level: 72,
+      requirements: { level: 72, strength: 88, dexterity: 88 },
+      properties: {
+        armour: { min: 185, max: 215 },
+        evasion: { min: 170, max: 198 },
+        block: 26,
+        movement_speed: -150, // -1.5%
+      },
+      skills_granted: ['SkillGemShieldBlock'],
+      tags: ['shield', 'str_dex_armour', 'default'],
+    },
+    'Metadata/Items/Weapons/TwoHandWeapons/Crossbows/CrossbowEndgame': {
+      name: 'Expert Bombard Crossbow',
+      item_class: 'Crossbows',
+      release_state: 'released',
+      drop_level: 77,
+      requirements: { level: 77, strength: 102, dexterity: 102 },
+      properties: {
+        physical_damage_min: 52,
+        physical_damage_max: 118,
+        critical_strike_chance: 650, // basis points -> 6.5%
+        attack_time: 690, // ms -> 1.45 APS
+        range: 120, // decimetres -> 12m
+        reload_time: 750, // ms -> 0.75s
+      },
+      implicits: ['CrossbowExtraGrenadeImplicit'],
+      tags: ['crossbow', 'two_hand_weapon', 'default'],
+    },
+    'Metadata/Items/Weapons/OneHandWeapons/Sceptres/ShrineFire': {
+      name: 'Shrine Sceptre',
+      item_class: 'Sceptres',
+      release_state: 'released',
+      drop_level: 28,
+      requirements: { level: 28, strength: 30, intelligence: 48 },
+      properties: { spirit: 100 },
+      skills_granted: ['SkillGemPurityOfFire'],
+      tags: ['sceptre', 'default'],
+    },
+    'Metadata/Items/Weapons/OneHandWeapons/Sceptres/ShrineIce': {
+      name: 'Shrine Sceptre',
+      item_class: 'Sceptres',
+      release_state: 'released',
+      drop_level: 28,
+      requirements: { level: 28, strength: 30, intelligence: 48 },
+      properties: { spirit: 100 },
+      skills_granted: ['SkillGemPurityOfIce'],
+      tags: ['sceptre', 'default'],
+    },
+  };
+
+  const mods: Record<string, any> = {
+    BodyArmourMovementPenaltyImplicit: {
+      generation_type: 'implicit',
+      stats: [{ id: 'base_movement_velocity_+%', min: -5, max: -5 }],
+    },
+    CrossbowExtraGrenadeImplicit: {
+      generation_type: 'implicit',
+      stats: [{ id: 'crossbow_fires_extra_grenade', min: 1, max: 1 }],
+    },
+  };
+
+  const statTranslations: any[] = [
+    {
+      ids: ['base_movement_velocity_+%'],
+      English: [
+        {
+          condition: [{ max: -1 }],
+          string: '{0}% reduced Movement Speed',
+          format: ['#'],
+          index_handlers: [['negate']],
+        },
+      ],
+    },
+    {
+      ids: ['crossbow_fires_extra_grenade'],
+      English: [
+        {
+          condition: [{}],
+          string: 'Loads an additional Bolt and fires +{0} Grenade Projectile',
+          format: ['#'],
+        },
+      ],
+    },
+  ];
+
+  const skillDisplayNames = buildSkillDisplayNameMap({
+    'Metadata/Items/Gems/SkillGemShieldBlock': {
+      base_item: { display_name: 'Raise Shield' },
+      grants_skills: ['SkillGemShieldBlock'],
+    },
+    'Metadata/Items/Gems/SkillGemPurityOfFire': {
+      base_item: { display_name: 'Purity of Fire' },
+      grants_skills: ['SkillGemPurityOfFire'],
+    },
+    'Metadata/Items/Gems/SkillGemPurityOfIce': {
+      base_item: { display_name: 'Purity of Ice' },
+      grants_skills: ['SkillGemPurityOfIce'],
+    },
+  });
+
+  const extracted = extractCategoryBaseItems(baseItems, {
+    mods,
+    statTranslations,
+    skillDisplayNames,
+  });
+
+  // 1. Body Armour: AR range + -5% MS penalty + requirements + untruncated implicit
+  const chest = extracted['armour.chest']?.[0];
+  assert.ok(chest);
+  assert.equal(chest.name, 'Expert Steel Plate');
+  assert.deepEqual(chest.requirements, { level: 65, str: 148 });
+  assert.deepEqual(chest.defences, {
+    armour: { min: 340, max: 392 },
+    movementPenalty: -5,
+  });
+  assert.ok(chest.summary.includes('340-392 AR'));
+  assert.ok(chest.summary.includes('-5% MS'));
+  assert.ok(chest.implicitsFull?.some((line) => line.includes('5% reduced Movement Speed')));
+
+  // 2. Shield: AR + EV + Block % + MS penalty + Granted Skill
+  const shield = extracted['armour.shield']?.[0];
+  assert.ok(shield);
+  assert.equal(shield.defenseSubtype, 'str_dex');
+  assert.deepEqual(shield.requirements, { level: 72, str: 88, dex: 88 });
+  assert.equal(shield.defences?.blockChance, 26);
+  assert.equal(shield.defences?.movementPenalty, -1.5);
+  assert.ok(shield.summary.includes('26% Block'));
+  assert.ok(shield.implicitsFull?.includes('Grants Skill: Raise Shield'));
+
+  // 3. Crossbow: Phys dmg + Crit % + APS + Range + Reload Time + full untruncated implicit
+  const xbow = extracted['weapon.crossbow']?.[0];
+  assert.ok(xbow);
+  assert.deepEqual(xbow.requirements, { level: 77, str: 102, dex: 102 });
+  assert.equal(xbow.weapon?.physMin, 52);
+  assert.equal(xbow.weapon?.physMax, 118);
+  assert.equal(xbow.weapon?.critChance, 6.5);
+  assert.equal(xbow.weapon?.attacksPerSecond, 1.45);
+  assert.equal(xbow.weapon?.range, 12);
+  assert.equal(xbow.weapon?.reloadTime, 0.75);
+  assert.equal(xbow.summary, 'Lvl 77 · 52-118 dmg · 1.45 APS · 6.5% Crit');
+  assert.deepEqual(xbow.implicitsFull, [
+    'Loads an additional Bolt and fires +1 Grenade Projectile',
+  ]);
+
+  // 4. Shrine Sceptre: merges granted skills cleanly into implicitsFull without duplicates
+  const sceptre = extracted['weapon.sceptre']?.[0];
+  assert.ok(sceptre);
+  assert.equal(sceptre.spirit, 100);
+  assert.deepEqual(sceptre.implicitsFull, [
+    'Grants Skill: Purity of Fire',
+    'Grants Skill: Purity of Ice',
+  ]);
+
+  // 5. Schema v3 cache triggers one-time automatic migration to v4
+  const oldV3Db = { ...createStarterDatabase(), source: 'repoe' as const, version: 3 };
+  assert.equal(databaseNeedsBaseTypesMigration(oldV3Db), true);
+  const freshV4Db = { ...createStarterDatabase(), source: 'repoe' as const, version: 4 };
+  assert.equal(databaseNeedsBaseTypesMigration(freshV4Db), false);
+});
+

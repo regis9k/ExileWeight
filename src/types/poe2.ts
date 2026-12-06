@@ -136,12 +136,46 @@ export interface RepoeFilesDiagnostics {
   casterBaseSamples?: BaseTypeDebugSample[];
 }
 
+export interface BaseStatRange {
+  min: number;
+  max: number;
+}
+
+export interface BaseItemRequirements {
+  level?: number;
+  str?: number;
+  dex?: number;
+  int?: number;
+}
+
+export interface BaseItemDefences {
+  armour?: BaseStatRange;
+  evasion?: BaseStatRange;
+  energyShield?: BaseStatRange;
+  blockChance?: number; // percentage, e.g. 26
+  movementPenalty?: number; // signed percentage, e.g. -5 or -3
+}
+
+export interface BaseItemWeaponStats {
+  physMin?: number;
+  physMax?: number;
+  critChance?: number; // percentage, e.g. 6.5
+  attacksPerSecond?: number; // e.g. 1.45
+  range?: number; // metres, e.g. 1.5
+  reloadTime?: number; // seconds, if present
+}
+
 export interface BaseItemEntry {
   name: string;
   dropLevel: number;
   defenseSubtype?: Exclude<DefenseSubtype, 'all'>;
   sortPower: number;
   summary: string;
+  requirements?: BaseItemRequirements;
+  defences?: BaseItemDefences;
+  weapon?: BaseItemWeaponStats;
+  spirit?: number;
+  implicitsFull?: string[];
 }
 
 export interface ModDatabase {

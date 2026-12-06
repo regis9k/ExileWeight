@@ -48,9 +48,9 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
   return (
     <section
       aria-label="Selected Mods Summary"
-      className="rounded-lg border border-[#272731] bg-[#131318] p-3.5"
+      className="rounded-lg border border-[#272731] bg-[#131318] p-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="text-sm font-semibold text-[#ecebe6]">
             Selected Mods ({selectedItems.length})

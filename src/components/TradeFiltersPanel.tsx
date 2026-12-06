@@ -187,10 +187,10 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   return (
     <aside
       aria-label="Weighted Sum Threshold and Quick Trade Filters"
-      className="space-y-4"
+      className="space-y-2.5"
     >
       {/* Weighted Sum Threshold Card */}
-      <div className="rounded-lg border border-[#272731] bg-[#131318] p-4 space-y-3.5">
+      <div className="rounded-lg border border-[#272731] bg-[#131318] p-3 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-sm font-semibold text-[#e5d8b8] tracking-wide">
             Weighted Sum Min
@@ -302,7 +302,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
         </div>
 
         {/* Score Readout + Manual Min Override */}
-        <div className="pt-2.5 border-t border-[#22222c] space-y-2">
+        <div className="pt-2 border-t border-[#22222c] space-y-1.5">
           <div className="flex items-center justify-between text-xs text-[#9c9990]">
             <span>Top-{thresholdCalc.effectiveN || thresholdSettings.targetMatchedMods} Theoretical Max</span>
             <span className="font-mono tabular-nums text-[#dcd9d0]">
@@ -372,7 +372,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
       </div>
 
       {/* Quick Trade Filters Card */}
-      <div className="rounded-lg border border-[#272731] bg-[#131318] p-4 space-y-3.5">
+      <div className="rounded-lg border border-[#272731] bg-[#131318] p-3 space-y-2.5">
         <h2 className="font-display text-sm font-semibold text-[#e5d8b8] tracking-wide">
           Quick Trade Filters
         </h2>
@@ -506,13 +506,13 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               placeholder="Any"
               value={filters.maxPrice}
               onChange={(e) => onFiltersChange({ maxPrice: e.target.value })}
-              className="w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
+              className="w-24 px-2 py-1.5 text-sm font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
             />
             <select
               aria-label="Currency type"
               value={filters.currency}
               onChange={(e) => onFiltersChange({ currency: e.target.value as CurrencyOption })}
-              className="flex-1 px-2.5 py-1.5 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+              className="flex-1 min-w-0 px-2 py-1.5 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
             >
               {CURRENCY_OPTIONS.map((c) => (
                 <option key={c.value} value={c.value}>
@@ -523,51 +523,52 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </div>
         </div>
 
-        {/* Item Rarity */}
-        <div>
-          <label htmlFor="item-rarity-select" className="block text-xs text-[#b7b4aa] mb-1">
-            Item Rarity
-          </label>
-          <select
-            id="item-rarity-select"
-            aria-label="Item Rarity"
-            value={filters.rarity ?? 'any'}
-            onChange={(e) => onFiltersChange({ rarity: e.target.value as ItemRarityOption })}
-            className="w-full px-2.5 py-1.5 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
-          >
-            {RARITY_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
+        {/* Item Rarity & Corrupted (compact 2-column row) */}
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label htmlFor="item-rarity-select" className="block text-xs text-[#b7b4aa] mb-1">
+              Item Rarity
+            </label>
+            <select
+              id="item-rarity-select"
+              aria-label="Item Rarity"
+              value={filters.rarity ?? 'any'}
+              onChange={(e) => onFiltersChange({ rarity: e.target.value as ItemRarityOption })}
+              className="w-full px-2 py-1.5 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+            >
+              {RARITY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        {/* Corrupted */}
-        <div>
-          <span className="block text-xs text-[#b7b4aa] mb-1">Corrupted</span>
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-md bg-[#0e0e13] border border-[#22222c]">
-            {CORRUPTED_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => onFiltersChange({ corrupted: opt.value })}
-                aria-pressed={filters.corrupted === opt.value}
-                className={`py-1 text-xs rounded transition-colors cursor-pointer ${
-                  filters.corrupted === opt.value
-                    ? 'bg-[#262633] text-[#f2e8cf] border border-[#c89b3c]/50'
-                    : 'text-[#9c9990] hover:text-[#ecebe6]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+          <div>
+            <span className="block text-xs text-[#b7b4aa] mb-1">Corrupted</span>
+            <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c] h-[30px]">
+              {CORRUPTED_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onFiltersChange({ corrupted: opt.value })}
+                  aria-pressed={filters.corrupted === opt.value}
+                  className={`text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    filters.corrupted === opt.value
+                      ? 'bg-[#262633] text-[#f2e8cf] border border-[#c89b3c]/50'
+                      : 'text-[#9c9990] hover:text-[#ecebe6]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         {/* Open Affix for Crafting */}
         <div>
-          <span className="block text-xs text-[#b7b4aa] mb-1.5">Open Affix for Crafting</span>
+          <span className="block text-xs text-[#b7b4aa] mb-1">Open Affix for Crafting</span>
           <div className="grid grid-cols-2 gap-2">
             <label
               className={`flex items-center gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
@@ -616,11 +617,11 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
         </div>
 
         {/* Requirements (Max) Filters */}
-        <div className="pt-2.5 border-t border-[#22222c] space-y-2">
+        <div className="pt-2 border-t border-[#22222c] space-y-1.5">
           <span className="block text-xs font-medium text-[#e5d8b8]">
             Requirements (Max)
           </span>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-1.5">
             <div>
               <label htmlFor="max-req-lvl-input" className="block text-[11px] text-[#9c9990] mb-1">
                 Max Lvl
@@ -696,11 +697,11 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
 
         {/* Weapon DPS Filters (automatically rendered ONLY for Attack Weapons; hidden for Wands, Staves, Sceptres) */}
         {isAttackWeaponCategory(category) && (
-          <div className="pt-2.5 border-t border-[#22222c] space-y-2">
+          <div className="pt-2 border-t border-[#22222c] space-y-1.5">
             <span className="block text-xs font-medium text-[#e5d8b8]">
               Weapon DPS Filters ({category.label})
             </span>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               <div>
                 <label htmlFor="min-dps-input" className="block text-[11px] text-[#9c9990] mb-1">
                   Min Total DPS
@@ -770,11 +771,11 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
 
         {/* Sceptre Equipment Filters (Min Spirit + Min Sockets) */}
         {!isArmourDefenseCategory(category) && hasEquipmentSpiritFilter(category) && (
-          <div className="pt-2.5 border-t border-[#22222c] space-y-2">
+          <div className="pt-2 border-t border-[#22222c] space-y-1.5">
             <span className="block text-xs font-medium text-[#e5d8b8]">
               Equipment Filters ({category.label})
             </span>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               <div>
                 <label htmlFor="min-spirit-input" className="block text-[11px] text-[#9c9990] mb-1">
                   Min Spirit
@@ -819,11 +820,11 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           !isAttackWeaponCategory(category) &&
           !isArmourDefenseCategory(category) &&
           !hasEquipmentSpiritFilter(category) && (
-            <div className="pt-2.5 border-t border-[#22222c] space-y-2">
+            <div className="pt-2 border-t border-[#22222c] space-y-1.5">
               <span className="block text-xs font-medium text-[#e5d8b8]">
                 Equipment Filters ({category.label})
               </span>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 <div>
                   <label
                     htmlFor="min-sockets-input"
@@ -851,11 +852,11 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
 
         {/* Armour & Equipment Filters (rendered for Armour & Defensive Offhand categories) */}
         {isArmourDefenseCategory(category) && (
-          <div className="pt-2.5 border-t border-[#22222c] space-y-2">
+          <div className="pt-2 border-t border-[#22222c] space-y-1.5">
             <span className="block text-xs font-medium text-[#e5d8b8]">
               Armour &amp; Equipment Filters ({category.label})
             </span>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               <div>
                 <label htmlFor="min-armour-input" className="block text-[11px] text-[#9c9990] mb-1">
                   Min Armour
@@ -945,7 +946,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               type="button"
               onClick={() => onFiltersChange({ sort: 'weight_desc' })}
               aria-pressed={filters.sort === 'weight_desc'}
-              className={`py-1.5 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+              className={`py-1 px-1 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
                 filters.sort === 'weight_desc'
                   ? 'bg-[#262633] text-[#f2e8cf] border border-[#c89b3c]/50'
                   : 'text-[#9c9990] hover:text-[#ecebe6]'
@@ -957,7 +958,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               type="button"
               onClick={() => onFiltersChange({ sort: 'price_asc' })}
               aria-pressed={filters.sort === 'price_asc'}
-              className={`py-1.5 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+              className={`py-1 px-1 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
                 filters.sort === 'price_asc'
                   ? 'bg-[#262633] text-[#f2e8cf] border border-[#c89b3c]/50'
                   : 'text-[#9c9990] hover:text-[#ecebe6]'
@@ -969,12 +970,12 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
         </div>
 
         {/* Action Buttons */}
-        <div className="pt-2 space-y-2">
+        <div className="pt-1.5 space-y-1.5">
           <a
             href={tradeUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className={`w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-md text-sm font-semibold transition-colors whitespace-nowrap ${
+            className={`w-full flex items-center justify-center gap-2 py-2 px-3 rounded-md text-sm font-semibold transition-colors whitespace-nowrap ${
               mappedSelectedCount > 0
                 ? 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c]'
                 : 'bg-[#2a2720] text-[#8a7c5d] hover:bg-[#332e24]'
@@ -984,12 +985,12 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             <span>Open in PoE 2 Trade</span>
           </a>
 
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-3 gap-1">
             <button
               type="button"
               onClick={handleCopyLink}
               title="Copy PoE 2 Trade search URL"
-              className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#ecebe6] hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#ecebe6] hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
             >
               {copiedLink ? <Check className="w-3 h-3 text-[#34d399] shrink-0" /> : <Copy className="w-3 h-3 shrink-0" />}
               <span>{copiedLink ? 'Copied' : 'Copy Link'}</span>
@@ -999,7 +1000,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               type="button"
               onClick={handleShareClick}
               title="Copy shareable ExileWeight setup link (#s=...)"
-              className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#dbeafe] hover:border-[#60a5fa]/60 hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#dbeafe] hover:border-[#60a5fa]/60 hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
             >
               {sharedSetup ? (
                 <Check className="w-3 h-3 text-[#34d399] shrink-0" />
@@ -1013,7 +1014,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               type="button"
               onClick={onOpenSavePreset}
               title="Save current setup to a folder"
-              className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#e5d8b8] hover:border-[#c89b3c]/60 hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-medium bg-[#1c1c25] border border-[#2f2f3c] text-[#e5d8b8] hover:border-[#c89b3c]/60 hover:bg-[#252531] transition-colors cursor-pointer whitespace-nowrap"
             >
               <BookmarkPlus className="w-3 h-3 shrink-0" />
               <span>Save Preset</span>

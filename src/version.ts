@@ -1,5 +1,5 @@
-// Increment APP_VERSION by +0.001 (e.g. 1.000 -> 1.001 -> ... -> 1.008 -> 1.009) on every update so AI Studio preview and Vercel production builds can be compared at a glance.
-export const APP_VERSION = '1.009';
+// Increment APP_VERSION by +0.001 (e.g. 1.000 -> 1.001 -> ... -> 1.009 -> 1.010) on every update so AI Studio preview and Vercel production builds can be compared at a glance.
+export const APP_VERSION = '1.010';
 
 export function formatBuildDateTime(isoTimestamp: string): string {
   if (!isoTimestamp) return 'local';

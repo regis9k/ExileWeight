@@ -135,9 +135,9 @@ export const ModRow: React.FC<ModRowProps> = ({
         isSelected ? 'bg-[#c89b3c]/[0.09]' : 'hover:bg-[#1b1b23]'
       } ${!hasAvailableTiers ? 'opacity-45' : ''}`}
     >
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2 min-h-[44px]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 min-h-[36px]">
         {/* Checkbox + Mod Text + Roll Range + Inline Vmax Override + Map ID */}
-        <div className="flex items-start gap-2.5 min-w-[180px] flex-1">
+        <div className="flex items-start gap-2 min-w-[180px] flex-1">
           <input
             id={checkboxId}
             type="checkbox"

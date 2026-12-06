@@ -1,7 +1,11 @@
 import { POE2_CATEGORIES, getDefenseSubtypeShortLabel } from '../data/categories';
 import {
   AffixType,
+  BaseItemDefences,
   BaseItemEntry,
+  BaseItemRequirements,
+  BaseItemWeaponStats,
+  BaseStatRange,
   BaseTypeDebugSample,
   DefenseSubtype,
   EssenceSourceMode,
@@ -25,7 +29,7 @@ import {
   stripLocalSuffix,
 } from './statMatcher';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 3;
+export const CURRENT_REPOE_SCHEMA_VERSION = 4;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -47,8 +51,11 @@ export interface RepoeBaseItem {
     level?: number;
     lvl?: number;
     strength?: number;
+    str?: number;
     dexterity?: number;
+    dex?: number;
     intelligence?: number;
+    int?: number;
   } | null;
   properties?: {
     armour?: RepoePropValue;
@@ -71,7 +78,11 @@ export interface RepoeBaseItem {
     chaos_damage_min?: number;
     chaos_damage_max?: number;
     attack_time?: number;
+    critical_strike_chance?: number;
+    range?: number;
+    reload_time?: number;
     block?: number;
+    movement_speed?: number;
     [key: string]: unknown;
   } | null;
 }
@@ -662,19 +673,90 @@ const EXCLUDED_BASE_ITEM_TAGS = new Set([
   'unobtainable',
 ]);
 
-function readRepoePropNumber(val: unknown): number {
-  if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, val);
+function readRepoePropRange(val: unknown): BaseStatRange | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    const n = Math.max(0, Math.round(val));
+    return n > 0 ? { min: n, max: n } : undefined;
+  }
   if (val && typeof val === 'object') {
     const obj = val as { min?: unknown; max?: unknown };
-    const min = typeof obj.min === 'number' && Number.isFinite(obj.min) ? obj.min : undefined;
-    const max = typeof obj.max === 'number' && Number.isFinite(obj.max) ? obj.max : undefined;
-    if (min !== undefined && max !== undefined) {
-      return Math.max(0, Math.round((min + max) / 2));
-    }
-    if (max !== undefined) return Math.max(0, Math.round(max));
-    if (min !== undefined) return Math.max(0, Math.round(min));
+    const rawMin = typeof obj.min === 'number' && Number.isFinite(obj.min) ? obj.min : undefined;
+    const rawMax = typeof obj.max === 'number' && Number.isFinite(obj.max) ? obj.max : undefined;
+    const min = Math.max(0, Math.round(rawMin ?? rawMax ?? 0));
+    const max = Math.max(0, Math.round(rawMax ?? rawMin ?? 0));
+    if (max <= 0 && min <= 0) return undefined;
+    return { min: Math.min(min, max), max: Math.max(min, max) };
   }
-  return 0;
+  return undefined;
+}
+
+function readRepoePropNumber(val: unknown): number {
+  const range = readRepoePropRange(val);
+  if (!range) return 0;
+  return Math.round((range.min + range.max) / 2);
+}
+
+function formatCompactDecimal(val: number, maxDecimals = 2): string {
+  const factor = 10 ** maxDecimals;
+  const rounded = Math.round(val * factor) / factor;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+function formatBaseRangeCompact(range: BaseStatRange): string {
+  return range.min === range.max ? `${range.max}` : `${range.min}-${range.max}`;
+}
+
+function extractMovementPenaltyPct(props: RepoeBaseItem['properties']): number | undefined {
+  if (!props || typeof props !== 'object') return undefined;
+  const raw = props.movement_speed;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw === 0) return undefined;
+  // RePoE PoE 2 stores movement_speed penalty in basis points (e.g. -500 -> -5%, -150 -> -1.5%)
+  const pct = Math.abs(raw) >= 50 ? raw / 100 : raw;
+  const rounded = Math.round(pct * 100) / 100;
+  return rounded !== 0 ? rounded : undefined;
+}
+
+function extractRequirements(item: RepoeBaseItem): BaseItemRequirements | undefined {
+  const r = item.requirements;
+  if (!r || typeof r !== 'object') return undefined;
+  const level = Math.max(0, Math.round(r.level ?? r.lvl ?? 0));
+  const str = Math.max(0, Math.round(r.strength ?? r.str ?? 0));
+  const dex = Math.max(0, Math.round(r.dexterity ?? r.dex ?? 0));
+  const int = Math.max(0, Math.round(r.intelligence ?? r.int ?? 0));
+  if (level <= 0 && str <= 0 && dex <= 0 && int <= 0) return undefined;
+  return {
+    ...(level > 0 ? { level } : {}),
+    ...(str > 0 ? { str } : {}),
+    ...(dex > 0 ? { dex } : {}),
+    ...(int > 0 ? { int } : {}),
+  };
+}
+
+function formatStatRollToken(val: { min: number; max: number }): string {
+  const lo = Math.min(val.min, val.max);
+  const hi = Math.max(val.min, val.max);
+  if (Math.abs(lo - hi) < 1e-6) {
+    return formatCompactDecimal(Math.abs(hi), 2);
+  }
+  return `(${formatCompactDecimal(Math.abs(lo), 2)}-${formatCompactDecimal(Math.abs(hi), 2)})`;
+}
+
+function interpolateImplicitTemplate(
+  template: string,
+  values: Array<{ min: number; max: number }>
+): string {
+  const clean = cleanPoe2Markup(template).replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (!values || values.length === 0 || !clean.includes('#')) return clean;
+
+  // Handle "Adds # to # ..." range pair cleanly: "Adds 1 to 4 ..." or "Adds (1-2) to (4-6) ..."
+  let idx = 0;
+  return clean.replace(/#/g, () => {
+    const v = values[idx] ?? values[values.length - 1];
+    idx += 1;
+    if (!v) return '#';
+    return formatStatRollToken(v);
+  });
 }
 
 function extractSpiritFromProperties(props: RepoeBaseItem['properties']): number {
@@ -891,19 +973,36 @@ function resolveImplicitSummaryInfo(
     bySingle: Map<string, CompiledEnglishVariant[]>;
   },
   skillDisplayNames?: Record<string, string>
-): { implicitSpirit: number; implicitHint: string | null } {
+): {
+  implicitSpirit: number;
+  implicitHint: string | null;
+  implicitsFull: string[];
+  implicitMovementPenalty?: number;
+} {
   let implicitSpirit = 0;
   let skillHint: string | null = null;
   let statHint: string | null = null;
+  let implicitMovementPenalty: number | undefined;
+  const implicitsFull: string[] = [];
 
-  // 1. PoE 2 RePoE stores innate Wand, Staff & Sceptre skills in `base.skills_granted`
+  const pushFullLine = (line: string) => {
+    const trimmed = line.replace(/\s+/g, ' ').trim();
+    if (!trimmed) return;
+    if (!implicitsFull.includes(trimmed)) {
+      implicitsFull.push(trimmed);
+    }
+  };
+
+  // 1. PoE 2 RePoE stores innate Wand, Staff, Sceptre, Shield & Buckler skills in `base.skills_granted`
   if (Array.isArray(item.skills_granted) && item.skills_granted.length > 0) {
     for (const skillRef of item.skills_granted) {
       if (typeof skillRef !== 'string') continue;
       const resolved = resolveSkillIdToDisplayName(skillRef, baseItems, skillDisplayNames);
       if (resolved) {
-        skillHint = truncateImplicitHint(resolved, 22);
-        break;
+        if (!skillHint) {
+          skillHint = truncateImplicitHint(resolved, 22);
+        }
+        pushFullLine(`Grants Skill: ${resolved}`);
       }
     }
   }
@@ -923,30 +1022,56 @@ function resolveImplicitSummaryInfo(
             const val = Math.max(s.min, s.max);
             if (val > implicitSpirit) implicitSpirit = Math.round(val);
           }
+          if (
+            implicitMovementPenalty === undefined &&
+            /movement_velocity|movement_speed/i.test(s.id) &&
+            Math.min(s.min, s.max) < 0
+          ) {
+            const rawNeg = Math.min(s.min, s.max);
+            implicitMovementPenalty = Math.abs(rawNeg) >= 50 ? rawNeg / 100 : rawNeg;
+          }
         }
 
         if (translations) {
           const formatted = formatModTextAndScale(mod.stats, translations);
-          for (const line of formatted.statTexts) {
-            const granted = stripGrantsSkillPrefix(line);
-            if (granted && !skillHint) {
-              skillHint = truncateImplicitHint(granted, 22);
-              producedTextFromStats = true;
-              continue;
-            }
-            // Skip pure Spirit implicit text if we capture numeric Spirit separately
-            if (/\+#\s+to\s+spirit\b/i.test(line)) {
-              const spiritStat = mod.stats[0];
-              if (spiritStat && implicitSpirit === 0) {
-                implicitSpirit = Math.max(0, Math.round(Math.max(spiritStat.min, spiritStat.max)));
+          if (formatted.statTexts.length > 0) {
+            let valueOffset = 0;
+            for (const line of formatted.statTexts) {
+              const placeholderCount = (line.match(/#/g) ?? []).length;
+              const lineVals = formatted.values.slice(
+                valueOffset,
+                valueOffset + Math.max(placeholderCount, 1)
+              );
+              valueOffset += placeholderCount;
+
+              const fullInterpolated = interpolateImplicitTemplate(line, lineVals);
+              const granted = stripGrantsSkillPrefix(line);
+              if (granted) {
+                if (!skillHint) {
+                  skillHint = truncateImplicitHint(granted, 22);
+                }
+                pushFullLine(fullInterpolated || `Grants Skill: ${granted}`);
+                producedTextFromStats = true;
+                continue;
               }
-              producedTextFromStats = true;
-              continue;
-            }
-            if (!formatted.isFallbackText && !statHint) {
-              const abbr = abbreviateImplicitText(line);
-              if (abbr) {
-                statHint = abbr;
+              // Capture pure Spirit implicit numerically AND keep full untruncated text for tooltip
+              if (/\+#\s+to\s+spirit\b/i.test(line)) {
+                const spiritStat = mod.stats[0];
+                if (spiritStat && implicitSpirit === 0) {
+                  implicitSpirit = Math.max(0, Math.round(Math.max(spiritStat.min, spiritStat.max)));
+                }
+                pushFullLine(fullInterpolated);
+                producedTextFromStats = true;
+                continue;
+              }
+              if (!formatted.isFallbackText) {
+                pushFullLine(fullInterpolated);
+                if (!statHint) {
+                  const abbr = abbreviateImplicitText(line);
+                  if (abbr) {
+                    statHint = abbr;
+                  }
+                }
                 producedTextFromStats = true;
               }
             }
@@ -955,45 +1080,54 @@ function resolveImplicitSummaryInfo(
       }
 
       // Fallback when mod has empty `stats` or `stat_translations` yielded no text
-      if (!skillHint && !producedTextFromStats) {
+      if (!producedTextFromStats) {
+        let fallbackSkill: string | null = null;
         if (mod && Array.isArray(mod.grants_effects) && mod.grants_effects.length > 0) {
           const geRef = mod.grants_effects[0]?.granted_effect_id ?? mod.grants_effects[0]?.id;
           if (typeof geRef === 'string' && geRef.trim()) {
-            const resolved = resolveSkillIdToDisplayName(geRef, baseItems, skillDisplayNames);
-            if (resolved) {
-              skillHint = truncateImplicitHint(resolved, 22);
-            }
+            fallbackSkill = resolveSkillIdToDisplayName(geRef, baseItems, skillDisplayNames);
           }
         }
 
-        if (!skillHint && mod?.name && mod.name.trim() && !/\[(dnt|unused|wip)\]/i.test(mod.name)) {
-          const cleanName = stripGrantsSkillPrefix(mod.name) ?? mod.name.trim();
-          if (cleanName) {
-            skillHint = truncateImplicitHint(cleanName, 22);
+        if (!fallbackSkill && mod?.name && mod.name.trim() && !/\[(dnt|unused|wip)\]/i.test(mod.name)) {
+          fallbackSkill = stripGrantsSkillPrefix(mod.name) ?? mod.name.trim();
+        }
+
+        if (!fallbackSkill && typeof modId === 'string' && modId.trim()) {
+          // Skip purely technical display-only implicit tags like SpearImplicitDisplaySpearThrow1
+          if (!/ImplicitDisplay|WeaponRange/i.test(modId)) {
+            fallbackSkill = humanizeGrantedEffectId(modId);
           }
         }
 
-        if (!skillHint && !statHint && typeof modId === 'string' && modId.trim()) {
-          const humanizedId = humanizeGrantedEffectId(modId);
-          if (humanizedId) {
-            skillHint = truncateImplicitHint(humanizedId, 22);
+        if (fallbackSkill) {
+          if (!skillHint) {
+            skillHint = truncateImplicitHint(fallbackSkill, 22);
           }
+          pushFullLine(
+            mod?.grants_effects?.length ? `Grants Skill: ${fallbackSkill}` : fallbackSkill
+          );
         }
       }
     }
   }
 
-  // 3. Fallback to `item.grants_buff` if still no skill hint
-  if (!skillHint && item.grants_buff?.id) {
+  // 3. Fallback to `item.grants_buff` if present
+  if (item.grants_buff?.id) {
     const resolved = resolveSkillIdToDisplayName(item.grants_buff.id, baseItems, skillDisplayNames);
     if (resolved) {
-      skillHint = truncateImplicitHint(resolved, 22);
+      if (!skillHint) {
+        skillHint = truncateImplicitHint(resolved, 22);
+      }
+      pushFullLine(`Grants Skill: ${resolved}`);
     }
   }
 
   return {
     implicitSpirit,
     implicitHint: skillHint ?? statHint,
+    implicitsFull,
+    implicitMovementPenalty,
   };
 }
 
@@ -1032,7 +1166,7 @@ export function extractCategoryBaseItems(
   const categoryById = new Map<string, ItemCategoryMeta>();
   const dedupByCategory = new Map<
     string,
-    Map<string, { entry: BaseItemEntry; hints: string[]; spirit: number }>
+    Map<string, { entry: BaseItemEntry; hints: string[]; implicitsFull: string[]; spirit: number }>
   >();
   for (const cat of POE2_CATEGORIES) {
     categoryById.set(cat.id, cat);
@@ -1073,29 +1207,64 @@ export function extractCategoryBaseItems(
 
     const defenseSubtype = detectDefenseSubtypeFromBaseProperties(item, catMeta);
     const props = item.properties;
-    const implicitInfo = IMPLICIT_SUMMARY_CATEGORIES.has(catId)
-      ? resolveImplicitSummaryInfo(item, baseItems, mods, translations, skillDisplayNames)
-      : { implicitSpirit: 0, implicitHint: null };
+    const requirements = extractRequirements(item);
+    const implicitInfo = resolveImplicitSummaryInfo(
+      item,
+      baseItems,
+      mods,
+      translations,
+      skillDisplayNames
+    );
 
     let sortPower = 0;
     let summary = `Lvl ${dropLevel}`;
     let resolvedSpirit = 0;
+    let defences: BaseItemDefences | undefined;
+    let weapon: BaseItemWeaponStats | undefined;
 
     if (catMeta.group === 'armour' || catMeta.group === 'offhand') {
-      const ar = readRepoePropNumber(props?.armour ?? props?.ar);
-      const ev = readRepoePropNumber(props?.evasion ?? props?.ev);
-      const es = readRepoePropNumber(props?.energy_shield ?? props?.es);
-      const spirit = extractSpiritFromProperties(props);
-      sortPower = ar + ev + es + spirit;
+      const arRange = readRepoePropRange(props?.armour ?? props?.ar);
+      const evRange = readRepoePropRange(props?.evasion ?? props?.ev);
+      const esRange = readRepoePropRange(props?.energy_shield ?? props?.es);
+      const ar = arRange ? Math.round((arRange.min + arRange.max) / 2) : 0;
+      const ev = evRange ? Math.round((evRange.min + evRange.max) / 2) : 0;
+      const es = esRange ? Math.round((esRange.min + esRange.max) / 2) : 0;
+      const blockChance =
+        typeof props?.block === 'number' && Number.isFinite(props.block) && props.block > 0
+          ? Math.round(props.block * 10) / 10
+          : undefined;
+      const movementPenalty =
+        extractMovementPenaltyPct(props) ?? implicitInfo.implicitMovementPenalty;
+      const spirit = extractSpiritFromProperties(props) || implicitInfo.implicitSpirit;
+      resolvedSpirit = spirit;
+      sortPower = ar + ev + es + spirit + (blockChance ?? 0);
 
-      const statParts: string[] = [];
-      if (ar > 0) statParts.push(`${ar} AR`);
-      if (ev > 0) statParts.push(`${ev} EV`);
-      if (es > 0) statParts.push(`${es} ES`);
-      if (spirit > 0) statParts.push(`${spirit} Spirit`);
-      if (statParts.length > 0) {
-        summary = `Lvl ${dropLevel} · ${statParts.join(' / ')}`;
+      if (arRange || evRange || esRange || blockChance !== undefined || movementPenalty !== undefined) {
+        defences = {
+          ...(arRange ? { armour: arRange } : {}),
+          ...(evRange ? { evasion: evRange } : {}),
+          ...(esRange ? { energyShield: esRange } : {}),
+          ...(blockChance !== undefined ? { blockChance } : {}),
+          ...(movementPenalty !== undefined ? { movementPenalty } : {}),
+        };
       }
+
+      const defParts: string[] = [];
+      if (arRange) defParts.push(`${formatBaseRangeCompact(arRange)} AR`);
+      if (evRange) defParts.push(`${formatBaseRangeCompact(evRange)} EV`);
+      if (esRange) defParts.push(`${formatBaseRangeCompact(esRange)} ES`);
+
+      const summaryParts: string[] = [`Lvl ${dropLevel}`];
+      if (defParts.length > 0) summaryParts.push(defParts.join(' / '));
+      if (spirit > 0) summaryParts.push(`${spirit} Spirit`);
+      if (blockChance !== undefined) summaryParts.push(`${formatCompactDecimal(blockChance, 1)}% Block`);
+      if (movementPenalty !== undefined) {
+        summaryParts.push(`${movementPenalty > 0 ? '+' : ''}${formatCompactDecimal(movementPenalty, 1)}% MS`);
+      }
+      if (defParts.length === 0 && spirit === 0 && blockChance === undefined && implicitInfo.implicitHint) {
+        summaryParts.push(implicitInfo.implicitHint);
+      }
+      summary = summaryParts.join(' · ');
     } else if (catMeta.isWeapon) {
       const propSpirit = extractSpiritFromProperties(props);
       const spirit = propSpirit > 0 ? propSpirit : implicitInfo.implicitSpirit;
@@ -1116,6 +1285,40 @@ export function extractCategoryBaseItems(
       const avgDmg = (totalMin + totalMax) / 2;
       const attackTimeMs =
         typeof props?.attack_time === 'number' && props.attack_time > 0 ? props.attack_time : 0;
+      const attacksPerSecond =
+        attackTimeMs > 0 ? Math.round((1000 / attackTimeMs) * 100) / 100 : undefined;
+      const rawCrit =
+        typeof props?.critical_strike_chance === 'number' && props.critical_strike_chance > 0
+          ? props.critical_strike_chance
+          : 0;
+      const critChance =
+        rawCrit > 0
+          ? Math.round((rawCrit >= 100 ? rawCrit / 100 : rawCrit) * 100) / 100
+          : undefined;
+      const rawRange =
+        typeof props?.range === 'number' && Number.isFinite(props.range) && props.range > 0
+          ? props.range
+          : undefined;
+      const range =
+        rawRange !== undefined ? Math.round((rawRange / 10) * 10) / 10 : undefined;
+      const rawReload =
+        typeof props?.reload_time === 'number' && Number.isFinite(props.reload_time) && props.reload_time > 0
+          ? props.reload_time
+          : undefined;
+      const reloadTime =
+        rawReload !== undefined
+          ? Math.round((rawReload >= 50 ? rawReload / 1000 : rawReload) * 100) / 100
+          : undefined;
+
+      if (totalMax > 0 || attacksPerSecond !== undefined || critChance !== undefined) {
+        weapon = {
+          ...(totalMax > 0 ? { physMin: Math.round(totalMin), physMax: Math.round(totalMax) } : {}),
+          ...(critChance !== undefined ? { critChance } : {}),
+          ...(attacksPerSecond !== undefined ? { attacksPerSecond } : {}),
+          ...(range !== undefined ? { range } : {}),
+          ...(reloadTime !== undefined ? { reloadTime } : {}),
+        };
+      }
 
       if (catId === 'weapon.sceptre') {
         sortPower = spirit;
@@ -1128,7 +1331,17 @@ export function extractCategoryBaseItems(
           attackTimeMs > 0
             ? Math.round(((avgDmg * 1000) / attackTimeMs) * 10) / 10
             : Math.round(avgDmg * 10) / 10;
-        summary = `Lvl ${dropLevel} · ${Math.round(totalMin)}-${Math.round(totalMax)} dmg`;
+        const weaponParts: string[] = [
+          `Lvl ${dropLevel}`,
+          `${Math.round(totalMin)}-${Math.round(totalMax)} dmg`,
+        ];
+        if (attacksPerSecond !== undefined) {
+          weaponParts.push(`${formatCompactDecimal(attacksPerSecond, 2)} APS`);
+        }
+        if (critChance !== undefined) {
+          weaponParts.push(`${formatCompactDecimal(critChance, 2)}% Crit`);
+        }
+        summary = weaponParts.join(' · ');
       } else if (spirit > 0 || implicitInfo.implicitHint) {
         sortPower = spirit;
         const casterParts: string[] = [`Lvl ${dropLevel}`];
@@ -1148,6 +1361,11 @@ export function extractCategoryBaseItems(
       ...(defenseSubtype ? { defenseSubtype } : {}),
       sortPower,
       summary,
+      ...(requirements ? { requirements } : {}),
+      ...(defences ? { defences } : {}),
+      ...(weapon ? { weapon } : {}),
+      ...(resolvedSpirit > 0 ? { spirit: resolvedSpirit } : {}),
+      ...(implicitInfo.implicitsFull.length > 0 ? { implicitsFull: implicitInfo.implicitsFull } : {}),
     };
 
     const catMap = dedupByCategory.get(catId)!;
@@ -1156,11 +1374,17 @@ export function extractCategoryBaseItems(
       catMap.set(name, {
         entry,
         hints: implicitInfo.implicitHint ? [implicitInfo.implicitHint] : [],
+        implicitsFull: [...implicitInfo.implicitsFull],
         spirit: resolvedSpirit,
       });
     } else {
       if (implicitInfo.implicitHint && !existing.hints.includes(implicitInfo.implicitHint)) {
         existing.hints.push(implicitInfo.implicitHint);
+      }
+      for (const impLine of implicitInfo.implicitsFull) {
+        if (!existing.implicitsFull.includes(impLine)) {
+          existing.implicitsFull.push(impLine);
+        }
       }
       if (resolvedSpirit > existing.spirit) {
         existing.spirit = resolvedSpirit;
@@ -1170,6 +1394,12 @@ export function extractCategoryBaseItems(
         (entry.dropLevel === existing.entry.dropLevel && entry.sortPower > existing.entry.sortPower)
       ) {
         existing.entry = entry;
+      }
+      if (existing.implicitsFull.length > 0) {
+        existing.entry = {
+          ...existing.entry,
+          implicitsFull: [...existing.implicitsFull],
+        };
       }
       // If multiple variants share the exact same base name (e.g. Shrine Sceptre variants),
       // surface the primary skill + variant count cleanly (e.g. `Purity of Fire (+3)`).
@@ -1181,6 +1411,7 @@ export function extractCategoryBaseItems(
         parts.push(`${baseHint}${suffix}`);
         existing.entry = {
           ...existing.entry,
+          ...(existing.spirit > 0 ? { spirit: existing.spirit } : {}),
           summary: parts.join(' · '),
         };
       }
