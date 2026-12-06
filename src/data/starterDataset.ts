@@ -57,19 +57,47 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'explicit.stat_1263695895', text: 'Leech #% of Physical Attack Damage as Life', type: 'explicit' },
   { id: 'explicit.stat_669069897', text: 'Leech #% of Physical Attack Damage as Mana', type: 'explicit' },
 
-  // Implicit Resistances (Ruby/Sapphire/Topaz/Prismatic/Amethyst Rings, etc.)
+  // Explicit Attributes (Dual & All), Spirit & Extra Elemental Damage
+  { id: 'explicit.stat_1379411836', text: '+# to all Attributes', type: 'explicit' },
+  { id: 'explicit.stat_2264523604', text: '+# to Strength and Dexterity', type: 'explicit' },
+  { id: 'explicit.stat_153777645', text: '+# to Strength and Intelligence', type: 'explicit' },
+  { id: 'explicit.stat_2300185227', text: '+# to Dexterity and Intelligence', type: 'explicit' },
+  { id: 'explicit.stat_3981240776', text: '+# to Spirit', type: 'explicit' },
+  { id: 'explicit.stat_3015669065', text: 'Gain #% of Damage as Extra Fire Damage', type: 'explicit' },
+  { id: 'explicit.stat_2505884597', text: 'Gain #% of Damage as Extra Cold Damage', type: 'explicit' },
+  { id: 'explicit.stat_3278136794', text: 'Gain #% of Damage as Extra Lightning Damage', type: 'explicit' },
+
+  // Implicit Resistances, Life, Mana, Attributes, Rarity & Spirit
   { id: 'implicit.stat_3372524247', text: '+#% to Fire Resistance', type: 'implicit' },
   { id: 'implicit.stat_4220027924', text: '+#% to Cold Resistance', type: 'implicit' },
   { id: 'implicit.stat_1671376347', text: '+#% to Lightning Resistance', type: 'implicit' },
   { id: 'implicit.stat_2923486259', text: '+#% to Chaos Resistance', type: 'implicit' },
   { id: 'implicit.stat_2901986750', text: '+#% to all Elemental Resistances', type: 'implicit' },
+  { id: 'implicit.stat_3299347043', text: '+# to maximum Life', type: 'implicit' },
+  { id: 'implicit.stat_1050105434', text: '+# to maximum Mana', type: 'implicit' },
+  { id: 'implicit.stat_4080418644', text: '+# to Strength', type: 'implicit' },
+  { id: 'implicit.stat_3261801346', text: '+# to Dexterity', type: 'implicit' },
+  { id: 'implicit.stat_328541901', text: '+# to Intelligence', type: 'implicit' },
+  { id: 'implicit.stat_1379411836', text: '+# to all Attributes', type: 'implicit' },
+  { id: 'implicit.stat_2264523604', text: '+# to Strength and Dexterity', type: 'implicit' },
+  { id: 'implicit.stat_153777645', text: '+# to Strength and Intelligence', type: 'implicit' },
+  { id: 'implicit.stat_2300185227', text: '+# to Dexterity and Intelligence', type: 'implicit' },
+  { id: 'implicit.stat_3917489142', text: '#% increased Rarity of Items found', type: 'implicit' },
+  { id: 'implicit.stat_3981240776', text: '+# to Spirit', type: 'implicit' },
 
   // Desecrated Mods (distinct PoE 2 Desecrated pool)
   { id: 'desecrated.stat_681332047', text: '#% increased Attack Speed', type: 'desecrated' },
   { id: 'desecrated.stat_3299347043', text: '+# to maximum Life', type: 'desecrated' },
+  { id: 'desecrated.stat_1050105434', text: '+# to maximum Mana', type: 'desecrated' },
+  { id: 'desecrated.stat_4080418644', text: '+# to Strength', type: 'desecrated' },
+  { id: 'desecrated.stat_3261801346', text: '+# to Dexterity', type: 'desecrated' },
+  { id: 'desecrated.stat_328541901', text: '+# to Intelligence', type: 'desecrated' },
+  { id: 'desecrated.stat_1379411836', text: '+# to all Attributes', type: 'desecrated' },
   { id: 'desecrated.stat_2923486259', text: '+#% to Chaos Resistance', type: 'desecrated' },
   { id: 'desecrated.stat_3556824919', text: '#% increased Critical Damage Bonus', type: 'desecrated' },
   { id: 'desecrated.stat_2901986750', text: '+#% to all Elemental Resistances', type: 'desecrated' },
+  { id: 'desecrated.stat_3917489142', text: '#% increased Rarity of Items found', type: 'desecrated' },
+  { id: 'desecrated.stat_3981240776', text: '+# to Spirit', type: 'desecrated' },
 ];
 
 const STARTER_GLOVES_MODS: ModDefinition[] = [

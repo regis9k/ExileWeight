@@ -108,10 +108,10 @@ export const ModRow: React.FC<ModRowProps> = ({
 
   const summary = computeModRollSummary(mod, maxIlvl, mod.isPseudo ? undefined : vmaxOverride);
   const weight = calculateFinalWeight(summary.vMax, multiplier);
-  const pseudoEleWeight =
-    mod.isPseudo && mod.pseudoMeta?.vMaxEle
-      ? calculateFinalWeight(mod.pseudoMeta.vMaxEle, multiplier)
-      : weight;
+  const pseudoPrimaryVMax = mod.pseudoMeta?.vMaxPrimary ?? mod.pseudoMeta?.vMaxEle ?? summary.vMax;
+  const pseudoPrimaryWeight = mod.isPseudo
+    ? calculateFinalWeight(pseudoPrimaryVMax, multiplier)
+    : weight;
   const pseudoChaosWeight =
     mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
       ? calculateFinalWeight(mod.pseudoMeta.vMaxChaos, multiplier)
@@ -198,9 +198,8 @@ export const ModRow: React.FC<ModRowProps> = ({
               <span
                 className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#172542] text-[#93c5fd] border border-[#2c4a82]"
                 title={
-                  mod.pseudoKind === 'total_all_res'
-                    ? 'Pseudo Total Resistance: sums Fire, Cold, Lightning, All-Ele & Chaos resistances (Implicits + Explicits) weighted per T1 equivalent'
-                    : 'Pseudo Total Elemental Resistance: sums Fire, Cold, Lightning & All-Ele resistances (Implicits + Explicits) weighted per T1 equivalent'
+                  mod.pseudoMeta?.tooltip ||
+                  'Normalized Pseudo Mod: combines equivalent PoE 2 stats across explicits, implicits & desecrated mods'
                 }
               >
                 PSEUDO
@@ -274,9 +273,11 @@ export const ModRow: React.FC<ModRowProps> = ({
               {showTiers ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
               {mod.isPseudo ? (
                 <span className="text-[#93c5fd]/90">
-                  {mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
-                    ? `Implicits+Explicits · T1 Ele ${formatNumberCompact(mod.pseudoMeta.vMaxEle)}% / Chaos ${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%`
-                    : `Implicits+Explicits · T1 Ele ${formatNumberCompact(mod.pseudoMeta?.vMaxEle ?? summary.vMax)}%`}
+                  {mod.pseudoMeta?.subtitle
+                    ? mod.pseudoMeta.subtitle
+                    : mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
+                      ? `Implicits+Explicits · T1 Ele ${formatNumberCompact(mod.pseudoMeta.vMaxEle)}% / Chaos ${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%`
+                      : `Implicits+Explicits · T1 ${formatNumberCompact(pseudoPrimaryVMax)}`}
                 </span>
               ) : (
                 <>
@@ -543,12 +544,12 @@ export const ModRow: React.FC<ModRowProps> = ({
           ) : mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos ? (
             <div
               className="w-[86px] flex flex-col items-end font-mono tabular-nums text-[10.5px] leading-[1.3] shrink-0 whitespace-nowrap select-none"
-              title={`1 T1 Ele (${formatNumberCompact(mod.pseudoMeta.vMaxEle)}%) = 100 pts -> w=${pseudoEleWeight.toFixed(3)} · 1 T1 Chaos (${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%) = 100 pts -> w=${pseudoChaosWeight.toFixed(3)}`}
+              title={`1 T1 Ele (${formatNumberCompact(mod.pseudoMeta.vMaxEle)}%) = 100 pts -> w=${pseudoPrimaryWeight.toFixed(3)} · 1 T1 Chaos (${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%) = 100 pts -> w=${pseudoChaosWeight.toFixed(3)}`}
             >
               <div>
                 <span className="text-[#7a7870]">Ele </span>
                 <span className={isSelected ? 'text-[#e0b455] font-semibold' : 'text-[#b7b4aa]'}>
-                  w={pseudoEleWeight.toFixed(3)}
+                  w={pseudoPrimaryWeight.toFixed(3)}
                 </span>
               </div>
               <div>
@@ -563,7 +564,7 @@ export const ModRow: React.FC<ModRowProps> = ({
               className="w-[74px] text-right font-mono tabular-nums text-xs shrink-0 select-none"
               title={
                 mod.isPseudo
-                  ? `1 T1 Elemental Res (${formatNumberCompact(mod.pseudoMeta?.vMaxEle ?? summary.vMax)}%) = 100 pts · w = 100 / ${formatNumberCompact(mod.pseudoMeta?.vMaxEle ?? summary.vMax)} × ${multiplier} = ${pseudoEleWeight.toFixed(3)}`
+                  ? `1 T1 equivalent (${formatNumberCompact(pseudoPrimaryVMax)}) = 100 pts · w = 100 / ${formatNumberCompact(pseudoPrimaryVMax)} × ${multiplier} = ${pseudoPrimaryWeight.toFixed(3)}`
                   : `Base: 100 / ${formatNumberCompact(summary.vMax)} = ${summary.baseWeight.toFixed(3)} × ${multiplier}${
                       summary.isVMaxOverridden ? ` (overridden from ${formatNumberCompact(summary.baseVMax)})` : ''
                     }`
@@ -579,7 +580,7 @@ export const ModRow: React.FC<ModRowProps> = ({
                       : 'text-[#b7b4aa]'
                 }
               >
-                {hasAvailableTiers ? (mod.isPseudo ? pseudoEleWeight : weight).toFixed(3) : '—'}
+                {hasAvailableTiers ? (mod.isPseudo ? pseudoPrimaryWeight : weight).toFixed(3) : '—'}
               </span>
             </div>
           )}

@@ -12,7 +12,7 @@ import {
   VmaxOverrides,
 } from '../types/poe2';
 import { mergeCategoryModsWithCustom } from './presetsStorage';
-import { buildPseudoResistanceMods } from './pseudoResistances';
+import { buildAllPseudoMods } from './pseudoResistances';
 import { resolveCategoryFromEssenceClass } from './repoeParser';
 import {
   buildStatLookupIndex,
@@ -69,6 +69,25 @@ export interface ParsedResistanceTotals {
   implicitResLineCount: number;
 }
 
+export interface ParsedPseudoTotals {
+  totalEleRes: number;
+  totalChaosRes: number;
+  totalAllRes: number;
+  totalStrength: number;
+  totalDexterity: number;
+  totalIntelligence: number;
+  totalAttributes: number;
+  flatMaxLife: number;
+  effectiveMaxLife: number;
+  flatMaxMana: number;
+  effectiveMaxMana: number;
+  totalRarity: number;
+  totalSpirit: number;
+  localEleAttackDmgAvg: number;
+  globalEleAttackDmgAvg: number;
+  totalExtraEleDmg: number;
+}
+
 export interface ParsedPoe2Item {
   rawText: string;
   isValid: boolean;
@@ -85,6 +104,7 @@ export interface ParsedPoe2Item {
   isCorrupted: boolean;
   matchedMods: MatchedItemMod[];
   resistances: ParsedResistanceTotals;
+  pseudoTotals: ParsedPseudoTotals;
   ignoredLines: IgnoredItemLine[];
 }
 
@@ -402,6 +422,130 @@ function classifyResistanceLine(cleanedLine: string): {
   return null;
 }
 
+function accumulateNonResPseudoLine(
+  cleanedLine: string,
+  totals: ParsedPseudoTotals
+): boolean {
+  const lower = cleanedLine.trim().toLowerCase();
+
+  // Single Attributes
+  let m = lower.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+(strength|dexterity|intelligence)$/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      if (m[2] === 'strength') totals.totalStrength += val;
+      else if (m[2] === 'dexterity') totals.totalDexterity += val;
+      else totals.totalIntelligence += val;
+      return true;
+    }
+  }
+
+  // Dual Attributes
+  m = lower.match(
+    /^\+?(\d+(?:\.\d+)?)\s+to\s+(strength|dexterity|intelligence)\s+and\s+(strength|dexterity|intelligence)$/
+  );
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      const attrs = new Set([m[2], m[3]]);
+      if (attrs.has('strength')) totals.totalStrength += val;
+      if (attrs.has('dexterity')) totals.totalDexterity += val;
+      if (attrs.has('intelligence')) totals.totalIntelligence += val;
+      return true;
+    }
+  }
+
+  // All Attributes
+  m = lower.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+all\s+attributes$/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      totals.totalStrength += val;
+      totals.totalDexterity += val;
+      totals.totalIntelligence += val;
+      return true;
+    }
+  }
+
+  // Flat maximum Life
+  m = lower.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+maximum\s+life$/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      totals.flatMaxLife += val;
+      return true;
+    }
+  }
+
+  // Flat maximum Mana
+  m = lower.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+maximum\s+mana$/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      totals.flatMaxMana += val;
+      return true;
+    }
+  }
+
+  // Increased Rarity of Items found
+  m = lower.match(/^(\d+(?:\.\d+)?)%\s+increased\s+rarity\s+of\s+items\s+found$/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      totals.totalRarity += val;
+      return true;
+    }
+  }
+
+  // Flat +# to Spirit (explicitly not % increased Spirit)
+  m = lower.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+spirit$/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      totals.totalSpirit += val;
+      return true;
+    }
+  }
+
+  // Global Adds # to # [Ele] Damage to Attacks
+  m = lower.match(
+    /^adds\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+(fire|cold|lightning)\s+damage\s+to\s+attacks$/
+  );
+  if (m) {
+    const avg = (Number(m[1]) + Number(m[2])) / 2;
+    if (Number.isFinite(avg) && avg > 0) {
+      totals.globalEleAttackDmgAvg += avg;
+      return true;
+    }
+  }
+
+  // Local Weapon Adds # to # [Ele] Damage
+  m = lower.match(
+    /^adds\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+(fire|cold|lightning)\s+damage$/
+  );
+  if (m) {
+    const avg = (Number(m[1]) + Number(m[2])) / 2;
+    if (Number.isFinite(avg) && avg > 0) {
+      totals.localEleAttackDmgAvg += avg;
+      return true;
+    }
+  }
+
+  // Gain #% of Damage as Extra Fire/Cold/Lightning Damage
+  m = lower.match(
+    /^gain\s+(\d+(?:\.\d+)?)%\s+of\s+damage\s+as\s+extra\s+(fire|cold|lightning)\s+damage$/
+  );
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      totals.totalExtraEleDmg += val;
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function isIndividualResistanceMod(mod: ModDefinition): boolean {
   if (mod.isPseudo) return false;
   const lower = stripLocalSuffix(normalizeStatTemplate(mod.text)).toLowerCase();
@@ -574,6 +718,25 @@ export function parsePoe2ItemText(
     implicitResLineCount: 0,
   };
 
+  const emptyPseudoTotals: ParsedPseudoTotals = {
+    totalEleRes: 0,
+    totalChaosRes: 0,
+    totalAllRes: 0,
+    totalStrength: 0,
+    totalDexterity: 0,
+    totalIntelligence: 0,
+    totalAttributes: 0,
+    flatMaxLife: 0,
+    effectiveMaxLife: 0,
+    flatMaxMana: 0,
+    effectiveMaxMana: 0,
+    totalRarity: 0,
+    totalSpirit: 0,
+    localEleAttackDmgAvg: 0,
+    globalEleAttackDmgAvg: 0,
+    totalExtraEleDmg: 0,
+  };
+
   if (!rawText || !rawText.trim()) {
     return {
       rawText: rawText ?? '',
@@ -591,6 +754,7 @@ export function parsePoe2ItemText(
       isCorrupted: false,
       matchedMods: [],
       resistances: emptyResistances,
+      pseudoTotals: emptyPseudoTotals,
       ignoredLines: [],
     };
   }
@@ -623,6 +787,7 @@ export function parsePoe2ItemText(
       isCorrupted: false,
       matchedMods: [],
       resistances: emptyResistances,
+      pseudoTotals: emptyPseudoTotals,
       ignoredLines: [],
     };
   }
@@ -795,8 +960,9 @@ export function parsePoe2ItemText(
     else signAgnosticIndex.set(signAgnosticKey, [mod]);
   }
 
-  // 4. Match candidate lines & tally resistances (explicits + implicits)
+  // 4. Match candidate lines & tally resistances + all pseudo totals (explicits + implicits + desecrated)
   const resistances: ParsedResistanceTotals = { ...emptyResistances };
+  const pseudoTotals: ParsedPseudoTotals = { ...emptyPseudoTotals };
   const matchedByModId = new Map<string, MatchedItemMod>();
 
   for (const itemLine of candidateModLines) {
@@ -811,10 +977,12 @@ export function parsePoe2ItemText(
         resistances.explicitChaosRes += resContribution.chaosRes;
         resistances.explicitResLineCount += 1;
       }
+    } else {
+      accumulateNonResPseudoLine(itemLine.cleaned, pseudoTotals);
     }
 
     // Implicits: only attempt Vaal Corrupted Implicit matching if the item is Corrupted.
-    // Non-corrupted implicits are excluded from explicit matching (while still counted in Pseudo Res above).
+    // Non-corrupted implicits are excluded from explicit matching (while still counted in Pseudo Totals above).
     if (itemLine.tag === 'implicit' && !isCorrupted) {
       ignoredLines.push({
         rawText: itemLine.raw,
@@ -822,7 +990,7 @@ export function parsePoe2ItemText(
         reason: 'implicit',
         note: resContribution
           ? 'Implicit resistance (included in Pseudo Total Res, not explicit list)'
-          : 'Base implicit (excluded from explicit mod matching)',
+          : 'Base implicit (included in applicable Pseudo Mods, excluded from explicit list)',
       });
       continue;
     }
@@ -889,6 +1057,27 @@ export function parsePoe2ItemText(
     Math.round((resistances.explicitChaosRes + resistances.implicitChaosRes) * 10) / 10;
   resistances.totalAllRes = Math.round((resistances.totalEleRes + resistances.totalChaosRes) * 10) / 10;
 
+  pseudoTotals.totalEleRes = resistances.totalEleRes;
+  pseudoTotals.totalChaosRes = resistances.totalChaosRes;
+  pseudoTotals.totalAllRes = resistances.totalAllRes;
+  pseudoTotals.totalStrength = round1(pseudoTotals.totalStrength);
+  pseudoTotals.totalDexterity = round1(pseudoTotals.totalDexterity);
+  pseudoTotals.totalIntelligence = round1(pseudoTotals.totalIntelligence);
+  pseudoTotals.totalAttributes = round1(
+    pseudoTotals.totalStrength + pseudoTotals.totalDexterity + pseudoTotals.totalIntelligence
+  );
+  pseudoTotals.flatMaxLife = round1(pseudoTotals.flatMaxLife);
+  pseudoTotals.effectiveMaxLife = round1(pseudoTotals.flatMaxLife + 2 * pseudoTotals.totalStrength);
+  pseudoTotals.flatMaxMana = round1(pseudoTotals.flatMaxMana);
+  pseudoTotals.effectiveMaxMana = round1(
+    pseudoTotals.flatMaxMana + 2 * pseudoTotals.totalIntelligence
+  );
+  pseudoTotals.totalRarity = round1(pseudoTotals.totalRarity);
+  pseudoTotals.totalSpirit = round1(pseudoTotals.totalSpirit);
+  pseudoTotals.localEleAttackDmgAvg = round1(pseudoTotals.localEleAttackDmgAvg);
+  pseudoTotals.globalEleAttackDmgAvg = round1(pseudoTotals.globalEleAttackDmgAvg);
+  pseudoTotals.totalExtraEleDmg = round1(pseudoTotals.totalExtraEleDmg);
+
   return {
     rawText,
     isValid: Boolean(itemClassRaw || rarity || matchedByModId.size > 0),
@@ -905,6 +1094,7 @@ export function parsePoe2ItemText(
     isCorrupted,
     matchedMods: Array.from(matchedByModId.values()),
     resistances,
+    pseudoTotals,
     ignoredLines,
   };
 }
@@ -994,35 +1184,127 @@ export function evaluateItemInPreset(params: {
         : undefined;
 
     if (mod.isPseudo && mod.pseudoKind && mod.pseudoMeta) {
-      const wEle = calculateFinalWeight(mod.pseudoMeta.vMaxEle, effectiveMult);
-      const wChaos = calculateFinalWeight(mod.pseudoMeta.vMaxChaos ?? 0, effectiveMult);
-      const isAll = mod.pseudoKind === 'total_all_res';
+      const vMaxPrimary = mod.pseudoMeta.vMaxPrimary || mod.pseudoMeta.vMaxEle;
+      const wPrimary = calculateFinalWeight(vMaxPrimary, effectiveMult);
+      const wChaos =
+        mod.pseudoKind === 'total_all_res'
+          ? calculateFinalWeight(mod.pseudoMeta.vMaxChaos ?? 0, effectiveMult)
+          : 0;
+      const pt = parsed.pseudoTotals;
 
-      const rawTotal = isAll ? parsed.resistances.totalAllRes : parsed.resistances.totalEleRes;
-      const rawPoints = isAll
-        ? round1(parsed.resistances.totalEleRes * wEle + parsed.resistances.totalChaosRes * wChaos)
-        : round1(parsed.resistances.totalEleRes * wEle);
-      const points = checked ? rawPoints : 0;
-
-      const hasAny = rawTotal > 0;
+      let rawTotal = 0;
+      let rawPoints = 0;
       let rolledDisplay = 'Missing';
-      if (hasAny) {
-        if (isAll) {
-          rolledDisplay =
-            parsed.resistances.totalChaosRes > 0
-              ? `${formatNumberCompact(rawTotal)}% (${formatNumberCompact(
-                  parsed.resistances.totalEleRes
-                )}% Ele + ${formatNumberCompact(parsed.resistances.totalChaosRes)}% Chaos)`
-              : `${formatNumberCompact(rawTotal)}% Ele`;
-        } else {
-          rolledDisplay =
-            parsed.resistances.implicitEleRes > 0
-              ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(
-                  parsed.resistances.implicitEleRes
-                )}% impl)`
-              : `${formatNumberCompact(rawTotal)}%`;
+
+      switch (mod.pseudoKind) {
+        case 'total_ele_res': {
+          rawTotal = parsed.resistances.totalEleRes;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) {
+            rolledDisplay =
+              parsed.resistances.implicitEleRes > 0
+                ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(
+                    parsed.resistances.implicitEleRes
+                  )}% impl)`
+                : `${formatNumberCompact(rawTotal)}%`;
+          }
+          break;
+        }
+        case 'total_all_res': {
+          rawTotal = parsed.resistances.totalAllRes;
+          rawPoints = round1(
+            parsed.resistances.totalEleRes * wPrimary + parsed.resistances.totalChaosRes * wChaos
+          );
+          if (rawTotal > 0) {
+            rolledDisplay =
+              parsed.resistances.totalChaosRes > 0
+                ? `${formatNumberCompact(rawTotal)}% (${formatNumberCompact(
+                    parsed.resistances.totalEleRes
+                  )}% Ele + ${formatNumberCompact(parsed.resistances.totalChaosRes)}% Chaos)`
+                : `${formatNumberCompact(rawTotal)}% Ele`;
+          }
+          break;
+        }
+        case 'total_attributes': {
+          rawTotal = pt.totalAttributes;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) rolledDisplay = `+${formatNumberCompact(rawTotal)} Attr`;
+          break;
+        }
+        case 'total_strength': {
+          rawTotal = pt.totalStrength;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) rolledDisplay = `+${formatNumberCompact(rawTotal)} Str`;
+          break;
+        }
+        case 'total_dexterity': {
+          rawTotal = pt.totalDexterity;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) rolledDisplay = `+${formatNumberCompact(rawTotal)} Dex`;
+          break;
+        }
+        case 'total_intelligence': {
+          rawTotal = pt.totalIntelligence;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) rolledDisplay = `+${formatNumberCompact(rawTotal)} Int`;
+          break;
+        }
+        case 'total_max_life': {
+          rawTotal = pt.effectiveMaxLife;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) {
+            rolledDisplay =
+              pt.flatMaxLife > 0 && pt.totalStrength > 0
+                ? `+${formatNumberCompact(rawTotal)} (${formatNumberCompact(pt.flatMaxLife)} Life + 2×${formatNumberCompact(pt.totalStrength)} Str)`
+                : pt.totalStrength > 0
+                  ? `+${formatNumberCompact(rawTotal)} (2×${formatNumberCompact(pt.totalStrength)} Str)`
+                  : `+${formatNumberCompact(rawTotal)} Life`;
+          }
+          break;
+        }
+        case 'total_max_mana': {
+          rawTotal = pt.effectiveMaxMana;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) {
+            rolledDisplay =
+              pt.flatMaxMana > 0 && pt.totalIntelligence > 0
+                ? `+${formatNumberCompact(rawTotal)} (${formatNumberCompact(pt.flatMaxMana)} Mana + 2×${formatNumberCompact(pt.totalIntelligence)} Int)`
+                : pt.totalIntelligence > 0
+                  ? `+${formatNumberCompact(rawTotal)} (2×${formatNumberCompact(pt.totalIntelligence)} Int)`
+                  : `+${formatNumberCompact(rawTotal)} Mana`;
+          }
+          break;
+        }
+        case 'total_rarity': {
+          rawTotal = pt.totalRarity;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) rolledDisplay = `${formatNumberCompact(rawTotal)}%`;
+          break;
+        }
+        case 'total_spirit': {
+          rawTotal = pt.totalSpirit;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) rolledDisplay = `+${formatNumberCompact(rawTotal)} Spirit`;
+          break;
+        }
+        case 'total_ele_attack_dmg': {
+          rawTotal = mod.pseudoMeta.isLocalWeapon
+            ? pt.localEleAttackDmgAvg
+            : pt.globalEleAttackDmgAvg;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) rolledDisplay = `avg ${formatNumberCompact(rawTotal)} Ele`;
+          break;
+        }
+        case 'total_extra_ele_dmg': {
+          rawTotal = pt.totalExtraEleDmg;
+          rawPoints = round1(rawTotal * wPrimary);
+          if (rawTotal > 0) rolledDisplay = `${formatNumberCompact(rawTotal)}% Extra Ele`;
+          break;
         }
       }
+
+      const points = checked ? rawPoints : 0;
+      const hasAny = rawTotal > 0;
 
       let reqPassed: boolean | null = null;
       if (active.required) {
@@ -1040,7 +1322,7 @@ export function evaluateItemInPreset(params: {
         matched: hasAny,
         rolledValue: hasAny ? rawTotal : null,
         rolledDisplay,
-        weight: wEle,
+        weight: wPrimary,
         points,
         reqPassed,
         isPseudo: true,
@@ -1191,9 +1473,10 @@ export function buildItemLoadPlan(params: {
     ? rawDbMods.filter((m) => isModEligibleForDefense(m, targetDefenseSubtype))
     : rawDbMods;
 
-  const pseudoMods = buildPseudoResistanceMods({
+  const pseudoMods = buildAllPseudoMods({
     categoryId: targetCategoryId,
     categoryMods: filteredDbMods,
+    categoryBaseItems: database.basesByCategory?.[targetCategoryId],
     maxIlvl,
     tradeStats: database.tradeStats,
   });
@@ -1407,7 +1690,12 @@ export function buildItemLoadPlan(params: {
     resolvedMin,
     manualMinOverride,
     canGroupResistances,
-    groupedPseudoKind: shouldGroupRes ? candidatePseudoMod?.pseudoKind ?? null : null,
+    groupedPseudoKind:
+      shouldGroupRes &&
+      (candidatePseudoMod?.pseudoKind === 'total_all_res' ||
+        candidatePseudoMod?.pseudoKind === 'total_ele_res')
+        ? candidatePseudoMod.pseudoKind
+        : null,
     canApplyMinSockets,
   };
 }

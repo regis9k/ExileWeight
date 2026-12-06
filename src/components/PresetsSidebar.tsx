@@ -1092,7 +1092,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       {/* Single Mounted Responsive Sidebar / Drawer */}
       <aside
         aria-label="Saved Presets and Folders"
-        className="fixed inset-y-0 left-0 z-50 w-[264px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-20 lg:sticky lg:top-[57px] lg:h-[calc(100vh-57px)] lg:w-[220px] shrink-0"
+        className="fixed inset-y-0 left-0 z-50 w-[264px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-20 lg:sticky lg:top-[52px] lg:h-[calc(100vh-52px)] lg:w-[220px] shrink-0"
       >
         {sidebarContent}
       </aside>

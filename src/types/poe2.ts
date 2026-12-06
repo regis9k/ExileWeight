@@ -68,14 +68,40 @@ export interface ModDefinition {
   isCustom?: boolean; // True when user-created via Add Essence / Custom Mod
   essenceOrigin?: 'pob2' | 'repoe'; // Source of auto-fetched Essence mod
   isExclusiveEssence?: boolean; // True when this Essence stat does not appear in the category's Base Mods
-  isPseudo?: boolean; // True for virtual Pseudo Total Resistance rows injected in Base Suffixes
-  pseudoKind?: 'total_ele_res' | 'total_all_res';
+  isPseudo?: boolean; // True for virtual normalized Pseudo Mod rows shown in the dedicated PSEUDO MODS panel
+  pseudoKind?: PseudoModKind;
   pseudoMeta?: {
-    vMaxEle: number;
+    vMaxPrimary: number;
+    vMaxEle: number; // Backwards-compatible alias for primary T1 cap (and Ele Res T1 cap on resistance pseudos)
     vMaxChaos?: number;
     eleSourceLabel?: string;
     chaosSourceLabel?: string;
+    subtitle?: string;
+    tooltip?: string;
+    isLocalWeapon?: boolean;
+    components?: PseudoStatComponent[];
   };
+}
+
+export type PseudoModKind =
+  | 'total_ele_res'
+  | 'total_all_res'
+  | 'total_attributes'
+  | 'total_strength'
+  | 'total_dexterity'
+  | 'total_intelligence'
+  | 'total_max_life'
+  | 'total_max_mana'
+  | 'total_rarity'
+  | 'total_spirit'
+  | 'total_ele_attack_dmg'
+  | 'total_extra_ele_dmg';
+
+export interface PseudoStatComponent {
+  statId: string;
+  primaryFactor: number; // Multiplied by w_primary (e.g. 1 flat Life, 2 Str on Effective Life, 3 All Ele Res)
+  chaosFactor?: number; // Multiplied by w_chaos (only on total_all_res)
+  rawReqFactor: number; // Unnormalized raw unit factor for REQ Min constraints (1, 2, 3, or 4)
 }
 
 export interface TradeStatEntry {

@@ -50,6 +50,7 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
 
   const inlineSummary = useMemo(() => {
     if (selectedItems.length === 0) return '';
+    let pseudo = 0;
     let pre = 0;
     let suf = 0;
     let des = 0;
@@ -58,7 +59,9 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
     let other = 0;
 
     for (const { mod } of selectedItems) {
-      if (mod.pool === 'corrupted') {
+      if (mod.isPseudo) {
+        pseudo += 1;
+      } else if (mod.pool === 'corrupted') {
         vaal += 1;
       } else if (mod.pool === 'desecrated') {
         des += 1;
@@ -74,6 +77,7 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
     }
 
     const parts: string[] = [];
+    if (pseudo > 0) parts.push(`${pseudo} PSEUDO`);
     if (pre > 0) parts.push(`${pre} PRE`);
     if (suf > 0) parts.push(`${suf} SUF`);
     if (des > 0) parts.push(`${des} DES`);
@@ -223,10 +227,10 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                 mod.isPseudo ? undefined : vmaxOverrides[mod.id]
               );
               const weight = calculateFinalWeight(summary.vMax, multiplier);
-              const eleWeight =
-                mod.isPseudo && mod.pseudoMeta?.vMaxEle
-                  ? calculateFinalWeight(mod.pseudoMeta.vMaxEle, multiplier)
-                  : weight;
+              const primaryPseudoVMax = mod.pseudoMeta?.vMaxPrimary ?? mod.pseudoMeta?.vMaxEle ?? summary.vMax;
+              const eleWeight = mod.isPseudo
+                ? calculateFinalWeight(primaryPseudoVMax, multiplier)
+                : weight;
               const chaosWeight =
                 mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
                   ? calculateFinalWeight(mod.pseudoMeta.vMaxChaos, multiplier)

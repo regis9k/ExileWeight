@@ -14,6 +14,8 @@ interface ModListSectionsProps {
   mods: ModDefinition[];
   categoryLabel: string;
   maxIlvl: number;
+  searchQuery?: string;
+  totalPseudoAvailable?: number;
   essenceSource?: EssenceSourceMode;
   statIndex: StatLookupIndex;
   selectedMap: Map<string, SelectedModConfig>;
@@ -35,6 +37,8 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   mods,
   categoryLabel,
   maxIlvl,
+  searchQuery = '',
+  totalPseudoAvailable,
   essenceSource,
   statIndex,
   selectedMap,
@@ -51,6 +55,8 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   onClearVmaxOverride,
   onDeleteCustomMod,
 }) => {
+  // Dedicated PSEUDO MODS section starts collapsed by default so BASE MODS stay immediately scannable
+  const [pseudoExpanded, setPseudoExpanded] = useState(false);
   const [baseExpanded, setBaseExpanded] = useState(true);
   const [desecratedExpanded, setDesecratedExpanded] = useState(true);
   const [essenceExpanded, setEssenceExpanded] = useState(true);
@@ -58,13 +64,14 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   const [vaalExpanded, setVaalExpanded] = useState(true);
   const [specialExpanded, setSpecialExpanded] = useState(true);
 
-  const basePrefixes = mods.filter((m) => m.pool === 'base' && m.affixType === 'prefix');
-  const rawBaseSuffixes = mods.filter((m) => m.pool === 'base' && m.affixType === 'suffix');
-  const baseSuffixes = [
-    ...rawBaseSuffixes.filter((m) => m.isPseudo),
-    ...rawBaseSuffixes.filter((m) => !m.isPseudo),
-  ];
-  const desecratedMods = mods.filter((m) => m.pool === 'desecrated');
+  const pseudoMods = mods.filter((m) => m.isPseudo);
+  const selectedPseudoCount = pseudoMods.filter((m) => selectedMap.has(m.id)).length;
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const pseudoHalf = Math.ceil(pseudoMods.length / 2);
+
+  const basePrefixes = mods.filter((m) => !m.isPseudo && m.pool === 'base' && m.affixType === 'prefix');
+  const baseSuffixes = mods.filter((m) => !m.isPseudo && m.pool === 'base' && m.affixType === 'suffix');
+  const desecratedMods = mods.filter((m) => !m.isPseudo && m.pool === 'desecrated');
   const allEssenceMods = mods.filter((m) => m.pool === 'essence');
   const baseDuplicateCount = allEssenceMods.filter(
     (m) => !m.isCustom && m.isExclusiveEssence === false
@@ -135,9 +142,80 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
+      {/* SECTION 0: PSEUDO MODS (Collapsed by default, directly below Selected Mods and above Base Mods) */}
+      {pseudoMods.length > 0 && (
+        <section
+          aria-label="Pseudo Mods"
+          data-testid="pseudo-mods-section"
+          className="rounded-lg border border-[#2c4a82]/75 bg-[#10141e] overflow-hidden"
+        >
+          <button
+            type="button"
+            data-testid="pseudo-mods-toggle"
+            onClick={() => setPseudoExpanded((prev) => !prev)}
+            aria-expanded={pseudoExpanded}
+            className="w-full h-10 px-3 flex items-center justify-between gap-2 bg-[#131b2c] hover:bg-[#172238] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {pseudoExpanded ? (
+                <ChevronDown className="w-4 h-4 text-[#60a5fa] shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-[#60a5fa] shrink-0" />
+              )}
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#172542] text-[#93c5fd] border border-[#2c4a82] shrink-0">
+                PSEUDO
+              </span>
+              <h2 className="font-display text-sm font-semibold text-[#e2edff] tracking-wide whitespace-nowrap shrink-0">
+                Pseudo Mods
+              </h2>
+              <span className="text-xs text-[#8da7cf] whitespace-nowrap shrink-0">
+                {hasSearchQuery
+                  ? `${pseudoMods.length} of ${totalPseudoAvailable ?? pseudoMods.length} available`
+                  : `${pseudoMods.length} available`}
+              </span>
+              {selectedPseudoCount > 0 && (
+                <span
+                  data-testid="pseudo-mods-active-pill"
+                  className="px-1.5 py-0.5 rounded-full text-[10.5px] font-mono font-semibold bg-[#1d3a6e] text-[#bfdbfe] border border-[#3b82f6]/60 whitespace-nowrap shrink-0"
+                >
+                  {selectedPseudoCount} active
+                </span>
+              )}
+              {hasSearchQuery && !pseudoExpanded && (
+                <span
+                  data-testid="pseudo-mods-search-match-pill"
+                  className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#182942] text-[#7dd3fc] border border-[#38bdf8]/50 whitespace-nowrap shrink-0"
+                >
+                  {pseudoMods.length} {pseudoMods.length === 1 ? 'match' : 'matches'} · expand
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-mono text-[#6e85aa] hidden sm:inline whitespace-nowrap shrink-0">
+              Normalized combined totals
+            </span>
+          </button>
+
+          {pseudoExpanded && (
+            <div
+              data-testid="pseudo-mods-body"
+              className="border-t border-[#22365c] grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[#1f2e4d]"
+            >
+              {pseudoMods.length > 1 ? (
+                <>
+                  <div>{pseudoMods.slice(0, pseudoHalf).map(renderModRow)}</div>
+                  <div>{pseudoMods.slice(pseudoHalf).map(renderModRow)}</div>
+                </>
+              ) : (
+                <div className="xl:col-span-2">{pseudoMods.map(renderModRow)}</div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* SECTION 1: BASE MODS (Prefixes / Suffixes 2-column split on wide screens) */}
-      <section aria-label="Base Mods" className="rounded-lg border border-[#272731] bg-[#131318] overflow-hidden">
+      <section aria-label="Base Mods" data-testid="base-mods-section" className="rounded-lg border border-[#272731] bg-[#131318] overflow-hidden">
         <button
           type="button"
           onClick={() => setBaseExpanded((prev) => !prev)}

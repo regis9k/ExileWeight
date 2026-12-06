@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   BookmarkPlus,
+  Check,
   CheckCircle2,
   ClipboardPaste,
+  Copy,
   Database,
+  ExternalLink,
   HelpCircle,
   PanelLeft,
   RefreshCw,
@@ -99,10 +102,10 @@ import {
   setWelcomeGuideDismissed,
 } from './utils/presetsStorage';
 import {
-  buildPseudoResistanceMods,
-  buildPseudoResistanceRequiredConstraint,
+  buildAllPseudoMods,
+  buildPseudoModRequiredConstraint,
   detectResistanceDoubleCounting,
-  expandPseudoResistanceFilters,
+  expandPseudoModFilters,
 } from './utils/pseudoResistances';
 import {
   SharedSetupState,
@@ -184,9 +187,10 @@ function buildCategoryModsSnapshot(
   const filteredDbMods = catMeta?.hasDefenseSubtypes
     ? raw.filter((m) => isModEligibleForDefense(m, targetDefenseSubtype))
     : raw;
-  const pseudoMods = buildPseudoResistanceMods({
+  const pseudoMods = buildAllPseudoMods({
     categoryId: targetCategoryId,
     categoryMods: filteredDbMods,
+    categoryBaseItems: db.basesByCategory?.[targetCategoryId],
     maxIlvl: targetMaxIlvl,
     tradeStats: db.tradeStats,
   });
@@ -272,6 +276,8 @@ export default function App() {
   );
   const [sharedSetupBannerVisible, setSharedSetupBannerVisible] = useState(false);
   const [shareToastMessage, setShareToastMessage] = useState<string | null>(null);
+  const [copiedHeaderLink, setCopiedHeaderLink] = useState(false);
+  const [sharedHeaderSetup, setSharedHeaderSetup] = useState(false);
 
   // Modals State
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -639,15 +645,16 @@ export default function App() {
     return counts;
   }, [customMods, database.modsByCategory]);
 
-  // Mods in current category filtered by defense subtype + persisted Custom/Essence mods + virtual Pseudo Total Resistance rows
+  // Mods in current category filtered by defense subtype + persisted Custom/Essence mods + normalized Pseudo Mods
   const categoryMods = useMemo(() => {
     const raw = database.modsByCategory[activeCategory.id] ?? [];
     const filteredDbMods = activeCategory.hasDefenseSubtypes
       ? raw.filter((m) => isModEligibleForDefense(m, defenseSubtype))
       : raw;
-    const pseudoMods = buildPseudoResistanceMods({
+    const pseudoMods = buildAllPseudoMods({
       categoryId: activeCategory.id,
       categoryMods: filteredDbMods,
+      categoryBaseItems: database.basesByCategory?.[activeCategory.id],
       maxIlvl,
       tradeStats: database.tradeStats,
     });
@@ -658,6 +665,7 @@ export default function App() {
     return mergeCategoryModsWithCustom(baseWithPseudo, categoryCustomList, selectedIdSet);
   }, [
     database.modsByCategory,
+    database.basesByCategory,
     database.tradeStats,
     activeCategory,
     defenseSubtype,
@@ -665,6 +673,11 @@ export default function App() {
     customMods,
     selectedMods,
   ]);
+
+  const totalPseudoAvailable = useMemo(
+    () => categoryMods.filter((m) => m.isPseudo).length,
+    [categoryMods]
+  );
 
   // Mods filtered by search input
   const visibleMods = useMemo(() => {
@@ -738,10 +751,8 @@ export default function App() {
       .map((item) => {
         if (item.multiplier <= 0) return null;
         if (item.mod.isPseudo && item.mod.pseudoKind && item.mod.pseudoMeta) {
-          const expanded = expandPseudoResistanceFilters({
-            pseudoKind: item.mod.pseudoKind,
-            vMaxEle: item.mod.pseudoMeta.vMaxEle,
-            vMaxChaos: item.mod.pseudoMeta.vMaxChaos,
+          const expanded = expandPseudoModFilters({
+            mod: item.mod,
             multiplier: item.multiplier,
             tradeStats: database.tradeStats,
           });
@@ -774,7 +785,7 @@ export default function App() {
       });
   }, [resolvedSelectedMods, database.tradeStats, maxIlvl, vmaxOverrides]);
 
-  // Hard Required (`REQ`) constraints: regular/native-pseudo -> AND group; fallback Pseudo Res -> separate sum weight group
+  // Hard Required (`REQ`) constraints: regular/native-pseudo -> AND group; expanded Pseudo Mod -> dedicated raw sum weight group
   const requiredConstraintData = useMemo(() => {
     const requiredFilters: RequiredFilterEntry[] = [];
     const extraStatGroups: TradeStatGroup[] = [];
@@ -791,8 +802,8 @@ export default function App() {
           : undefined;
 
       if (item.mod.isPseudo && item.mod.pseudoKind) {
-        const constraint = buildPseudoResistanceRequiredConstraint({
-          pseudoKind: item.mod.pseudoKind,
+        const constraint = buildPseudoModRequiredConstraint({
+          mod: item.mod,
           reqMin: validMin,
           tradeStats: database.tradeStats,
         });
@@ -825,8 +836,8 @@ export default function App() {
   // Deduplicate Trade filters cleanly:
   // - Non-pseudo mods sharing a stat_id (e.g. pure % Phys + hybrid % Phys/Accuracy) combine V_max
   //   so T1 pure + T1 hybrid contributes sum(multipliers) * 100 points.
-  // - Pseudo Resistance expanded filters emit their exact T1-normalized weights (w_ele, 3*w_ele, w_chaos)
-  //   without duplicating any stat_id.
+  // - Multiple Pseudo Mods sharing a stat_id (e.g. Total Life + Total Strength both touching explicit Str)
+  //   SUM their weights into a single deduplicated filter entry rounded to 3 decimal places.
   const deduplicatedTradeFilters = useMemo(() => {
     const normalGrouped = new Map<
       string,
@@ -837,10 +848,8 @@ export default function App() {
     for (const entry of mappedSelectedEntries) {
       if (entry.isPseudo) {
         for (const wf of entry.expandedFilters) {
-          const prev = pseudoMap.get(wf.statId);
-          if (prev === undefined || wf.weight > prev) {
-            pseudoMap.set(wf.statId, wf.weight);
-          }
+          const prev = pseudoMap.get(wf.statId) ?? 0;
+          pseudoMap.set(wf.statId, Math.round((prev + wf.weight) * 1000) / 1000);
         }
       } else if (entry.normalFilter) {
         const f = entry.normalFilter;
@@ -1481,6 +1490,21 @@ export default function App() {
     setPresets((prev) => prev.filter((p) => p.id !== presetId));
   };
 
+  const handleCopyTradeLink = async () => {
+    try {
+      await navigator.clipboard.writeText(tradeUrl);
+    } catch {
+      const el = document.createElement('textarea');
+      el.value = tradeUrl;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+    setCopiedHeaderLink(true);
+    window.setTimeout(() => setCopiedHeaderLink(false), 1800);
+  };
+
   const handleShareSetup = async () => {
     const hash = encodeSharedSetupToHash({
       categoryId: activeCategory.id,
@@ -1504,6 +1528,8 @@ export default function App() {
       document.execCommand('copy');
       document.body.removeChild(el);
     }
+    setSharedHeaderSetup(true);
+    window.setTimeout(() => setSharedHeaderSetup(false), 1800);
     const toastMsg = 'Share setup link copied to clipboard!';
     setShareToastMessage(toastMsg);
     window.setTimeout(() => {
@@ -1672,37 +1698,98 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0c0c0e] text-[#ecebe6]">
-      {/* Top Bar (3-zone contract) */}
-      <header className="sticky top-0 z-30 h-[57px] flex items-center justify-between gap-4 px-3 sm:px-4 bg-[#111116]/95 backdrop-blur-xs border-b border-[#24242f]">
-        {/* Zone 1: Brand + Sidebar Toggle */}
-        <div className="flex items-center gap-3 shrink-0">
+      {/* Top Sticky Action Bar (52px single-row on 1080p) */}
+      <header
+        data-testid="top-sticky-header"
+        className="sticky top-0 z-40 h-[52px] flex items-center justify-between gap-3 px-3 sm:px-4 bg-[#111116]/95 backdrop-blur-xs border-b border-[#24242f]"
+      >
+        {/* Left: Sidebar Toggle + Brand + Compact DB Status Pill (timestamp in hover tooltip) */}
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
           <button
             type="button"
             onClick={() => setSidebarOpen((prev) => !prev)}
             aria-label={sidebarOpen ? 'Hide Saved Presets sidebar' : 'Show Saved Presets sidebar'}
             aria-expanded={sidebarOpen}
-            className="p-1.5 rounded text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] transition-colors cursor-pointer"
+            className="p-1.5 rounded text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] transition-colors cursor-pointer shrink-0"
           >
             <PanelLeft className="w-4 h-4" />
           </button>
-          <span className="font-display text-lg font-bold tracking-wide text-[#f0e6cc] whitespace-nowrap">
+          <span className="font-display text-[17px] font-bold tracking-wide text-[#f0e6cc] whitespace-nowrap shrink-0">
             ExileWeight
           </span>
+          <div
+            data-testid="header-db-badge"
+            title={`${database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'} · ${totalDbMods.toLocaleString()} mods · Updated: ${formatUpdatedTimestamp(database.updatedAt)}`}
+            className="hidden lg:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#171720] border border-[#272734] text-[11px] text-[#9c9990] whitespace-nowrap shrink-0"
+          >
+            <span className={database.source === 'starter' ? 'text-[#e0b455] font-medium' : 'text-[#34d399] font-medium'}>
+              {database.source === 'starter' ? 'Starter Demo' : 'Full RePoE'}
+            </span>
+            <span aria-hidden="true" className="text-[#54524c]">·</span>
+            <span className="font-mono tabular-nums text-[#c4c1b8]">{totalDbMods.toLocaleString()} mods</span>
+          </div>
         </div>
 
-        {/* Zone 2: Quiet Database Status Metadata */}
-        <div className="hidden md:flex items-center gap-2 text-xs text-[#9c9990] truncate">
-          <span className={database.source === 'starter' ? 'text-[#e0b455]' : 'text-[#34d399]'}>
-            {database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">{totalDbMods.toLocaleString()} mods</span>
-          <span aria-hidden="true">·</span>
-          <span>Updated: {formatUpdatedTimestamp(database.updatedAt)}</span>
-        </div>
+        {/* Center-Right: Trade & Preset Action Cluster + Divider + Help & Update DB */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <a
+            href={tradeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="header-open-trade-btn"
+            className={`h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeMappedCount > 0
+                ? 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c]'
+                : 'bg-[#2a2720] text-[#b4a075] border border-[#4a3d24] hover:bg-[#332e24] hover:text-[#e5d8b8]'
+            }`}
+          >
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            <span>Open in PoE 2 Trade</span>
+          </a>
 
-        {/* Zone 3: Quick Help (?) + Primary Database Action */}
-        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="header-copy-link-btn"
+            onClick={() => void handleCopyTradeLink()}
+            title="Copy PoE 2 Trade search URL"
+            className="h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#ecebe6] hover:bg-[#242430] hover:border-[#424254] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {copiedHeaderLink ? (
+              <Check className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-[#a8a49a] shrink-0" />
+            )}
+            <span>{copiedHeaderLink ? 'Copied' : 'Copy Link'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="header-share-setup-btn"
+            onClick={() => void handleShareSetup()}
+            title="Copy shareable ExileWeight setup link (#s=...)"
+            className="h-8 hidden md:inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#dbeafe] hover:border-[#60a5fa]/60 hover:bg-[#242430] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {sharedHeaderSetup ? (
+              <Check className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+            ) : (
+              <Share2 className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />
+            )}
+            <span>{sharedHeaderSetup ? 'Copied!' : 'Share Setup'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="header-save-preset-btn"
+            onClick={() => setPresetModalState({ mode: 'create' })}
+            title="Save current setup to a folder"
+            className="h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#e5d8b8] hover:border-[#c89b3c]/60 hover:bg-[#242430] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <BookmarkPlus className="w-3.5 h-3.5 text-[#c89b3c] shrink-0" />
+            <span>Save Preset</span>
+          </button>
+
+          <span aria-hidden="true" className="hidden sm:block h-5 w-px bg-[#282834] mx-1 shrink-0" />
+
           <button
             type="button"
             onClick={() => {
@@ -1711,7 +1798,7 @@ export default function App() {
             }}
             aria-label="Open Quick Start Guide"
             title="Quick Start Guide"
-            className="p-2 rounded-md text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] border border-transparent hover:border-[#2d2d39] transition-colors cursor-pointer"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#a8a49a] hover:text-[#f0e6cc] hover:bg-[#1c1c25] border border-transparent hover:border-[#2d2d39] transition-colors cursor-pointer shrink-0"
           >
             <HelpCircle className="w-4 h-4" />
           </button>
@@ -1724,10 +1811,11 @@ export default function App() {
                 ? 'Database is over 7 days old — click to fetch the latest PoE 2 patch data'
                 : 'Update PoE 2 mod database (RePoE + PoB2 + Trade)'
             }
-            className="relative inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/50 text-[#f0e6cc] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="relative h-8 inline-flex items-center gap-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#1c1c25] border border-[#c89b3c]/50 text-[#f0e6cc] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Database className="w-3.5 h-3.5" />
-            <span>Update Database</span>
+            <Database className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden xl:inline">Update Database</span>
+            <span className="xl:hidden">Update DB</span>
             {dbIsStale && (
               <span
                 data-testid="stale-db-indicator"
@@ -2073,10 +2161,12 @@ export default function App() {
                 onOpenMapper={(mod) => setMappingMod(mod)}
               />
 
-              {/* Vertically Grouped Mod List */}
+              {/* Vertically Grouped Mod List (PSEUDO MODS -> BASE MODS -> DESECRATED -> ESSENCE -> VAAL) */}
               <ModListSections
                 mods={visibleMods}
                 maxIlvl={maxIlvl}
+                searchQuery={searchQuery}
+                totalPseudoAvailable={totalPseudoAvailable}
                 categoryLabel={activeCategory.label}
                 essenceSource={database.essenceSource}
                 statIndex={statLookupIndex}
@@ -2096,8 +2186,11 @@ export default function App() {
               />
             </div>
 
-            {/* Right Trade Filters & Weighted Sum Column (unified single page scroll) */}
-            <div className="min-w-0" data-testid="right-trade-panel-wrapper">
+            {/* Right Trade Filters & Weighted Sum Column (sticky on 1080p desktop, zero inner scrollbar) */}
+            <div
+              className="min-w-0 xl:sticky xl:top-[56px] xl:self-start xl:max-h-[calc(100vh-62px)] xl:overflow-y-auto"
+              data-testid="right-trade-panel-wrapper"
+            >
               <TradeFiltersPanel
                 category={activeCategory}
                 maxIlvl={maxIlvl}
@@ -2134,8 +2227,6 @@ export default function App() {
                 }}
                 onRefreshLeagues={handleRefreshLeagues}
                 onAddCustomLeague={handleAddCustomLeague}
-                onOpenSavePreset={() => setPresetModalState({ mode: 'create' })}
-                onShareSetup={() => void handleShareSetup()}
               />
             </div>
           </div>

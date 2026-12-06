@@ -119,9 +119,12 @@ import leaguesProxyHandler, {
 } from '../../api/leagues.js';
 import { APP_VERSION, formatVersionTooltip } from '../version';
 import {
+  buildAllPseudoMods,
+  buildPseudoModRequiredConstraint,
   buildPseudoResistanceMods,
   buildPseudoResistanceRequiredConstraint,
   detectResistanceDoubleCounting,
+  expandPseudoModFilters,
   expandPseudoResistanceFilters,
 } from './pseudoResistances';
 import {
@@ -4023,8 +4026,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.011 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.011');
+  // 3. APP_VERSION bumped to 1.012 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.012');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -6120,5 +6123,266 @@ test('v1.011 Usability: ModRow click-isolation guard and SavedPreset note persis
   assert.ok(subtree);
   assert.equal(subtree!.presets[0].note, 'Swap after amulet upgrade, watch Int cap');
 });
+
+test('v1.012 Complete 12-Pseudo-Mod Engine: category eligibility, exact weights, stat-ID summing, raw REQ Min, and Ctrl+C evaluation', () => {
+  const starterDb = createStarterDatabase();
+  const tradeStats = starterDb.tradeStats;
+
+  // 1. Gloves: gets Resistances, Attributes/Strength, Effective Life, Effective Mana, Rarity, Global Flat Ele Attack Dmg; NO Spirit & NO Extra Ele
+  const glovesMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const glovesPseudos = buildAllPseudoMods({
+    categoryId: 'armour.gloves',
+    categoryMods: glovesMods,
+    categoryBaseItems: starterDb.basesByCategory?.['armour.gloves'],
+    maxIlvl: 82,
+    tradeStats,
+  });
+  const glovesKinds = new Set(glovesPseudos.map((m) => m.pseudoKind));
+  assert.equal(glovesKinds.has('total_ele_res'), true);
+  assert.equal(glovesKinds.has('total_all_res'), true);
+  assert.equal(glovesKinds.has('total_attributes'), true);
+  assert.equal(glovesKinds.has('total_strength'), true);
+  assert.equal(glovesKinds.has('total_max_life'), true);
+  assert.equal(glovesKinds.has('total_max_mana'), true);
+  assert.equal(glovesKinds.has('total_rarity'), true);
+  assert.equal(glovesKinds.has('total_ele_attack_dmg'), true);
+  assert.equal(glovesKinds.has('total_spirit'), false);
+  assert.equal(glovesKinds.has('total_extra_ele_dmg'), false);
+
+  // Backwards-compatible exact IDs preserved
+  assert.ok(glovesPseudos.some((m) => m.id === 'armour.gloves::pseudo::total_ele_res'));
+  assert.ok(glovesPseudos.some((m) => m.id === 'armour.gloves::pseudo::total_all_res'));
+
+  // Gloves total_ele_attack_dmg uses GLOBAL Attack flat Ele stat IDs (not local weapon IDs)
+  const glovesEleAtk = glovesPseudos.find((m) => m.pseudoKind === 'total_ele_attack_dmg')!;
+  const glovesEleAtkFilters = expandPseudoModFilters({
+    mod: glovesEleAtk,
+    multiplier: 1.0,
+    tradeStats,
+  });
+  const glovesEleAtkIds = new Set(glovesEleAtkFilters.map((f) => f.statId));
+  assert.equal(glovesEleAtkIds.has('explicit.stat_1573130764'), true);
+  assert.equal(glovesEleAtkIds.has('explicit.stat_4067062424'), true);
+  assert.equal(glovesEleAtkIds.has('explicit.stat_1754445556'), true);
+  assert.equal(glovesEleAtkIds.has('explicit.stat_709508406'), false);
+
+  // 2. Bow: total_ele_attack_dmg uses LOCAL Weapon flat Ele stat IDs
+  const bowMods = starterDb.modsByCategory['weapon.bow'] ?? [];
+  const bowPseudos = buildAllPseudoMods({
+    categoryId: 'weapon.bow',
+    categoryMods: bowMods,
+    categoryBaseItems: starterDb.basesByCategory?.['weapon.bow'],
+    maxIlvl: 82,
+    tradeStats,
+  });
+  const bowEleAtk = bowPseudos.find((m) => m.pseudoKind === 'total_ele_attack_dmg')!;
+  assert.ok(bowEleAtk);
+  assert.equal(bowEleAtk.pseudoMeta?.isLocalWeapon, true);
+  const bowEleAtkIds = new Set(
+    expandPseudoModFilters({ mod: bowEleAtk, multiplier: 1.0, tradeStats }).map((f) => f.statId)
+  );
+  assert.equal(bowEleAtkIds.has('explicit.stat_709508406'), true);
+  assert.equal(bowEleAtkIds.has('explicit.stat_1037193709'), true);
+  assert.equal(bowEleAtkIds.has('explicit.stat_3336890334'), true);
+  assert.equal(bowEleAtkIds.has('explicit.stat_1573130764'), false);
+
+  // 3. Strict Sceptre exclusion for total_spirit vs Solar Amulet / Body Armour inclusion
+  const flatSpiritMod: ModDefinition = {
+    id: 'test::flat_spirit',
+    group: 'Spirit',
+    categoryId: 'armour.chest',
+    text: '+# to Spirit',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    tradeStatId: 'explicit.stat_3981240776',
+    tiers: [{ id: 'Sp1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 45, max: 60 }] }],
+  };
+  const chestPseudos = buildAllPseudoMods({
+    categoryId: 'armour.chest',
+    categoryMods: [flatSpiritMod],
+    maxIlvl: 82,
+    tradeStats,
+  });
+  assert.equal(chestPseudos.some((m) => m.pseudoKind === 'total_spirit'), true);
+
+  const sceptrePseudos = buildAllPseudoMods({
+    categoryId: 'weapon.sceptre',
+    categoryMods: [{ ...flatSpiritMod, categoryId: 'weapon.sceptre' }],
+    categoryBaseItems: [
+      { name: 'Rattling Sceptre', dropLevel: 1, sortPower: 100, spirit: 100, summary: 'Lvl 1 · 100 Spirit', implicitsFull: ['+100 to Spirit'] },
+    ],
+    maxIlvl: 82,
+    tradeStats,
+  });
+  assert.equal(sceptrePseudos.some((m) => m.pseudoKind === 'total_spirit'), false);
+
+  // Solar Amulet implicit grants total_spirit even if base mods don't include flat Spirit
+  const amuletPseudos = buildAllPseudoMods({
+    categoryId: 'accessory.amulet',
+    categoryMods: [],
+    categoryBaseItems: [
+      { name: 'Solar Amulet', dropLevel: 20, sortPower: 0, summary: 'Lvl 20 · +Spirit', implicitsFull: ['+(10-15) to Spirit'] },
+    ],
+    maxIlvl: 82,
+    tradeStats,
+  });
+  assert.equal(amuletPseudos.some((m) => m.pseudoKind === 'total_spirit'), true);
+
+  // 4. Gain Extra Elemental Damage (only on categories whose base/desecrated pool contains Extra Ele)
+  const extraFireMod: ModDefinition = {
+    id: 'test::wand::extra_fire',
+    group: 'ExtraFire',
+    categoryId: 'weapon.wand',
+    text: 'Gain #% of Damage as Extra Fire Damage',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    tradeStatId: 'explicit.stat_3015669065',
+    tiers: [{ id: 'EF1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 25, max: 30 }] }],
+  };
+  const wandPseudos = buildAllPseudoMods({
+    categoryId: 'weapon.wand',
+    categoryMods: [extraFireMod],
+    maxIlvl: 82,
+    tradeStats,
+  });
+  const extraElePseudo = wandPseudos.find((m) => m.pseudoKind === 'total_extra_ele_dmg')!;
+  assert.ok(extraElePseudo);
+  assert.equal(extraElePseudo.pseudoMeta?.vMaxPrimary, 30);
+  const extraEleExpanded = expandPseudoModFilters({ mod: extraElePseudo, multiplier: 1.0, tradeStats });
+  assert.equal(extraEleExpanded.length, 3);
+  for (const f of extraEleExpanded) {
+    assert.equal(f.weight, 3.333);
+  }
+
+  // 5. Exact weighting math & Stat-ID SUMMING across overlapping Pseudo Mods (Effective Life + Total Strength)
+  const lifePseudo = glovesPseudos.find((m) => m.pseudoKind === 'total_max_life')!;
+  const strPseudo = glovesPseudos.find((m) => m.pseudoKind === 'total_strength')!;
+  const attrPseudo = glovesPseudos.find((m) => m.pseudoKind === 'total_attributes')!;
+
+  const lifeExpanded = expandPseudoModFilters({ mod: lifePseudo, multiplier: 1.0, tradeStats });
+  const strExpanded = expandPseudoModFilters({ mod: strPseudo, multiplier: 1.0, tradeStats });
+  const attrExpanded = expandPseudoModFilters({ mod: attrPseudo, multiplier: 1.0, tradeStats });
+
+  // T1 Life on Gloves = 139 -> w_life = 0.719; Strength gets 2 * w_life = 1.438
+  const lifeOnLife = lifeExpanded.find((f) => f.statId === 'explicit.stat_3299347043')!;
+  const strOnLife = lifeExpanded.find((f) => f.statId === 'explicit.stat_4080418644')!;
+  const allAttrOnLife = lifeExpanded.find((f) => f.statId === 'explicit.stat_1379411836')!;
+  assert.equal(lifeOnLife.weight, 0.719);
+  assert.equal(strOnLife.weight, 1.438);
+  assert.equal(allAttrOnLife.weight, 1.438);
+
+  // T1 Strength on Gloves = 33 -> w_str = 3.03; All Attributes on Total Strength is 1x (3.03), NOT 3x!
+  const strOnStr = strExpanded.find((f) => f.statId === 'explicit.stat_4080418644')!;
+  const allAttrOnStr = strExpanded.find((f) => f.statId === 'explicit.stat_1379411836')!;
+  assert.equal(strOnStr.weight, 3.03);
+  assert.equal(allAttrOnStr.weight, 3.03);
+
+  // Total Attributes: Single = 1x (3.03), Dual = 2x (6.06), All Attributes = 3x (9.09)
+  assert.equal(attrExpanded.find((f) => f.statId === 'explicit.stat_4080418644')!.weight, 3.03);
+  assert.equal(attrExpanded.find((f) => f.statId === 'explicit.stat_2264523604')!.weight, 6.06);
+  assert.equal(attrExpanded.find((f) => f.statId === 'explicit.stat_1379411836')!.weight, 9.09);
+
+  // Combine via buildTradePayload -> explicit.stat_4080418644 summed cleanly (1.438 + 3.03 = 4.468) with ZERO duplicates
+  const glovesCat = starterDb.categories.find((c) => c.id === 'armour.gloves')!;
+  const combinedPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [...lifeExpanded, ...strExpanded],
+    minWeightSum: 150,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  const combinedFilters = combinedPayload.query.stats[0].filters;
+  const uniqueIds = new Set(combinedFilters.map((f) => f.id));
+  assert.equal(uniqueIds.size, combinedFilters.length);
+  const summedStrFilter = combinedFilters.find((f) => f.id === 'explicit.stat_4080418644')!;
+  assert.equal(summedStrFilter.value?.weight, 4.468);
+
+  // 6. Raw REQ + Min constraint on Effective Life (`Min: 150` -> flat Life weight 1, Strength/Dual-Str/All-Attr weight 2)
+  const lifeReq = buildPseudoModRequiredConstraint({
+    mod: lifePseudo,
+    reqMin: 150,
+    tradeStats,
+  });
+  assert.ok(lifeReq && lifeReq.kind === 'group');
+  assert.equal(lifeReq.group.type, 'weight');
+  assert.equal(lifeReq.group.value?.min, 150);
+  assert.equal(
+    lifeReq.group.filters.find((f) => f.id === 'explicit.stat_3299347043')?.value?.weight,
+    1
+  );
+  assert.equal(
+    lifeReq.group.filters.find((f) => f.id === 'explicit.stat_4080418644')?.value?.weight,
+    2
+  );
+  assert.equal(
+    lifeReq.group.filters.find((f) => f.id === 'explicit.stat_1379411836')?.value?.weight,
+    2
+  );
+
+  // 7. Ctrl+C Paste Item Evaluation across Effective Life, Total Strength, Total Attributes & Resistances (Runes excluded!)
+  const copiedGloves = `Item Class: Gloves
+Rarity: Rare
+Titan Grip
+Expert Riveted Mitts
+--------
+Armour: 164
+--------
+Item Level: 81
+--------
++20 to Strength (rune)
+--------
++90 to maximum Life
++25 to Strength
++10 to Strength and Intelligence
++5 to all Attributes
++40% to Fire Resistance
++12% to all Elemental Resistances
+20% increased Rarity of Items found`;
+
+  const parsed = parsePoe2ItemText(copiedGloves, starterDb);
+  // Rune Strength (+20) MUST be excluded!
+  // Str = 25 + 10 + 5 = 40; Int = 10 + 5 = 15; Dex = 5; Total Attr = 60
+  // Effective Life = 90 + 2 * 40 = 170
+  assert.equal(parsed.pseudoTotals.totalStrength, 40);
+  assert.equal(parsed.pseudoTotals.totalIntelligence, 15);
+  assert.equal(parsed.pseudoTotals.totalDexterity, 5);
+  assert.equal(parsed.pseudoTotals.totalAttributes, 60);
+  assert.equal(parsed.pseudoTotals.flatMaxLife, 90);
+  assert.equal(parsed.pseudoTotals.effectiveMaxLife, 170);
+  assert.equal(parsed.pseudoTotals.totalEleRes, 76); // 40 + 12*3
+  assert.equal(parsed.pseudoTotals.totalRarity, 20);
+
+  const evalRes = evaluateItemInPreset({
+    parsed,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: lifePseudo, multiplier: 1.0, required: true, reqMin: '150' },
+      { mod: strPseudo, multiplier: 1.0, required: true, reqMin: '45' },
+    ],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold([1.0, 1.0], {
+      targetMatchedMods: 2,
+      targetPerfectionPct: 85,
+      manualMinOverride: '',
+      isMinCleared: false,
+    }),
+    database: starterDb,
+    manualMappings: {},
+  });
+
+  const lifeEvalRow = evalRes.rows.find((r) => r.mod.pseudoKind === 'total_max_life')!;
+  const strEvalRow = evalRes.rows.find((r) => r.mod.pseudoKind === 'total_strength')!;
+  assert.equal(lifeEvalRow.rolledValue, 170);
+  assert.equal(lifeEvalRow.reqPassed, true); // 170 >= 150
+  assert.equal(strEvalRow.rolledValue, 40);
+  assert.equal(strEvalRow.reqPassed, false); // 40 < 45
+  assert.equal(evalRes.allReqsPassed, false);
+});
+
 
 
