@@ -21,6 +21,7 @@ import {
   pickDefaultLeague,
 } from './leagues';
 import { POE2_CATEGORIES } from '../data/categories';
+import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import { buildTradePayload, buildTradeUrl } from './tradeUrlBuilder';
 
 const FOLDERS_KEY = 'exileweight_folders_v1';
@@ -116,18 +117,23 @@ export function normalizeSavedSelectedMods(
         typeof m.multiplier === 'number' && Number.isFinite(m.multiplier) && m.multiplier >= 0
           ? m.multiplier
           : 1.0;
-      const required = Boolean(m.required);
+      const resolved = resolveModConstraintMode(m);
       const rawReqMin =
         typeof m.reqMin === 'string'
           ? m.reqMin.trim()
           : typeof m.reqMin === 'number' && Number.isFinite(m.reqMin)
             ? String(m.reqMin)
             : '';
+      const keepMin = (resolved.mode === 'req' || resolved.mode === 'count') && rawReqMin !== '';
       return {
         modId: m.modId,
         multiplier: safeMult,
-        ...(required ? { required: true } : {}),
-        ...(required && rawReqMin !== '' ? { reqMin: rawReqMin } : {}),
+        ...(resolved.mode !== 'weighted' ? { mode: resolved.mode } : {}),
+        ...(resolved.mode === 'count' && resolved.countGroup !== undefined
+          ? { countGroup: resolved.countGroup }
+          : {}),
+        ...(resolved.mode === 'req' ? { required: true } : {}),
+        ...(keepMin ? { reqMin: rawReqMin } : {}),
       };
     });
 }
@@ -304,15 +310,19 @@ export function loadInitialFoldersAndPresets(
   return {
     folders: Array.isArray(parsedFolders) ? normalizeFolders(parsedFolders) : [],
     presets: Array.isArray(parsedPresets)
-      ? parsedPresets.map((preset, idx) => ({
-          ...preset,
-          note: normalizePresetNote(preset.note),
-          baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
-          order:
-            typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
-          selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
-          filters: normalizeQuickTradeFilters(preset.filters),
-        }))
+      ? parsedPresets.map((preset, idx) => {
+          const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
+          return {
+            ...preset,
+            note: normalizePresetNote(preset.note),
+            baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
+            order:
+              typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
+            selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
+            ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
+            filters: normalizeQuickTradeFilters(preset.filters),
+          };
+        })
       : [],
     seededFirstVisit: false,
   };
@@ -345,14 +355,18 @@ export function saveFolders(folders: PresetFolder[]): void {
 export function loadPresets(): SavedPreset[] {
   const stored = safeReadJson<SavedPreset[]>(PRESETS_KEY, []);
   if (!Array.isArray(stored)) return [];
-  return stored.map((preset, idx) => ({
-    ...preset,
-    note: normalizePresetNote(preset.note),
-    baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
-    order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
-    selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
-    filters: normalizeQuickTradeFilters(preset.filters),
-  }));
+  return stored.map((preset, idx) => {
+    const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
+    return {
+      ...preset,
+      note: normalizePresetNote(preset.note),
+      baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
+      order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
+      selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
+      ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
+      filters: normalizeQuickTradeFilters(preset.filters),
+    };
+  });
 }
 
 export function savePresets(presets: SavedPreset[]): void {
@@ -605,14 +619,18 @@ export function parseBackupJson(rawText: string): BackupPayload {
     schemaVersion: typeof candidate.schemaVersion === 'number' ? candidate.schemaVersion : 1,
     exportedAt: typeof candidate.exportedAt === 'string' ? candidate.exportedAt : new Date().toISOString(),
     folders: normalizedFolders,
-    presets: candidate.presets.map((preset, idx) => ({
-      ...preset,
-      note: normalizePresetNote(preset.note),
-      baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
-      order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
-      selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
-      filters: normalizeQuickTradeFilters(preset.filters),
-    })),
+    presets: candidate.presets.map((preset, idx) => {
+      const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
+      return {
+        ...preset,
+        note: normalizePresetNote(preset.note),
+        baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
+        order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
+        selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
+        ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
+        filters: normalizeQuickTradeFilters(preset.filters),
+      };
+    }),
     manualMappings:
       candidate.manualMappings && typeof candidate.manualMappings === 'object'
         ? candidate.manualMappings
@@ -716,6 +734,7 @@ export function mergeImportedBackup(
     const nextOrder = nextOrderByFolder.get(bucketKey) ?? 0;
     nextOrderByFolder.set(bucketKey, nextOrder + 1);
 
+    const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
     return {
       ...preset,
       id: nextId,
@@ -724,6 +743,7 @@ export function mergeImportedBackup(
       baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
       order: nextOrder,
       selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
+      ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
       filters: normalizeQuickTradeFilters(preset.filters),
     };
   });

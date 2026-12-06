@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getDefenseSubtypeShortLabel } from '../data/categories';
 import {
+  CountGroupMins,
   CustomEssenceMod,
   DefenseSubtype,
   ItemCategoryMeta,
@@ -23,6 +24,7 @@ import {
   ThresholdSettings,
   VmaxOverrides,
 } from '../types/poe2';
+import { getCountGroupStyle } from '../utils/modConstraintMode';
 import {
   IgnoredLineReason,
   ItemLoadPlan,
@@ -46,6 +48,7 @@ interface PasteItemModalProps {
   maxIlvl: number;
   vmaxOverrides: VmaxOverrides;
   resolvedSelectedMods: ResolvedSelectedMod[];
+  countGroupMins?: CountGroupMins;
   thresholdSettings: ThresholdSettings;
   thresholdCalc: ThresholdCalculationResult;
   onClose: () => void;
@@ -82,6 +85,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   maxIlvl,
   vmaxOverrides,
   resolvedSelectedMods,
+  countGroupMins = {},
   thresholdSettings,
   thresholdCalc,
   onClose,
@@ -153,6 +157,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
       activeCategoryId: activeCategory.id,
       activeCategoryLabel: activeCategory.label,
       resolvedSelectedMods,
+      countGroupMins,
       maxIlvl,
       vmaxOverrides,
       thresholdCalc,
@@ -166,6 +171,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     activeCategory.id,
     activeCategory.label,
     resolvedSelectedMods,
+    countGroupMins,
     maxIlvl,
     vmaxOverrides,
     thresholdCalc,
@@ -561,22 +567,59 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                 evaluation.overallPassed ? 'text-[#6ee7b7]' : 'text-[#fca5a5]'
                               }`}
                             >
-                              {evaluation.overallPassed ? 'Passes Preset' : 'Below Preset'}
+                              {evaluation.overallPassed ? 'Passes Preset' : 'Failing Preset'}
                             </span>
                           </div>
                           <div className="text-[11px] text-[#b7b4aa] mt-0.5">
                             {evaluation.overallPassed
-                              ? 'Meets Min Threshold & REQ rules'
-                              : !evaluation.passesThreshold && !evaluation.allReqsPassed
-                                ? 'Below Min Threshold & failed REQ'
-                                : !evaluation.passesThreshold
-                                  ? `Needs +${formatNumberCompact(
-                                      (evaluation.minThreshold ?? 0) - evaluation.itemScore
-                                    )} pts`
-                                  : 'Failed one or more REQ checks'}
+                              ? 'Meets Min Threshold & all active rules'
+                              : (() => {
+                                  const reasons: string[] = [];
+                                  if (!evaluation.allNotsPassed) reasons.push('Excluded (NOT) mod present');
+                                  if (!evaluation.allCountsPassed) reasons.push('Failed COUNT group');
+                                  if (!evaluation.allReqsPassed) reasons.push('Failed REQ check');
+                                  if (!evaluation.passesThreshold) {
+                                    reasons.push(
+                                      `Needs +${formatNumberCompact(
+                                        (evaluation.minThreshold ?? 0) - evaluation.itemScore
+                                      )} pts`
+                                    );
+                                  }
+                                  return reasons.join(' · ');
+                                })()}
                           </div>
                         </div>
                       </div>
+
+                      {/* COUNT Group Evaluation Badges (shown only when preset has active COUNT groups) */}
+                      {evaluation.countGroupResults.length > 0 && (
+                        <div
+                          data-testid="eval-count-group-badges"
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          {evaluation.countGroupResults.map((cg) => {
+                            const style = getCountGroupStyle(cg.group);
+                            return (
+                              <span
+                                key={cg.group}
+                                data-testid={`eval-count-group-badge-${cg.group}`}
+                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-mono tabular-nums ${
+                                  cg.passed
+                                    ? style.pillClass
+                                    : 'bg-[#2b1418] border-[#7a2932] text-[#fda4af]'
+                                }`}
+                              >
+                                <span className="font-semibold">
+                                  COUNT {cg.group}: {cg.matchedCount}/{cg.requiredMin}
+                                </span>
+                                <span className="text-[10px] opacity-85">
+                                  {cg.passed ? 'PASS' : 'FAIL'}
+                                </span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
 
                       {/* Per-Mod Breakdown Table (Interactive What-If) */}
                       <div className="rounded-md border border-[#272733] bg-[#0f0f15] overflow-hidden">
@@ -605,7 +648,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                               <th className="py-2 px-2 font-medium text-right w-20">Mult</th>
                               <th className="py-2 px-2.5 font-medium text-right">Item Roll</th>
                               <th className="py-2 px-2.5 font-medium text-right">Points</th>
-                              <th className="py-2 px-2.5 font-medium text-center">REQ</th>
+                              <th className="py-2 px-2.5 font-medium text-center">Rule</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#1d1d27]">
@@ -613,11 +656,21 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                               const rawMult =
                                 evalRowOverrides[row.mod.id]?.rawMultiplier ??
                                 formatMultInput(row.multiplier);
+                              const isNotRow = row.mode === 'not';
+                              const isCountRow = row.mode === 'count';
+                              const countStyle =
+                                isCountRow && row.countGroup !== undefined
+                                  ? getCountGroupStyle(row.countGroup)
+                                  : null;
                               return (
                                 <tr
                                   key={row.mod.id}
-                                  className={`hover:bg-[#161620] transition-opacity ${
-                                    row.checked ? '' : 'opacity-45'
+                                  className={`transition-opacity ${
+                                    !row.checked
+                                      ? 'opacity-45 hover:bg-[#161620]'
+                                      : isNotRow && row.notViolated
+                                        ? 'bg-[#271216]/85 hover:bg-[#2e151a]'
+                                        : 'hover:bg-[#161620]'
                                   }`}
                                 >
                                   <td className="py-2 pl-3 pr-1 align-middle">
@@ -627,7 +680,9 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                       aria-label={`Evaluate ${row.mod.text}`}
                                       data-testid={`eval-mod-check-${row.mod.id}`}
                                       onChange={(e) => handleToggleEvalRow(row.mod.id, e.target.checked)}
-                                      className="rounded border-[#3a3a4a] bg-[#0c0c10] accent-[#c89b3c] cursor-pointer"
+                                      className={`rounded border-[#3a3a4a] bg-[#0c0c10] cursor-pointer ${
+                                        isNotRow ? 'accent-[#f43f5e]' : 'accent-[#c89b3c]'
+                                      }`}
                                     />
                                   </td>
                                   <td className="py-2 px-2">
@@ -641,9 +696,11 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                         className={
                                           !row.checked
                                             ? 'text-[#7a7870] line-through'
-                                            : row.matched
-                                              ? 'text-[#ecebe6]'
-                                              : 'text-[#7a7870]'
+                                            : isNotRow && row.notViolated
+                                              ? 'text-[#fda4af] font-medium'
+                                              : row.matched
+                                                ? 'text-[#ecebe6]'
+                                                : 'text-[#7a7870]'
                                         }
                                       >
                                         {row.mod.text}
@@ -656,13 +713,13 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                       step="0.1"
                                       min="0"
                                       value={rawMult}
-                                      disabled={!row.checked}
+                                      disabled={!row.checked || isNotRow}
                                       aria-label={`What-if multiplier for ${row.mod.text}`}
                                       data-testid={`eval-mod-mult-${row.mod.id}`}
                                       onChange={(e) => handleEvalMultChange(row.mod.id, e.target.value)}
                                       className={`w-16 px-1.5 py-0.5 text-right font-mono text-xs tabular-nums rounded bg-[#0c0c10] border focus:outline-none ${
-                                        !row.checked
-                                          ? 'border-[#23232e] text-[#615f59] cursor-not-allowed'
+                                        !row.checked || isNotRow
+                                          ? 'border-[#23232e] text-[#615f59] opacity-50 cursor-not-allowed'
                                           : Math.abs(row.multiplier - row.presetMultiplier) > 1e-6
                                             ? 'border-[#c89b3c] text-[#f5e7c1]'
                                             : 'border-[#2d2d39] text-[#f0e6cc] focus:border-[#c89b3c]'
@@ -671,30 +728,61 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                   </td>
                                   <td
                                     className={`py-2 px-2.5 text-right font-mono tabular-nums ${
-                                      row.checked && row.matched ? 'text-[#d8d5cc]' : 'text-[#615f59]'
+                                      row.checked && isNotRow && row.notViolated
+                                        ? 'text-[#fda4af]'
+                                        : row.checked && row.matched
+                                          ? 'text-[#d8d5cc]'
+                                          : 'text-[#615f59]'
                                     }`}
                                   >
                                     {row.rolledDisplay}
                                   </td>
                                   <td
                                     className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold ${
-                                      row.checked && row.points > 0 ? 'text-[#34d399]' : 'text-[#615f59]'
+                                      row.checked && isNotRow
+                                        ? 'text-[#f87171]/70 text-[11px]'
+                                        : row.checked && row.points > 0
+                                          ? 'text-[#34d399]'
+                                          : 'text-[#615f59]'
                                     }`}
                                   >
-                                    {row.checked && row.points > 0
-                                      ? `+${formatNumberCompact(row.points)}`
-                                      : '0'}
+                                    {row.checked && isNotRow
+                                      ? 'EXCL'
+                                      : row.checked && row.points > 0
+                                        ? `+${formatNumberCompact(row.points)}`
+                                        : '0'}
                                   </td>
-                                  <td className="py-2 px-2.5 text-center font-mono text-[11px]">
+                                  <td className="py-2 px-2.5 text-center font-mono text-[11px] whitespace-nowrap">
                                     {!row.checked ? (
                                       <span className="text-[#55534e]">—</span>
+                                    ) : isNotRow ? (
+                                      row.notViolated ? (
+                                        <span
+                                          data-testid={`eval-not-violated-${row.mod.id}`}
+                                          className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#3b151b] border border-[#8f2d38] text-[#fda4af] text-[10px] font-semibold"
+                                        >
+                                          EXCLUDED (NOT)
+                                        </span>
+                                      ) : (
+                                        <span className="text-[#7a7870] text-[10px]">NOT · OK</span>
+                                      )
+                                    ) : isCountRow && countStyle ? (
+                                      <span
+                                        className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                                          row.countMatched
+                                            ? countStyle.pillClass
+                                            : 'bg-[#171721] border-[#2d2d3b] text-[#7a7870]'
+                                        }`}
+                                      >
+                                        C{row.countGroup} · {row.countMatched ? 'HIT' : `MISS${row.reqMin ? ` (≥${row.reqMin})` : ''}`}
+                                      </span>
                                     ) : row.reqPassed === null ? (
                                       <span className="text-[#55534e]">—</span>
                                     ) : row.reqPassed ? (
-                                      <span className="text-[#34d399]">PASS</span>
+                                      <span className="text-[#34d399]">REQ · PASS</span>
                                     ) : (
                                       <span className="text-[#f87171]">
-                                        FAIL{row.reqMin ? ` (≥${row.reqMin})` : ''}
+                                        REQ · FAIL{row.reqMin ? ` (≥${row.reqMin})` : ''}
                                       </span>
                                     )}
                                   </td>

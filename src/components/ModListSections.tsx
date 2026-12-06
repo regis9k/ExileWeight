@@ -7,6 +7,7 @@ import {
   SelectedModConfig,
   VmaxOverrides,
 } from '../types/poe2';
+import { resolveModConstraintMode } from '../utils/modConstraintMode';
 import {
   ResolvedTradeStatResult,
   StatLookupIndex,
@@ -28,7 +29,7 @@ interface ModListSectionsProps {
   vmaxOverrides: VmaxOverrides;
   onToggleMod: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
-  onToggleRequired: (modId: string) => void;
+  onCycleMode: (modId: string) => void;
   onReqMinChange: (modId: string, rawValue: string) => void;
   onOpenMapper: (mod: ModDefinition) => void;
   onOpenAddCustomMod: () => void;
@@ -52,7 +53,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   vmaxOverrides,
   onToggleMod,
   onMultiplierChange,
-  onToggleRequired,
+  onCycleMode,
   onReqMinChange,
   onOpenMapper,
   onOpenAddCustomMod,
@@ -176,6 +177,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
 
   const renderModRow = (mod: ModDefinition) => {
     const sel = selectedMap.get(mod.id);
+    const resolvedConstraint = resolveModConstraintMode(sel);
     const resolved =
       resolvedTradeStatByModId?.get(mod.id) ??
       resolveModTradeStat(mod, statIndex, manualMappings);
@@ -191,7 +193,8 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
         isSelected={Boolean(sel)}
         multiplier={sel ? sel.multiplier : 1.0}
         rawMultiplier={sel?.rawMultiplier}
-        required={Boolean(sel?.required)}
+        mode={resolvedConstraint.mode}
+        countGroup={resolvedConstraint.countGroup}
         reqMin={sel?.reqMin ?? ''}
         resolvedStatId={resolvedStatId}
         resolvedStatText={resolvedStatText}
@@ -202,7 +205,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
         vmaxOverride={vmaxOverrides[mod.id]}
         onToggle={onToggleMod}
         onMultiplierChange={onMultiplierChange}
-        onToggleRequired={onToggleRequired}
+        onCycleMode={onCycleMode}
         onReqMinChange={onReqMinChange}
         onOpenMapper={onOpenMapper}
         onSetVmaxOverride={onSetVmaxOverride}

@@ -738,6 +738,7 @@ export function duplicatePresetInList(
     createdAt: now,
     updatedAt: now,
     selectedMods: source.selectedMods.map((m) => ({ ...m })),
+    ...(source.countGroupMins ? { countGroupMins: { ...source.countGroupMins } } : {}),
     threshold: { ...source.threshold },
     filters: { ...source.filters },
   };
@@ -819,6 +820,7 @@ export function extractFolderSubtreeForExport(
       ...p,
       note: typeof p.note === 'string' ? p.note : '',
       selectedMods: p.selectedMods.map((m) => ({ ...m })),
+      ...(p.countGroupMins ? { countGroupMins: { ...p.countGroupMins } } : {}),
       threshold: { ...p.threshold },
       filters: { ...p.filters },
     }));

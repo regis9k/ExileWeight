@@ -24,6 +24,7 @@ import {
   QuickTradeFilters,
   ThresholdSettings,
 } from '../types/poe2';
+import { ActiveCountGroupInfo, getCountGroupStyle } from '../utils/modConstraintMode';
 import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
 
@@ -33,6 +34,9 @@ interface TradeFiltersPanelProps {
   mappedSelectedCount: number;
   weightedModCount: number;
   requiredModCount: number;
+  notModCount: number;
+  countModCount: number;
+  activeCountGroups: ActiveCountGroupInfo[];
   totalSelectedCount: number;
   thresholdSettings: ThresholdSettings;
   thresholdCalc: ThresholdCalculationResult;
@@ -45,6 +49,7 @@ interface TradeFiltersPanelProps {
   payload: Poe2TradePayload;
   tradeUrl: string;
   onThresholdChange: (patch: Partial<ThresholdSettings>) => void;
+  onCountGroupMinChange: (group: number, min: number) => void;
   onFiltersChange: (patch: Partial<QuickTradeFilters>) => void;
   onRefreshLeagues: () => void;
   onAddCustomLeague: (leagueName: string) => void;
@@ -90,6 +95,9 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   mappedSelectedCount,
   weightedModCount,
   requiredModCount,
+  notModCount,
+  countModCount,
+  activeCountGroups,
   totalSelectedCount,
   thresholdSettings,
   thresholdCalc,
@@ -102,6 +110,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   payload,
   tradeUrl,
   onThresholdChange,
+  onCountGroupMinChange,
   onFiltersChange,
   onRefreshLeagues,
   onAddCustomLeague,
@@ -139,20 +148,32 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
     }
   };
 
-  const isRequiredOnlyQuery = weightedModCount === 0 && requiredModCount > 0;
+  const hasAnyConstraint = requiredModCount > 0 || notModCount > 0 || countModCount > 0;
+  const isFilterOnlyQuery = weightedModCount === 0 && hasAnyConstraint;
   const parsedReqLvl = parsePositiveIntFilter(filters.maxReqLvl, 100);
   const derivedIlvlFromReqLvl = deriveMaxIlvlFromCharLevel(filters.maxReqLvl ?? '');
   const showAutoSyncedIlvlHint =
     parsedReqLvl !== null && derivedIlvlFromReqLvl !== null && maxIlvl === derivedIlvlFromReqLvl;
 
   const minInputDisplayValue =
-    isRequiredOnlyQuery || thresholdSettings.isMinCleared
+    isFilterOnlyQuery || thresholdSettings.isMinCleared
       ? ''
       : thresholdSettings.manualMinOverride !== ''
         ? thresholdSettings.manualMinOverride
         : weightedModCount > 0
           ? String(thresholdCalc.calculatedMin)
           : '';
+
+  const headerCounterParts: string[] = [];
+  if (hasAnyConstraint) {
+    headerCounterParts.push(`${weightedModCount} weighted`);
+    if (requiredModCount > 0) headerCounterParts.push(`${requiredModCount} req`);
+    if (notModCount > 0) headerCounterParts.push(`${notModCount} not`);
+    if (countModCount > 0) headerCounterParts.push(`${countModCount} count`);
+  }
+  const headerCounterText = hasAnyConstraint
+    ? headerCounterParts.join(' · ')
+    : `${mappedSelectedCount} mapped ${mappedSelectedCount === 1 ? 'mod' : 'mods'}`;
 
   return (
     <aside
@@ -162,14 +183,16 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
     >
       {/* Weighted Sum Threshold Card */}
       <div className="rounded-lg border border-[#272731] bg-[#131318] p-2 space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-[13px] font-semibold text-[#e5d8b8] tracking-wide">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5">
+          <h2 className="font-display text-[13px] font-semibold text-[#e5d8b8] tracking-wide whitespace-nowrap shrink-0">
             Weighted Sum Min
           </h2>
-          <span className="text-[11px] font-mono tabular-nums text-[#9c9990] whitespace-nowrap">
-            {requiredModCount > 0
-              ? `${weightedModCount} weighted · ${requiredModCount} req`
-              : `${mappedSelectedCount} mapped ${mappedSelectedCount === 1 ? 'mod' : 'mods'}`}
+          <span
+            data-testid="weighted-sum-header-counter"
+            className="text-[10.5px] font-mono tabular-nums text-[#9c9990] leading-tight"
+            title={headerCounterText}
+          >
+            {headerCounterText}
           </span>
         </div>
 
@@ -319,15 +342,15 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
 
           <div className="flex items-center justify-between text-[10.5px] text-[#7a7870]">
             <span className="truncate">
-              {isRequiredOnlyQuery
-                ? 'Required-only (Weighted Sum omitted)'
+              {isFilterOnlyQuery
+                ? 'Filter-only (Weighted Sum omitted)'
                 : thresholdSettings.isMinCleared
                   ? 'Min omitted from Trade query'
                   : thresholdCalc.isManualOverride
                     ? 'Manual override active'
                     : 'Auto from top N multipliers'}
             </span>
-            {!isRequiredOnlyQuery &&
+            {!isFilterOnlyQuery &&
               (thresholdSettings.isMinCleared || thresholdCalc.isManualOverride) &&
               weightedModCount > 0 && (
                 <button
@@ -340,6 +363,64 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               )}
           </div>
         </div>
+
+        {/* Compact COUNT GROUPS Sub-Row (ONLY rendered when >= 1 active COUNT group exists) */}
+        {activeCountGroups.length > 0 && (
+          <div
+            data-testid="count-groups-panel"
+            className="pt-1.5 border-t border-[#22222c] space-y-1"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-[#9c9990]">
+                Count Groups
+              </span>
+              <span className="text-[10px] text-[#6f6d66]">Min matches</span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {activeCountGroups.map((cg) => {
+                const style = getCountGroupStyle(cg.group);
+                return (
+                  <div
+                    key={cg.group}
+                    data-testid={`count-group-pill-${cg.group}`}
+                    className={`inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded border text-[10px] font-mono ${style.pillClass}`}
+                  >
+                    <span className="font-semibold whitespace-nowrap">
+                      {style.label}
+                    </span>
+                    <span className="opacity-80 text-[9.5px] whitespace-nowrap">
+                      ({cg.memberCount})
+                    </span>
+                    <label
+                      htmlFor={`count-group-min-${cg.group}`}
+                      className="text-[9.5px] text-[#d6d3cb] ml-0.5"
+                    >
+                      Min
+                    </label>
+                    <input
+                      id={`count-group-min-${cg.group}`}
+                      data-testid={`count-group-min-input-${cg.group}`}
+                      type="number"
+                      min={1}
+                      max={cg.memberCount}
+                      step={1}
+                      value={cg.effectiveMin}
+                      onChange={(e) => {
+                        const parsed = Math.floor(Number(e.target.value));
+                        const clamped = Number.isFinite(parsed)
+                          ? Math.max(1, Math.min(cg.memberCount, parsed))
+                          : 1;
+                        onCountGroupMinChange(cg.group, clamped);
+                      }}
+                      aria-label={`${style.label} minimum matches`}
+                      className="w-10 px-1 py-0 h-5 text-right text-[11px] font-mono tabular-nums rounded bg-[#0c0c10] border border-current/40 text-[#f5f3ec] focus:outline-none focus:border-current"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Quick Trade Filters Card */}

@@ -220,12 +220,18 @@ export interface ModDatabase {
   emptySuffixStatId?: string;
 }
 
+export type ModConstraintMode = 'weighted' | 'req' | 'not' | 'count';
+
+export type CountGroupMins = Record<number, number>;
+
 export interface SelectedModConfig {
   modId: string;
-  multiplier: number; // Default 1.0 (0 allowed with required=true for Required-Only mode)
+  multiplier: number; // Default 1.0 (0 allowed with REQ/COUNT for filter-only mode)
   rawMultiplier?: string; // Preserves user typing like "1." or "0.5" or "0"
-  required?: boolean; // When true, also enforces a hard Required filter in Trade query
-  reqMin?: string; // Optional numeric minimum roll string ('' = must exist at any roll)
+  mode?: ModConstraintMode; // Default 'weighted' (migrated from legacy `required: true` -> 'req')
+  countGroup?: number; // 1..6 when mode === 'count'
+  required?: boolean; // Legacy boolean mirror (`mode === 'req'`) for backwards compatibility
+  reqMin?: string; // Optional numeric minimum roll string ('' = any roll; used by REQ and COUNT N)
 }
 
 export type ListingStatusOption = 'securable' | 'online' | 'any';
@@ -319,9 +325,12 @@ export interface SavedPreset {
   selectedMods: Array<{
     modId: string;
     multiplier: number;
+    mode?: ModConstraintMode;
+    countGroup?: number;
     required?: boolean;
     reqMin?: string;
   }>;
+  countGroupMins?: CountGroupMins;
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
   tradeUrl: string;
@@ -363,7 +372,7 @@ export interface TradeWeightFilter {
 }
 
 export interface TradeStatGroup {
-  type: 'weight' | 'and';
+  type: 'weight' | 'and' | 'not' | 'count';
   value?: {
     min?: number;
   };

@@ -21,11 +21,28 @@ export interface RequiredFilterEntry {
   min?: number;
 }
 
+export interface NotFilterEntry {
+  statId: string;
+}
+
+export interface CountFilterEntry {
+  statId: string;
+  min?: number;
+}
+
+export interface CountStatGroupInput {
+  group: number;
+  min: number;
+  filters: CountFilterEntry[];
+}
+
 export interface BuildTradePayloadInput {
   category: ItemCategoryMeta;
   baseType?: string;
   weightedFilters: WeightedFilterEntry[];
   requiredFilters?: RequiredFilterEntry[];
+  notFilters?: NotFilterEntry[];
+  countGroups?: CountStatGroupInput[];
   extraStatGroups?: TradeStatGroup[];
   minWeightSum: number | undefined;
   filters: QuickTradeFilters;
@@ -68,6 +85,8 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     baseType,
     weightedFilters,
     requiredFilters = [],
+    notFilters = [],
+    countGroups = [],
     extraStatGroups = [],
     minWeightSum,
     filters,
@@ -144,6 +163,52 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   for (const group of extraStatGroups) {
     if (group && Array.isArray(group.filters) && group.filters.length > 0) {
       stats.push(group);
+    }
+  }
+
+  // Excluded (NOT) filters (deduplicated by stat_id)
+  if (notFilters.length > 0) {
+    const seenNotIds = new Set<string>();
+    const dedupedNot: Array<{ id: string }> = [];
+    for (const nf of notFilters) {
+      if (!nf.statId || seenNotIds.has(nf.statId)) continue;
+      seenNotIds.add(nf.statId);
+      dedupedNot.push({ id: nf.statId });
+    }
+    if (dedupedNot.length > 0) {
+      stats.push({
+        type: 'not',
+        filters: dedupedNot,
+      });
+    }
+  }
+
+  // Multi-group COUNT filters (sorted ascending by group number)
+  if (countGroups.length > 0) {
+    const sortedGroups = [...countGroups].sort((a, b) => a.group - b.group);
+    for (const cg of sortedGroups) {
+      const dedupedCount = new Map<string, number | undefined>();
+      for (const f of cg.filters) {
+        if (!f.statId) continue;
+        const validMin = f.min !== undefined && Number.isFinite(f.min) ? f.min : undefined;
+        if (!dedupedCount.has(f.statId)) {
+          dedupedCount.set(f.statId, validMin);
+        } else {
+          const existing = dedupedCount.get(f.statId);
+          if (validMin !== undefined && (existing === undefined || validMin > existing)) {
+            dedupedCount.set(f.statId, validMin);
+          }
+        }
+      }
+      if (dedupedCount.size === 0) continue;
+      const safeMin = Math.max(1, Math.floor(Number.isFinite(cg.min) ? cg.min : 1));
+      stats.push({
+        type: 'count',
+        value: { min: safeMin },
+        filters: Array.from(dedupedCount.entries()).map(([statId, min]) =>
+          min !== undefined ? { id: statId, value: { min } } : { id: statId }
+        ),
+      });
     }
   }
 

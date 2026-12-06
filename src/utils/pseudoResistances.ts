@@ -797,6 +797,38 @@ export function buildPseudoModRequiredConstraint(params: {
 }
 
 /**
+ * Resolves all deduplicated constituent Trade `stat_id`s for a Pseudo Mod via O(1) lookup,
+ * used when a Pseudo Mod is marked `NOT` or placed inside a `COUNT` group.
+ */
+export function resolvePseudoModStatIds(params: {
+  mod: ModDefinition;
+  tradeStats: TradeStatEntry[];
+  statIndex?: StatLookupIndex;
+}): string[] {
+  const { mod, tradeStats, statIndex } = params;
+  if (!mod.isPseudo || !mod.pseudoKind) return [];
+
+  const index = statIndex ?? getOrBuildStatLookupIndex(tradeStats);
+  const components =
+    mod.pseudoMeta?.components && mod.pseudoMeta.components.length > 0
+      ? mod.pseudoMeta.components
+      : buildComponentsForPseudoKind({
+          pseudoKind: mod.pseudoKind,
+          statIndex: index,
+          isLocalWeapon: mod.pseudoMeta?.isLocalWeapon,
+        });
+
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const comp of components) {
+    if (!comp.statId || seen.has(comp.statId)) continue;
+    seen.add(comp.statId);
+    ids.push(comp.statId);
+  }
+  return ids;
+}
+
+/**
  * Backwards-compatible wrapper for building Required (`REQ`) constraints on resistance pseudo mods.
  */
 export function buildPseudoResistanceRequiredConstraint(params: {
@@ -1602,12 +1634,13 @@ export interface ResistanceDoubleCountConflict {
  * Elemental or Chaos resistance mods (which would double-count those resistances in the query).
  */
 export function detectResistanceDoubleCounting(
-  selectedMods: Array<{ mod: ModDefinition }>
+  selectedMods: Array<{ mod: ModDefinition; mode?: string }>
 ): ResistanceDoubleCountConflict {
   let hasElePseudo = false;
   let hasAllPseudo = false;
 
-  for (const { mod } of selectedMods) {
+  for (const { mod, mode } of selectedMods) {
+    if (mode === 'not') continue;
     if (mod.pseudoKind === 'total_ele_res') hasElePseudo = true;
     if (mod.pseudoKind === 'total_all_res') hasAllPseudo = true;
   }
@@ -1624,7 +1657,8 @@ export function detectResistanceDoubleCounting(
   const overlappingModIds: string[] = [];
   const overlappingLabels: string[] = [];
 
-  for (const { mod } of selectedMods) {
+  for (const { mod, mode } of selectedMods) {
+    if (mode === 'not') continue;
     const kind = classifyIndividualResistanceMod(mod);
     if (!kind) continue;
 

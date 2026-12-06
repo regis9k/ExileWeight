@@ -1,6 +1,8 @@
 import {
+  CountGroupMins,
   DefenseSubtype,
   ManualStatMappings,
+  ModConstraintMode,
   ModDefinition,
   QuickTradeFilters,
   SelectedModConfig,
@@ -12,6 +14,7 @@ import {
   DEFAULT_THRESHOLD_SETTINGS,
   normalizeQuickTradeFilters,
 } from './presetsStorage';
+import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import {
   getPrimaryRepoeStatKey,
   getRepoeManualMappingKey,
@@ -33,6 +36,8 @@ const VALID_DEFENSE_SUBTYPES = new Set<DefenseSubtype>([
 export interface SharedModDescriptor {
   modId: string;
   multiplier: number;
+  mode?: ModConstraintMode;
+  countGroup?: number;
   required?: boolean;
   reqMin?: string;
   tradeStatId?: string;
@@ -47,9 +52,12 @@ export interface SharedSetupState {
   baseType: string;
   maxIlvl: number;
   selectedMods: SharedModDescriptor[];
+  countGroupMins: CountGroupMins;
   threshold: ThresholdSettings;
   filters: Partial<QuickTradeFilters>;
 }
+
+type CompactModModeToken = 0 | 1 | 'n' | 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6';
 
 interface CompactSharedPayloadV1 {
   v: 1;
@@ -57,8 +65,10 @@ interface CompactSharedPayloadV1 {
   d: DefenseSubtype;
   b?: string;
   i: number;
-  // [modId, multiplier, required(0|1), reqMin, tradeStatId?, pool?, affixType?, text?]
-  m: Array<[string, number, 0 | 1, string, string?, string?, string?, string?]>;
+  // [modId, multiplier, modeToken(0|1|'n'|'c1'..'c6'), minVal, tradeStatId?, pool?, affixType?, text?]
+  m: Array<[string, number, CompactModModeToken, string, string?, string?, string?, string?]>;
+  // Optional COUNT group min overrides { [group]: min }
+  g?: CountGroupMins;
   // [targetMatchedMods, targetPerfectionPct, manualMinOverride, isMinCleared(0|1)]
   t: [number, number, string, 0 | 1];
   f: Partial<QuickTradeFilters>;
@@ -135,12 +145,14 @@ export function encodeSharedSetupToHash(input: {
   baseType?: string;
   maxIlvl: number;
   selectedMods: SelectedModConfig[];
+  countGroupMins?: CountGroupMins;
   categoryModById: Map<string, ModDefinition>;
   manualMappings: ManualStatMappings;
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
 }): string {
   const cleanBaseType = (input.baseType ?? '').trim();
+  const cleanCountMins = normalizeCountGroupMins(input.countGroupMins);
   const payload: CompactSharedPayloadV1 = {
     v: 1,
     c: input.categoryId,
@@ -158,17 +170,28 @@ export function encodeSharedSetupToHash(input: {
           mod.tradeStatId ??
           ''
         : '';
-      const entry: [string, number, 0 | 1, string, string?, string?, string?, string?] = [
+      const resolved = resolveModConstraintMode(sel);
+      const modeToken: CompactModModeToken =
+        resolved.mode === 'req'
+          ? 1
+          : resolved.mode === 'not'
+            ? 'n'
+            : resolved.mode === 'count'
+              ? (`c${resolved.countGroup ?? 1}` as CompactModModeToken)
+              : 0;
+      const keepMin = resolved.mode === 'req' || resolved.mode === 'count';
+      const entry: [string, number, CompactModModeToken, string, string?, string?, string?, string?] = [
         sel.modId,
         Number.isFinite(sel.multiplier) ? sel.multiplier : 1,
-        sel.required ? 1 : 0,
-        sel.required && sel.reqMin ? sel.reqMin.trim() : '',
+        modeToken,
+        keepMin && sel.reqMin ? sel.reqMin.trim() : '',
       ];
       if (mod) {
         entry.push(statId || undefined, mod.pool, mod.affixType, mod.text);
       }
       return entry;
     }),
+    ...(Object.keys(cleanCountMins).length > 0 ? { g: cleanCountMins } : {}),
     t: [
       input.threshold.targetMatchedMods,
       input.threshold.targetPerfectionPct,
@@ -213,13 +236,26 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[0].trim()) continue;
       const mult =
         typeof row[1] === 'number' && Number.isFinite(row[1]) && row[1] >= 0 ? row[1] : 1;
-      const required = row[2] === 1;
+      const rawFlag = row[2];
+      let mode: ModConstraintMode = 'weighted';
+      let countGroup: number | undefined;
+      if (rawFlag === 1) {
+        mode = 'req';
+      } else if (rawFlag === 'n') {
+        mode = 'not';
+      } else if (typeof rawFlag === 'string' && /^c[1-6]$/.test(rawFlag)) {
+        mode = 'count';
+        countGroup = Number(rawFlag.slice(1));
+      }
       const reqMin = typeof row[3] === 'string' ? row[3].trim() : '';
+      const keepMin = (mode === 'req' || mode === 'count') && reqMin !== '';
       selectedMods.push({
         modId: row[0],
         multiplier: mult,
-        ...(required ? { required: true } : {}),
-        ...(required && reqMin ? { reqMin } : {}),
+        ...(mode !== 'weighted' ? { mode } : {}),
+        ...(mode === 'count' && countGroup !== undefined ? { countGroup } : {}),
+        ...(mode === 'req' ? { required: true } : {}),
+        ...(keepMin ? { reqMin } : {}),
         ...(typeof row[4] === 'string' && row[4] ? { tradeStatId: row[4] } : {}),
         ...(typeof row[5] === 'string' && row[5] ? { pool: row[5] } : {}),
         ...(typeof row[6] === 'string' && row[6] ? { affixType: row[6] } : {}),
@@ -252,6 +288,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         : { ...DEFAULT_QUICK_FILTERS };
 
     const baseType = typeof parsed.b === 'string' ? parsed.b.trim() : '';
+    const countGroupMins = normalizeCountGroupMins(parsed.g);
 
     return {
       categoryId: parsed.c.trim(),
@@ -259,6 +296,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       baseType,
       maxIlvl,
       selectedMods,
+      countGroupMins,
       threshold,
       filters,
     };
@@ -279,7 +317,16 @@ export function resolveSelectedModsForCategory(
   descriptors: Array<
     Pick<
       SharedModDescriptor,
-      'modId' | 'multiplier' | 'required' | 'reqMin' | 'tradeStatId' | 'pool' | 'affixType' | 'text'
+      | 'modId'
+      | 'multiplier'
+      | 'mode'
+      | 'countGroup'
+      | 'required'
+      | 'reqMin'
+      | 'tradeStatId'
+      | 'pool'
+      | 'affixType'
+      | 'text'
     >
   >,
   categoryMods: ModDefinition[],
@@ -351,10 +398,15 @@ export function resolveSelectedModsForCategory(
     if (seenResolvedIds.has(finalId)) continue;
     seenResolvedIds.add(finalId);
 
+    const resolvedMode = resolveModConstraintMode(item);
     resolved.push({
       modId: finalId,
       multiplier: item.multiplier,
-      required: Boolean(item.required),
+      mode: resolvedMode.mode,
+      ...(resolvedMode.mode === 'count' && resolvedMode.countGroup !== undefined
+        ? { countGroup: resolvedMode.countGroup }
+        : {}),
+      required: resolvedMode.mode === 'req',
       reqMin: item.reqMin ?? '',
     });
   }

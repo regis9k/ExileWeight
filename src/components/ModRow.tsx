@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   Check,
   ChevronDown,
   ChevronRight,
@@ -11,7 +12,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ModDefinition } from '../types/poe2';
+import { ModConstraintMode, ModDefinition } from '../types/poe2';
+import { getCountGroupStyle, getModeButtonLabel } from '../utils/modConstraintMode';
 import { TradeStatResolutionTier } from '../utils/statMatcher';
 import {
   calculateFinalWeight,
@@ -27,7 +29,8 @@ interface ModRowProps {
   isSelected: boolean;
   multiplier: number;
   rawMultiplier?: string;
-  required: boolean;
+  mode: ModConstraintMode;
+  countGroup?: number;
   reqMin: string;
   resolvedStatId?: string;
   resolvedStatText?: string;
@@ -38,7 +41,7 @@ interface ModRowProps {
   vmaxOverride?: number;
   onToggle: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
-  onToggleRequired: (modId: string) => void;
+  onCycleMode: (modId: string) => void;
   onReqMinChange: (modId: string, rawValue: string) => void;
   onOpenMapper: (mod: ModDefinition) => void;
   onSetVmaxOverride: (modId: string, vMax: number) => void;
@@ -84,7 +87,8 @@ const ModRowInner: React.FC<ModRowProps> = ({
   isSelected,
   multiplier,
   rawMultiplier,
-  required,
+  mode,
+  countGroup,
   reqMin,
   resolvedStatId,
   resolvedStatText,
@@ -95,7 +99,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
   vmaxOverride,
   onToggle,
   onMultiplierChange,
-  onToggleRequired,
+  onCycleMode,
   onReqMinChange,
   onOpenMapper,
   onSetVmaxOverride,
@@ -129,7 +133,14 @@ const ModRowInner: React.FC<ModRowProps> = ({
   const checkboxId = `mod-check-${mod.id}`;
   const multId = `mod-mult-${mod.id}`;
   const reqMinId = `mod-reqmin-${mod.id}`;
-  const isRequiredOnly = isSelected && required && multiplier === 0;
+  const isNotMode = isSelected && mode === 'not';
+  const isReqMode = isSelected && mode === 'req';
+  const isCountMode = isSelected && mode === 'count';
+  const isRequiredOnly = isReqMode && multiplier === 0;
+  const isCountOnly = isCountMode && multiplier === 0;
+  const showMinInput = isReqMode || isCountMode;
+  const countStyle = isCountMode ? getCountGroupStyle(countGroup) : null;
+  const modeLabel = getModeButtonLabel(mode, countGroup);
 
   const startEditingVmax = () => {
     setDraftVmax(summary.vMax > 0 ? formatNumberCompact(summary.vMax) : '');
@@ -157,14 +168,18 @@ const ModRowInner: React.FC<ModRowProps> = ({
     onToggle(mod.id);
   };
 
+  const rowBgClass = !isSelected
+    ? 'hover:bg-[#1d1d27]'
+    : isNotMode
+      ? 'bg-[#f43f5e]/[0.09] hover:bg-[#f43f5e]/[0.14]'
+      : 'bg-[#c89b3c]/[0.09] hover:bg-[#c89b3c]/[0.14]';
+
   return (
     <div
       data-testid={`mod-row-${mod.id}`}
-      className={`group border-b border-[#22222c] last:border-b-0 transition-colors duration-150 ${
-        isSelected
-          ? 'bg-[#c89b3c]/[0.09] hover:bg-[#c89b3c]/[0.14]'
-          : 'hover:bg-[#1d1d27]'
-      } ${!hasAvailableTiers ? 'opacity-45' : ''}`}
+      className={`group border-b border-[#22222c] last:border-b-0 transition-colors duration-150 ${rowBgClass} ${
+        !hasAvailableTiers ? 'opacity-45' : ''
+      }`}
     >
       <div
         onClick={handleRowClick}
@@ -180,7 +195,11 @@ const ModRowInner: React.FC<ModRowProps> = ({
             checked={isSelected}
             disabled={!hasAvailableTiers}
             onChange={() => onToggle(mod.id)}
-            className="mt-0.5 h-4 w-4 shrink-0 rounded border-[#3e3e4d] bg-[#111116] accent-[#c89b3c] cursor-pointer focus-visible:outline-2 focus-visible:outline-[#c89b3c]"
+            className={`mt-0.5 h-4 w-4 shrink-0 rounded border-[#3e3e4d] bg-[#111116] cursor-pointer focus-visible:outline-2 ${
+              isNotMode
+                ? 'accent-[#f43f5e] focus-visible:outline-[#f43f5e]'
+                : 'accent-[#c89b3c] focus-visible:outline-[#c89b3c]'
+            }`}
           />
 
           <div className="min-w-0 flex-1">
@@ -188,7 +207,11 @@ const ModRowInner: React.FC<ModRowProps> = ({
             <label
               htmlFor={checkboxId}
               className={`text-[13px] leading-snug cursor-pointer select-none ${
-                isSelected ? 'text-[#f5f3ec] font-medium' : 'text-[#dad7ce]'
+                isNotMode
+                  ? 'text-[#fecdd3] font-medium'
+                  : isSelected
+                    ? 'text-[#f5f3ec] font-medium'
+                    : 'text-[#dad7ce]'
               }`}
             >
               {renderFormattedModText(mod.text)}
@@ -447,13 +470,15 @@ const ModRowInner: React.FC<ModRowProps> = ({
           </div>
         </div>
 
-        {/* Right Controls Cluster: Priority Multiplier + Progressive REQ/Min + Calculated Trade Weight */}
+        {/* Right Controls Cluster: Priority Multiplier + Left-Side >= Any + Fixed-Width Mode Button + Fixed-Width W= Column */}
         <div className="flex items-center gap-1.5 shrink-0 ml-auto">
           {/* Priority Multiplier Input */}
           <div
             data-row-interactive="true"
             onClick={(e) => e.stopPropagation()}
-            className="flex items-center gap-1 shrink-0 cursor-default"
+            className={`flex items-center gap-1 shrink-0 cursor-default transition-opacity ${
+              isNotMode ? 'opacity-45' : ''
+            }`}
           >
             <label htmlFor={multId} className="sr-only">
               Priority multiplier for {mod.text}
@@ -470,98 +495,144 @@ const ModRowInner: React.FC<ModRowProps> = ({
               value={inputDisplayValue}
               disabled={!hasAvailableTiers}
               onChange={(e) => onMultiplierChange(mod.id, e.target.value)}
-              title="Priority Multiplier (default 1.0). Set to 0 with REQ to require a mod without weighting it."
+              title={
+                isNotMode
+                  ? 'Excluded (NOT): omitted from Weighted Sum and Top-N Theoretical Max'
+                  : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
+              }
               className="w-12 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none transition-colors"
             />
           </div>
 
-          {/* Progressive REQ Toggle + Optional Min Roll (only shown when checked) */}
-          {isSelected && (
+          {/* Left-Side Optional Min Roll Input (shown ONLY for REQ or COUNT N; sits LEFT of fixed-width Mode button so button never shifts) */}
+          {showMinInput && (
             <div
               data-row-interactive="true"
               onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-1 shrink-0 cursor-default"
+              className="flex items-center gap-0.5 shrink-0 cursor-default"
             >
-              <button
-                type="button"
-                onClick={() => onToggleRequired(mod.id)}
-                aria-pressed={required}
-                aria-label={
-                  required
-                    ? `Disable required filter for ${mod.text}`
-                    : `Require ${mod.text} on item`
-                }
-                title={
-                  required
-                    ? 'Required (must exist on item). Click to make weighted-only.'
-                    : 'Mark as Required (adds a hard must-have filter in PoE 2 Trade)'
-                }
-                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10.5px] font-mono border transition-colors cursor-pointer whitespace-nowrap ${
-                  required
-                    ? 'bg-[#c89b3c]/20 border-[#c89b3c] text-[#f5d07a] font-semibold'
-                    : 'bg-[#101015] border-[#2d2d39] text-[#8f8c83] hover:text-[#ecebe6] hover:border-[#4b4b5e]'
+              <label htmlFor={reqMinId} className="sr-only">
+                Minimum roll for {mod.text}
+              </label>
+              <span
+                className={`text-[11px] font-mono select-none ${
+                  countStyle ? countStyle.minSignClass : 'text-[#c89b3c]'
                 }`}
+                aria-hidden="true"
               >
-                <Lock className="w-2.5 h-2.5 shrink-0" />
-                <span>REQ</span>
-              </button>
-
-              {required && (
-                <div className="flex items-center gap-0.5 shrink-0">
-                  <label htmlFor={reqMinId} className="sr-only">
-                    Minimum required roll for {mod.text}
-                  </label>
-                  <span
-                    className="text-[11px] font-mono text-[#c89b3c] select-none"
-                    aria-hidden="true"
-                  >
-                    ≥
-                  </span>
-                  <input
-                    id={reqMinId}
-                    type="number"
-                    step="any"
-                    min="0"
-                    placeholder="any"
-                    value={reqMin}
-                    onChange={(e) => onReqMinChange(mod.id, e.target.value)}
-                    title="Optional minimum roll value (leave blank to require this mod at any roll)"
-                    className="w-14 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border border-[#c89b3c]/60 text-[#f5d07a] placeholder:text-[#7a6b48] focus:border-[#e0b455] focus:outline-none transition-colors"
-                  />
-                </div>
-              )}
+                ≥
+              </span>
+              <input
+                id={reqMinId}
+                data-testid={`mod-min-input-${mod.id}`}
+                type="number"
+                step="any"
+                min="0"
+                placeholder="Any"
+                value={reqMin}
+                onChange={(e) => onReqMinChange(mod.id, e.target.value)}
+                title={
+                  isCountMode
+                    ? `Optional minimum roll value inside ${modeLabel} (leave blank for any roll)`
+                    : 'Optional minimum roll value (leave blank to require this mod at any roll)'
+                }
+                className={`w-14 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border focus:outline-none transition-colors ${
+                  countStyle
+                    ? `${countStyle.minInputBorderClass} ${countStyle.minInputTextClass}`
+                    : 'border-[#c89b3c]/60 text-[#f5d07a] placeholder:text-[#7a6b48] focus:border-[#e0b455]'
+                }`}
+              />
             </div>
           )}
 
-          {/* Calculated Trade Weight */}
-          {isRequiredOnly ? (
+          {/* Fixed-Width Mode Toggle Button anchored immediately LEFT of W= column (zero horizontal shift across states) */}
+          {isSelected && (
+            <button
+              type="button"
+              data-row-interactive="true"
+              data-testid={`mod-mode-btn-${mod.id}`}
+              data-mode={isCountMode ? `count-${countGroup ?? 1}` : mode}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCycleMode(mod.id);
+              }}
+              aria-pressed={mode !== 'weighted'}
+              aria-label={`Constraint mode for ${mod.text}: ${
+                mode === 'weighted' ? 'Off (weighted only)' : modeLabel
+              }. Click to cycle REQ, NOT, COUNT.`}
+              title={
+                isReqMode
+                  ? 'REQ (Mandatory AND): must exist on item. Click to switch to NOT.'
+                  : isNotMode
+                    ? 'NOT (Excluded): item must NOT have this mod. Click to switch to COUNT.'
+                    : isCountMode
+                      ? `${modeLabel}: item must match group Min mods. Click to cycle next COUNT group or turn off.`
+                      : 'Click to cycle constraint mode: REQ -> NOT -> COUNT -> Off'
+              }
+              className={`w-[82px] shrink-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded text-[10.5px] font-mono border transition-colors cursor-pointer whitespace-nowrap ${
+                isReqMode
+                  ? 'bg-[#c89b3c]/20 border-[#c89b3c] text-[#f5d07a] hover:bg-[#c89b3c]/30 font-semibold'
+                  : isNotMode
+                    ? 'bg-[#f43f5e]/20 border-[#f43f5e] text-[#fda4af] hover:bg-[#f43f5e]/30 font-semibold'
+                    : countStyle
+                      ? countStyle.buttonActiveClass
+                      : 'bg-[#101015] border-[#2d2d39] text-[#8f8c83] hover:text-[#ecebe6] hover:border-[#4b4b5e]'
+              }`}
+            >
+              {isNotMode ? (
+                <Ban className="w-2.5 h-2.5 shrink-0" />
+              ) : !isCountMode ? (
+                <Lock className="w-2.5 h-2.5 shrink-0" />
+              ) : null}
+              <span>{modeLabel}</span>
+            </button>
+          )}
+
+          {/* Fixed-Width Calculated Trade Weight Column (`w-[62px]`) */}
+          {isNotMode ? (
             <div
-              className="w-[74px] text-right font-mono text-[10.5px] font-semibold text-[#e0b455] shrink-0 whitespace-nowrap select-none"
+              className="w-[62px] text-right font-mono tabular-nums text-[10.5px] font-semibold text-[#f87171]/80 shrink-0 whitespace-nowrap select-none"
+              title="Excluded (NOT): omitted from Weighted Sum and Top-N Theoretical Max"
+            >
+              EXCL
+            </div>
+          ) : isRequiredOnly ? (
+            <div
+              className="w-[62px] text-right font-mono tabular-nums text-[10px] font-semibold text-[#e0b455] shrink-0 whitespace-nowrap select-none"
               title="Required only (Mult = 0): omitted from Weighted Sum and Top-N Theoretical Max"
             >
               REQ ONLY
             </div>
+          ) : isCountOnly ? (
+            <div
+              className={`w-[62px] text-right font-mono tabular-nums text-[10px] font-semibold shrink-0 whitespace-nowrap select-none ${
+                countStyle ? countStyle.badgeTextClass : 'text-[#34d399]'
+              }`}
+              title={`${modeLabel} only (Mult = 0): omitted from Weighted Sum and Top-N Theoretical Max`}
+            >
+              CNT ONLY
+            </div>
           ) : mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos ? (
             <div
-              className="w-[86px] flex flex-col items-end font-mono tabular-nums text-[10.5px] leading-[1.3] shrink-0 whitespace-nowrap select-none"
+              className="w-[62px] flex flex-col items-end font-mono tabular-nums text-[10px] leading-[1.25] shrink-0 whitespace-nowrap select-none"
               title={`1 T1 Ele (${formatNumberCompact(mod.pseudoMeta.vMaxEle)}%) = 100 pts -> w=${pseudoPrimaryWeight.toFixed(3)} · 1 T1 Chaos (${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%) = 100 pts -> w=${pseudoChaosWeight.toFixed(3)}`}
             >
               <div>
-                <span className="text-[#7a7870]">Ele </span>
+                <span className="text-[#7a7870]">E </span>
                 <span className={isSelected ? 'text-[#e0b455] font-semibold' : 'text-[#b7b4aa]'}>
-                  w={pseudoPrimaryWeight.toFixed(3)}
+                  {pseudoPrimaryWeight.toFixed(2)}
                 </span>
               </div>
               <div>
-                <span className="text-[#7a7870]">Chs </span>
+                <span className="text-[#7a7870]">C </span>
                 <span className={isSelected ? 'text-[#c084fc] font-semibold' : 'text-[#b7b4aa]'}>
-                  w={pseudoChaosWeight.toFixed(3)}
+                  {pseudoChaosWeight.toFixed(2)}
                 </span>
               </div>
             </div>
           ) : (
             <div
-              className="w-[74px] text-right font-mono tabular-nums text-xs shrink-0 select-none"
+              className="w-[62px] text-right font-mono tabular-nums text-[11px] shrink-0 whitespace-nowrap select-none"
               title={
                 mod.isPseudo
                   ? `1 T1 equivalent (${formatNumberCompact(pseudoPrimaryVMax)}) = 100 pts · w = 100 / ${formatNumberCompact(pseudoPrimaryVMax)} × ${multiplier} = ${pseudoPrimaryWeight.toFixed(3)}`
@@ -570,7 +641,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
                     }`
               }
             >
-              <span className="text-[#7a7870] mr-0.5">w=</span>
+              <span className="text-[#7a7870]">w=</span>
               <span
                 className={
                   isSelected

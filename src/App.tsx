@@ -24,6 +24,7 @@ import {
 import { createStarterDatabase } from './data/starterDataset';
 import {
   BackupPayload,
+  CountGroupMins,
   CustomEssenceMod,
   DefenseSubtype,
   FolderColorId,
@@ -102,10 +103,17 @@ import {
   setWelcomeGuideDismissed,
 } from './utils/presetsStorage';
 import {
+  getActiveCountGroups,
+  getNextModConstraintState,
+  normalizeCountGroupMins,
+  resolveModConstraintMode,
+} from './utils/modConstraintMode';
+import {
   buildAllPseudoMods,
   buildPseudoModRequiredConstraint,
   detectResistanceDoubleCounting,
   expandPseudoModFilters,
+  resolvePseudoModStatIds,
 } from './utils/pseudoResistances';
 import {
   SharedSetupState,
@@ -126,6 +134,9 @@ import {
   filterBaseItemsForCategory,
 } from './utils/repoeParser';
 import {
+  CountFilterEntry,
+  CountStatGroupInput,
+  NotFilterEntry,
   RequiredFilterEntry,
   WeightedFilterEntry,
   buildTradePayload,
@@ -253,6 +264,7 @@ export default function App() {
   const [maxIlvl, setMaxIlvl] = useState<number>(DEFAULT_MAX_ILVL);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedMods, setSelectedMods] = useState<SelectedModConfig[]>([]);
+  const [countGroupMins, setCountGroupMins] = useState<CountGroupMins>({});
   const [thresholdSettings, setThresholdSettings] = useState<ThresholdSettings>(
     DEFAULT_THRESHOLD_SETTINGS
   );
@@ -378,10 +390,13 @@ export default function App() {
           const prevStatIndex = getOrBuildStatLookupIndex(prevDb.tradeStats);
           const descriptors = currentSelected.map((sel) => {
             const oldMod = oldById.get(sel.modId);
+            const resolvedConstraint = resolveModConstraintMode(sel);
             return {
               modId: sel.modId,
               multiplier: sel.multiplier,
-              required: sel.required,
+              mode: resolvedConstraint.mode,
+              countGroup: resolvedConstraint.countGroup,
+              required: resolvedConstraint.mode === 'req',
               reqMin: sel.reqMin,
               tradeStatId: oldMod
                 ? resolveModTradeStat(oldMod, prevStatIndex, manualMappingsRef.current).statId
@@ -554,6 +569,7 @@ export default function App() {
     setBaseType(pendingSharedSetup.baseType ?? '');
     setMaxIlvl(pendingSharedSetup.maxIlvl);
     setSelectedMods(resolvedSelections);
+    setCountGroupMins(normalizeCountGroupMins(pendingSharedSetup.countGroupMins));
     setThresholdSettings({ ...pendingSharedSetup.threshold });
     setQuickFilters((prev) =>
       normalizeQuickTradeFilters({
@@ -770,11 +786,14 @@ export default function App() {
         resolveModTradeStat(mod, statLookupIndex, manualMappings);
       const resolvedStatId = resolved.statId;
       const duplicateCandidateCount = resolved.samePoolCandidates.length;
+      const resolvedConstraint = resolveModConstraintMode(sel);
       result.push({
         mod,
         multiplier: sel.multiplier,
         rawMultiplier: sel.rawMultiplier,
-        required: Boolean(sel.required),
+        mode: resolvedConstraint.mode,
+        countGroup: resolvedConstraint.countGroup,
+        required: resolvedConstraint.mode === 'req',
         reqMin: sel.reqMin ?? '',
         resolvedStatId,
         duplicateCandidateCount,
@@ -792,17 +811,23 @@ export default function App() {
     manualMappings,
   ]);
 
+  // Active COUNT groups (sorted ascending with member counts and safely clamped Min thresholds)
+  const activeCountGroups = useMemo(
+    () => getActiveCountGroups(resolvedSelectedMods, countGroupMins),
+    [resolvedSelectedMods, countGroupMins]
+  );
+
   // Double-counting conflict check for Pseudo Total Resistance vs individual resistance mods
   const resistanceConflict = useMemo(
     () => detectResistanceDoubleCounting(resolvedSelectedMods),
     [resolvedSelectedMods]
   );
 
-  // Mapped selected mods with Mult > 0 that contribute to Weighted Sum & Top-N Theoretical Max
+  // Mapped selected mods with Mult > 0 (excluding NOT mods) that contribute to Weighted Sum & Top-N Theoretical Max
   const mappedSelectedEntries = useMemo(() => {
     return resolvedSelectedMods
       .map((item) => {
-        if (item.multiplier <= 0) return null;
+        if (item.mode === 'not' || item.multiplier <= 0) return null;
         if (item.mod.isPseudo && item.mod.pseudoKind && item.mod.pseudoMeta) {
           const expanded = expandPseudoModFilters({
             mod: item.mod,
@@ -839,15 +864,25 @@ export default function App() {
       });
   }, [resolvedSelectedMods, database.tradeStats, statLookupIndex, maxIlvl, vmaxOverrides]);
 
-  // Hard Required (`REQ`) constraints: regular/native-pseudo -> AND group; expanded Pseudo Mod -> dedicated raw sum weight group
-  const requiredConstraintData = useMemo(() => {
+  // Hard constraint groups: REQ (`and` / raw pseudo `weight`), NOT (`not`), and COUNT 1..6 (`count`)
+  const constraintGroupData = useMemo(() => {
     const requiredFilters: RequiredFilterEntry[] = [];
     const extraStatGroups: TradeStatGroup[] = [];
+    const notFilters: NotFilterEntry[] = [];
+    const countFiltersByGroup = new Map<number, CountFilterEntry[]>();
     let requiredModCount = 0;
-    const requiredOnlyModIds = new Set<string>();
+    let notModCount = 0;
+    let countModCount = 0;
+    const filterOnlyModIds = new Set<string>();
+
+    const activeMinByGroup = new Map<number, number>();
+    for (const info of activeCountGroups) {
+      activeMinByGroup.set(info.group, info.effectiveMin);
+    }
 
     for (const item of resolvedSelectedMods) {
-      if (!item.required) continue;
+      if (item.mode === 'weighted') continue;
+
       const trimmedMin = item.reqMin.trim();
       const parsedMin = trimmedMin !== '' ? Number(trimmedMin) : undefined;
       const validMin =
@@ -855,38 +890,99 @@ export default function App() {
           ? parsedMin
           : undefined;
 
-      if (item.mod.isPseudo && item.mod.pseudoKind) {
-        const constraint = buildPseudoModRequiredConstraint({
-          mod: item.mod,
-          reqMin: validMin,
-          tradeStats: database.tradeStats,
-          statIndex: statLookupIndex,
-        });
-        if (!constraint) continue;
-        requiredModCount += 1;
-        if (item.multiplier <= 0) requiredOnlyModIds.add(item.mod.id);
-        if (constraint.kind === 'and') {
-          requiredFilters.push(constraint.filter);
-        } else {
-          extraStatGroups.push(constraint.group);
+      if (item.mode === 'req') {
+        if (item.mod.isPseudo && item.mod.pseudoKind) {
+          const constraint = buildPseudoModRequiredConstraint({
+            mod: item.mod,
+            reqMin: validMin,
+            tradeStats: database.tradeStats,
+            statIndex: statLookupIndex,
+          });
+          if (!constraint) continue;
+          requiredModCount += 1;
+          if (item.multiplier <= 0) filterOnlyModIds.add(item.mod.id);
+          if (constraint.kind === 'and') {
+            requiredFilters.push(constraint.filter);
+          } else {
+            extraStatGroups.push(constraint.group);
+          }
+        } else if (item.resolvedStatId) {
+          requiredModCount += 1;
+          if (item.multiplier <= 0) filterOnlyModIds.add(item.mod.id);
+          requiredFilters.push({
+            statId: item.resolvedStatId,
+            ...(validMin !== undefined ? { min: validMin } : {}),
+          });
         }
-      } else if (item.resolvedStatId) {
-        requiredModCount += 1;
-        if (item.multiplier <= 0) requiredOnlyModIds.add(item.mod.id);
-        requiredFilters.push({
-          statId: item.resolvedStatId,
-          ...(validMin !== undefined ? { min: validMin } : {}),
-        });
+      } else if (item.mode === 'not') {
+        if (item.mod.isPseudo && item.mod.pseudoKind) {
+          const statIds = resolvePseudoModStatIds({
+            mod: item.mod,
+            tradeStats: database.tradeStats,
+            statIndex: statLookupIndex,
+          });
+          if (statIds.length === 0) continue;
+          notModCount += 1;
+          filterOnlyModIds.add(item.mod.id);
+          for (const statId of statIds) {
+            notFilters.push({ statId });
+          }
+        } else if (item.resolvedStatId) {
+          notModCount += 1;
+          filterOnlyModIds.add(item.mod.id);
+          notFilters.push({ statId: item.resolvedStatId });
+        }
+      } else if (item.mode === 'count' && item.countGroup !== undefined) {
+        const group = item.countGroup;
+        if (item.mod.isPseudo && item.mod.pseudoKind) {
+          const statIds = resolvePseudoModStatIds({
+            mod: item.mod,
+            tradeStats: database.tradeStats,
+            statIndex: statLookupIndex,
+          });
+          if (statIds.length === 0) continue;
+          countModCount += 1;
+          if (item.multiplier <= 0) filterOnlyModIds.add(item.mod.id);
+          const list = countFiltersByGroup.get(group) ?? [];
+          for (const statId of statIds) {
+            list.push({
+              statId,
+              ...(validMin !== undefined ? { min: validMin } : {}),
+            });
+          }
+          countFiltersByGroup.set(group, list);
+        } else if (item.resolvedStatId) {
+          countModCount += 1;
+          if (item.multiplier <= 0) filterOnlyModIds.add(item.mod.id);
+          const list = countFiltersByGroup.get(group) ?? [];
+          list.push({
+            statId: item.resolvedStatId,
+            ...(validMin !== undefined ? { min: validMin } : {}),
+          });
+          countFiltersByGroup.set(group, list);
+        }
       }
     }
+
+    const countGroups: CountStatGroupInput[] = Array.from(countFiltersByGroup.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([group, filters]) => ({
+        group,
+        min: activeMinByGroup.get(group) ?? 1,
+        filters,
+      }));
 
     return {
       requiredFilters,
       extraStatGroups,
+      notFilters,
+      countGroups,
       requiredModCount,
-      requiredOnlyCount: requiredOnlyModIds.size,
+      notModCount,
+      countModCount,
+      filterOnlyCount: filterOnlyModIds.size,
     };
-  }, [resolvedSelectedMods, database.tradeStats, statLookupIndex]);
+  }, [resolvedSelectedMods, activeCountGroups, database.tradeStats, statLookupIndex]);
 
   // Deduplicate Trade filters cleanly:
   // - Non-pseudo mods sharing a stat_id (e.g. pure % Phys + hybrid % Phys/Accuracy) combine V_max
@@ -962,8 +1058,10 @@ export default function App() {
       category: activeCategory,
       baseType,
       weightedFilters: deduplicatedTradeFilters,
-      requiredFilters: requiredConstraintData.requiredFilters,
-      extraStatGroups: requiredConstraintData.extraStatGroups,
+      requiredFilters: constraintGroupData.requiredFilters,
+      extraStatGroups: constraintGroupData.extraStatGroups,
+      notFilters: constraintGroupData.notFilters,
+      countGroups: constraintGroupData.countGroups,
       minWeightSum: thresholdCalc.effectiveMin,
       filters: quickFilters,
       emptyPrefixStatId: database.emptyPrefixStatId,
@@ -973,7 +1071,7 @@ export default function App() {
     activeCategory,
     baseType,
     deduplicatedTradeFilters,
-    requiredConstraintData,
+    constraintGroupData,
     thresholdCalc.effectiveMin,
     quickFilters,
     database.emptyPrefixStatId,
@@ -984,7 +1082,7 @@ export default function App() {
     return buildTradeUrl(quickFilters.league, tradePayload);
   }, [quickFilters.league, tradePayload]);
 
-  const activeMappedCount = mappedSelectedEntries.length + requiredConstraintData.requiredOnlyCount;
+  const activeMappedCount = mappedSelectedEntries.length + constraintGroupData.filterOnlyCount;
 
   // Live 4-tier resolution & matching same-text candidates for the currently open Stat ID Mapper modal
   const mappingModResolved = useMemo(() => {
@@ -997,6 +1095,7 @@ export default function App() {
     setCategoryId(newCategoryId);
     setBaseType('');
     setSelectedMods([]);
+    setCountGroupMins({});
     setSearchQuery('');
   };
 
@@ -1024,6 +1123,7 @@ export default function App() {
     setDefenseSubtype(plan.targetDefenseSubtype);
     setBaseType(plan.targetBaseType);
     setSelectedMods(plan.selectedMods);
+    setCountGroupMins({});
     setQuickFilters((prev) => ({
       ...prev,
       minSockets: plan.targetMinSockets,
@@ -1052,7 +1152,7 @@ export default function App() {
       if (prev.some((m) => m.modId === modId)) {
         return prev.filter((m) => m.modId !== modId);
       }
-      return [...prev, { modId, multiplier: 1.0, required: false, reqMin: '' }];
+      return [...prev, { modId, multiplier: 1.0, mode: 'weighted', required: false, reqMin: '' }];
     });
   }, []);
 
@@ -1068,35 +1168,59 @@ export default function App() {
         );
       }
       // Typing a multiplier on an unselected mod automatically selects it for smooth workflow
-      return [...prev, { modId, multiplier: numeric, rawMultiplier: rawValue, required: false, reqMin: '' }];
+      return [
+        ...prev,
+        { modId, multiplier: numeric, rawMultiplier: rawValue, mode: 'weighted', required: false, reqMin: '' },
+      ];
     });
   }, []);
 
-  const handleToggleRequired = useCallback((modId: string) => {
-    setSelectedMods((prev) =>
-      prev.map((m) =>
+  const handleCycleModMode = useCallback((modId: string) => {
+    setSelectedMods((prev) => {
+      const next = getNextModConstraintState(prev, modId);
+      return prev.map((m) =>
         m.modId === modId
           ? {
               ...m,
-              required: !m.required,
+              mode: next.mode,
+              countGroup: next.countGroup,
+              required: next.mode === 'req',
             }
           : m
-      )
-    );
+      );
+    });
   }, []);
 
   const handleReqMinChange = useCallback((modId: string, rawValue: string) => {
     setSelectedMods((prev) =>
-      prev.map((m) =>
-        m.modId === modId
-          ? {
-              ...m,
-              required: true,
-              reqMin: rawValue,
-            }
-          : m
-      )
+      prev.map((m) => {
+        if (m.modId !== modId) return m;
+        const resolved = resolveModConstraintMode(m);
+        if (resolved.mode === 'count') {
+          return {
+            ...m,
+            mode: 'count',
+            countGroup: resolved.countGroup,
+            required: false,
+            reqMin: rawValue,
+          };
+        }
+        return {
+          ...m,
+          mode: 'req',
+          countGroup: undefined,
+          required: true,
+          reqMin: rawValue,
+        };
+      })
     );
+  }, []);
+
+  const handleCountGroupMinChange = useCallback((group: number, min: number) => {
+    setCountGroupMins((prev) => ({
+      ...prev,
+      [group]: Math.max(1, Math.floor(min)),
+    }));
   }, []);
 
   const handleOpenMapper = useCallback((mod: ModDefinition) => {
@@ -1129,6 +1253,7 @@ export default function App() {
     setBaseType('');
     setMaxIlvl(DEFAULT_MAX_ILVL);
     setSelectedMods([]);
+    setCountGroupMins({});
     setThresholdSettings(DEFAULT_THRESHOLD_SETTINGS);
     setQuickFilters((prev) => ({
       ...DEFAULT_QUICK_FILTERS,
@@ -1391,6 +1516,10 @@ export default function App() {
   const handleSavePreset = (name: string, folderId: string | null, note: string = '') => {
     const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
+    const activeCountMins: CountGroupMins = {};
+    for (const info of activeCountGroups) {
+      activeCountMins[info.group] = info.effectiveMin;
+    }
     const newPreset: SavedPreset = {
       id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name,
@@ -1404,6 +1533,7 @@ export default function App() {
       baseType,
       maxIlvl,
       selectedMods: normalizeSavedSelectedMods(selectedMods),
+      ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
       threshold: { ...thresholdSettings },
       filters: { ...quickFilters },
       tradeUrl,
@@ -1443,6 +1573,7 @@ export default function App() {
     setBaseType(preset.baseType ?? '');
     setMaxIlvl(preset.maxIlvl);
     setSelectedMods(resolvedSelections);
+    setCountGroupMins(normalizeCountGroupMins(preset.countGroupMins));
     setThresholdSettings({ ...preset.threshold });
     setQuickFilters(normalizeQuickTradeFilters(preset.filters));
     setSearchQuery('');
@@ -1497,6 +1628,10 @@ export default function App() {
     const trimmed = name.trim() || target.name;
     const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
+    const activeCountMins: CountGroupMins = {};
+    for (const info of activeCountGroups) {
+      activeCountMins[info.group] = info.effectiveMin;
+    }
     setPresets((prev) => {
       let next = prev.map((p) =>
         p.id === presetId
@@ -1510,6 +1645,7 @@ export default function App() {
               baseType,
               maxIlvl,
               selectedMods: normalizeSavedSelectedMods(selectedMods),
+              countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
               threshold: { ...thresholdSettings },
               filters: { ...quickFilters },
               tradeUrl,
@@ -1573,12 +1709,17 @@ export default function App() {
   };
 
   const handleShareSetup = async () => {
+    const activeCountMins: CountGroupMins = {};
+    for (const info of activeCountGroups) {
+      activeCountMins[info.group] = info.effectiveMin;
+    }
     const hash = encodeSharedSetupToHash({
       categoryId: activeCategory.id,
       defenseSubtype,
       baseType,
       maxIlvl,
       selectedMods,
+      countGroupMins: activeCountMins,
       categoryModById,
       manualMappings,
       threshold: thresholdSettings,
@@ -2238,10 +2379,13 @@ export default function App() {
                   setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
                 }}
                 onMultiplierChange={handleMultiplierChange}
-                onToggleRequired={handleToggleRequired}
+                onCycleMode={handleCycleModMode}
                 onReqMinChange={handleReqMinChange}
                 onRemove={handleToggleMod}
-                onClearAll={() => setSelectedMods([])}
+                onClearAll={() => {
+                  setSelectedMods([]);
+                  setCountGroupMins({});
+                }}
                 onOpenMapper={handleOpenMapper}
               />
 
@@ -2260,7 +2404,7 @@ export default function App() {
                 vmaxOverrides={vmaxOverrides}
                 onToggleMod={handleToggleMod}
                 onMultiplierChange={handleMultiplierChange}
-                onToggleRequired={handleToggleRequired}
+                onCycleMode={handleCycleModMode}
                 onReqMinChange={handleReqMinChange}
                 onOpenMapper={handleOpenMapper}
                 onOpenAddCustomMod={handleOpenAddCustomModModal}
@@ -2287,7 +2431,10 @@ export default function App() {
             maxIlvl={maxIlvl}
             mappedSelectedCount={activeMappedCount}
             weightedModCount={mappedSelectedEntries.length}
-            requiredModCount={requiredConstraintData.requiredModCount}
+            requiredModCount={constraintGroupData.requiredModCount}
+            notModCount={constraintGroupData.notModCount}
+            countModCount={constraintGroupData.countModCount}
+            activeCountGroups={activeCountGroups}
             totalSelectedCount={resolvedSelectedMods.length}
             thresholdSettings={thresholdSettings}
             thresholdCalc={thresholdCalc}
@@ -2302,6 +2449,7 @@ export default function App() {
             onThresholdChange={(patch) =>
               setThresholdSettings((prev) => ({ ...prev, ...patch }))
             }
+            onCountGroupMinChange={handleCountGroupMinChange}
             onFiltersChange={(patch) => {
               setQuickFilters((prev) => ({ ...prev, ...patch }));
               if ('maxReqLvl' in patch) {
@@ -2422,6 +2570,7 @@ export default function App() {
         maxIlvl={maxIlvl}
         vmaxOverrides={vmaxOverrides}
         resolvedSelectedMods={resolvedSelectedMods}
+        countGroupMins={countGroupMins}
         thresholdSettings={thresholdSettings}
         thresholdCalc={thresholdCalc}
         onClose={() => setPasteItemModalOpen(false)}

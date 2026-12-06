@@ -127,7 +127,16 @@ import {
   detectResistanceDoubleCounting,
   expandPseudoModFilters,
   expandPseudoResistanceFilters,
+  resolvePseudoModStatIds,
 } from './pseudoResistances';
+import {
+  getActiveCountGroups,
+  getAvailableCountGroupsForMod,
+  getModeButtonLabel,
+  getNextModConstraintState,
+  normalizeCountGroupMins,
+  resolveModConstraintMode,
+} from './modConstraintMode';
 import {
   MAX_FOLDER_DEPTH,
   canCreateSubfolder,
@@ -2927,8 +2936,8 @@ test('Pseudo Total Resistance REQ safety (native pseudo -> AND, fallback -> sepa
     { modId: 'mod_c', multiplier: 1.0 },
   ]);
   assert.deepEqual(normalizedSelected, [
-    { modId: 'mod_a', multiplier: 1.5, required: true, reqMin: '25' },
-    { modId: 'mod_b', multiplier: 0, required: true },
+    { modId: 'mod_a', multiplier: 1.5, mode: 'req', required: true, reqMin: '25' },
+    { modId: 'mod_b', multiplier: 0, mode: 'req', required: true },
     { modId: 'mod_c', multiplier: 1.0 },
   ]);
 
@@ -4027,8 +4036,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.014 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.014');
+  // 3. APP_VERSION bumped to 1.015 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.015');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -6483,6 +6492,370 @@ test('v1.014 O(1) StatLookupIndex maps, WeakMap caching, and fast buildAllPseudo
     }))
   );
 });
+
+test('v1.015 dynamic multi-group COUNT click cycle prevents orphan empty groups and clamps group Mins', () => {
+  // Single selected mod: Off -> REQ -> NOT -> COUNT 1 -> Off (never creates orphan COUNT 2!)
+  let mods: Array<{
+    modId: string;
+    multiplier: number;
+    mode: 'weighted' | 'req' | 'not' | 'count';
+    countGroup?: number;
+    required: boolean;
+    reqMin: string;
+  }> = [{ modId: 'a', multiplier: 1, mode: 'weighted', required: false, reqMin: '' }];
+  assert.deepEqual(getAvailableCountGroupsForMod(mods, 'a'), [1]);
+
+  let step = getNextModConstraintState(mods, 'a');
+  assert.deepEqual(step, { mode: 'req' });
+  mods = [{ ...mods[0], mode: step.mode, countGroup: step.countGroup, required: true }];
+
+  step = getNextModConstraintState(mods, 'a');
+  assert.deepEqual(step, { mode: 'not' });
+  mods = [{ ...mods[0], mode: step.mode, countGroup: step.countGroup, required: false }];
+
+  step = getNextModConstraintState(mods, 'a');
+  assert.deepEqual(step, { mode: 'count', countGroup: 1 });
+  assert.equal(getModeButtonLabel(step.mode, step.countGroup), 'COUNT 1');
+  mods = [{ ...mods[0], mode: step.mode, countGroup: step.countGroup, required: false }];
+
+  // Sole member in COUNT 1 wraps directly back to Off
+  step = getNextModConstraintState(mods, 'a');
+  assert.deepEqual(step, { mode: 'weighted' });
+
+  // Multi-mod scenario: Mod A is in COUNT 1 -> Mod B gets available [1, 2]
+  const multiMods = [
+    { modId: 'a', multiplier: 1, mode: 'count' as const, countGroup: 1, required: false, reqMin: '' },
+    { modId: 'b', multiplier: 1, mode: 'not' as const, required: false, reqMin: '' },
+    { modId: 'c', multiplier: 1, mode: 'weighted' as const, required: false, reqMin: '' },
+  ];
+  assert.deepEqual(getAvailableCountGroupsForMod(multiMods, 'b'), [1, 2]);
+  assert.deepEqual(getNextModConstraintState(multiMods, 'b'), { mode: 'count', countGroup: 1 });
+
+  const bothInC1 = [
+    multiMods[0],
+    { modId: 'b', multiplier: 1, mode: 'count' as const, countGroup: 1, required: false, reqMin: '' },
+    multiMods[2],
+  ];
+  // With Mod A still in COUNT 1, clicking Mod B advances to COUNT 2
+  assert.deepEqual(getNextModConstraintState(bothInC1, 'b'), { mode: 'count', countGroup: 2 });
+
+  const c1AndC2 = [
+    multiMods[0],
+    { modId: 'b', multiplier: 1, mode: 'count' as const, countGroup: 2, required: false, reqMin: '' },
+    multiMods[2],
+  ];
+  // Clicking Mod B in COUNT 2 wraps back to Off; Mod C sees [1, 2, 3]
+  assert.deepEqual(getNextModConstraintState(c1AndC2, 'b'), { mode: 'weighted' });
+  assert.deepEqual(getAvailableCountGroupsForMod(c1AndC2, 'c'), [1, 2, 3]);
+
+  // Active COUNT group clamping (effectiveMin clamped to [1, memberCount])
+  const activeGroups = getActiveCountGroups(bothInC1, { 1: 5, 2: 2 });
+  assert.equal(activeGroups.length, 1);
+  assert.deepEqual(activeGroups[0], { group: 1, memberCount: 2, effectiveMin: 2, rawMin: 5 });
+
+  // Legacy required: true migrates to mode: 'req'
+  assert.deepEqual(resolveModConstraintMode({ required: true }), { mode: 'req' });
+  assert.deepEqual(resolveModConstraintMode({ mode: 'count', countGroup: 99 }), {
+    mode: 'count',
+    countGroup: 6,
+  });
+});
+
+test('v1.015 buildTradePayload emits weight, and, not, and multiple count groups with Pseudo expansion and Mult=0 omission', () => {
+  const starterDb = createStarterDatabase();
+  const glovesCat = starterDb.categories.find((c) => c.id === 'armour.gloves')!;
+  const gloveMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const pseudos = buildAllPseudoMods({
+    categoryId: 'armour.gloves',
+    categoryMods: gloveMods,
+    maxIlvl: 82,
+    tradeStats: starterDb.tradeStats,
+  });
+  const totalEleRes = pseudos.find((m) => m.pseudoKind === 'total_ele_res')!;
+  assert.ok(totalEleRes);
+
+  // Pseudo NOT / COUNT expansion resolves all deduplicated constituent stat IDs
+  const eleStatIds = resolvePseudoModStatIds({
+    mod: totalEleRes,
+    tradeStats: starterDb.tradeStats,
+  });
+  assert.ok(eleStatIds.length >= 3);
+  assert.equal(new Set(eleStatIds).size, eleStatIds.length);
+
+  // Build payload combining Weighted + REQ + NOT (with Pseudo) + COUNT 1 + COUNT 2
+  const payload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [
+      { statId: 'explicit.stat_life', weight: 0.719 },
+      { statId: 'explicit.stat_atk_spd', weight: 6.25 },
+    ],
+    requiredFilters: [{ statId: 'explicit.stat_life', min: 100 }],
+    notFilters: [
+      { statId: 'explicit.stat_thorns' },
+      { statId: 'explicit.stat_thorns' }, // duplicate must be deduplicated
+      ...eleStatIds.map((statId) => ({ statId })),
+    ],
+    countGroups: [
+      {
+        group: 1,
+        min: 2,
+        filters: [
+          { statId: 'explicit.stat_fire_res', min: 30 },
+          { statId: 'explicit.stat_cold_res', min: 30 },
+          { statId: 'explicit.stat_light_res' },
+        ],
+      },
+      {
+        group: 2,
+        min: 1,
+        filters: [
+          { statId: 'explicit.stat_str' },
+          { statId: 'explicit.stat_dex' },
+        ],
+      },
+    ],
+    minWeightSum: 150,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+
+  const weightGroup = payload.query.stats.find((g) => g.type === 'weight')!;
+  const andGroup = payload.query.stats.find((g) => g.type === 'and')!;
+  const notGroup = payload.query.stats.find((g) => g.type === 'not')!;
+  const countGroups = payload.query.stats.filter((g) => g.type === 'count');
+
+  assert.ok(weightGroup);
+  assert.equal(weightGroup.value?.min, 150);
+  assert.equal(weightGroup.filters.length, 2);
+
+  assert.ok(andGroup);
+  assert.deepEqual(andGroup.filters, [{ id: 'explicit.stat_life', value: { min: 100 } }]);
+
+  assert.ok(notGroup);
+  assert.equal(notGroup.filters.length, 1 + eleStatIds.length);
+  assert.equal(notGroup.filters[0].id, 'explicit.stat_thorns');
+
+  assert.equal(countGroups.length, 2);
+  assert.equal(countGroups[0].value?.min, 2);
+  assert.equal(countGroups[0].filters.length, 3);
+  assert.deepEqual(countGroups[0].filters[0], { id: 'explicit.stat_fire_res', value: { min: 30 } });
+  assert.deepEqual(countGroups[0].filters[2], { id: 'explicit.stat_light_res' });
+  assert.equal(countGroups[1].value?.min, 1);
+  assert.equal(countGroups[1].filters.length, 2);
+});
+
+test('v1.015 Paste Item evaluator enforces NOT exclusion (excludes from score & Top-N Max) and COUNT group minimums', () => {
+  const starterDb = createStarterDatabase();
+  const gloveMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const lifeMod = gloveMods.find((m) => m.id.includes('max_life'))!;
+  const fireResMod = gloveMods.find((m) => m.id.includes('fire_res'))!;
+  const coldResMod = gloveMods.find((m) => m.id.includes('cold_res'))!;
+  const lightResMod = gloveMods.find((m) => m.id.includes('lightning_res'))!;
+  assert.ok(lifeMod && fireResMod && coldResMod && lightResMod);
+
+  const itemText = `Item Class: Gloves
+Rarity: Rare
+Brimstone Fist
+Expert Riveted Mitts
+--------
+Item Level: 81
+--------
++110 to maximum Life
++40% to Fire Resistance
++35% to Cold Resistance`;
+
+  const parsed = parsePoe2ItemText(itemText, starterDb);
+  assert.equal(parsed.isValid, true);
+
+  // Case A: Fire Res is marked NOT, Cold + Lightning are in COUNT 1 (min 1)
+  // Item HAS Fire Res -> must fail NOT check & overallPassed=false; NOT mod excluded from score & Top-N Max
+  const evalFailNot = evaluateItemInPreset({
+    parsed,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: lifeMod, multiplier: 1.0, mode: 'weighted', required: false, reqMin: '' },
+      { mod: fireResMod, multiplier: 1.0, mode: 'not', required: false, reqMin: '' },
+      { mod: coldResMod, multiplier: 1.0, mode: 'count', countGroup: 1, required: false, reqMin: '30' },
+      { mod: lightResMod, multiplier: 1.0, mode: 'count', countGroup: 1, required: false, reqMin: '30' },
+    ],
+    countGroupMins: { 1: 1 },
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold([1.0, 1.0, 1.0], {
+      targetMatchedMods: 2,
+      targetPerfectionPct: 50,
+      manualMinOverride: '50',
+      isMinCleared: false,
+    }),
+    database: starterDb,
+    manualMappings: {},
+  });
+
+  const fireRow = evalFailNot.rows.find((r) => r.mod.id === fireResMod.id)!;
+  assert.equal(fireRow.mode, 'not');
+  assert.equal(fireRow.points, 0);
+  assert.equal(fireRow.notViolated, true);
+  assert.equal(evalFailNot.allNotsPassed, false);
+  assert.equal(evalFailNot.allCountsPassed, true);
+  assert.equal(evalFailNot.countGroupResults.length, 1);
+  assert.deepEqual(evalFailNot.countGroupResults[0], {
+    group: 1,
+    memberCount: 2,
+    matchedCount: 1,
+    requiredMin: 1,
+    passed: true,
+  });
+  assert.equal(evalFailNot.overallPassed, false);
+
+  // Case B: Lightning Res is marked NOT (absent -> OK), Cold + Fire are in COUNT 1 with min 2 (both hit -> PASS)
+  const evalPassAll = evaluateItemInPreset({
+    parsed,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: lifeMod, multiplier: 1.0, mode: 'weighted', required: false, reqMin: '' },
+      { mod: lightResMod, multiplier: 1.0, mode: 'not', required: false, reqMin: '' },
+      { mod: fireResMod, multiplier: 1.0, mode: 'count', countGroup: 1, required: false, reqMin: '35' },
+      { mod: coldResMod, multiplier: 1.0, mode: 'count', countGroup: 1, required: false, reqMin: '30' },
+    ],
+    countGroupMins: { 1: 2 },
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold([1.0, 1.0, 1.0], {
+      targetMatchedMods: 2,
+      targetPerfectionPct: 50,
+      manualMinOverride: '50',
+      isMinCleared: false,
+    }),
+    database: starterDb,
+    manualMappings: {},
+  });
+
+  assert.equal(evalPassAll.allNotsPassed, true);
+  assert.equal(evalPassAll.allCountsPassed, true);
+  assert.equal(evalPassAll.countGroupResults[0].matchedCount, 2);
+  assert.equal(evalPassAll.overallPassed, true);
+
+  // Case C: COUNT 1 requires min 2, but Cold min is 40 (item has 35 -> only 1/2 hit -> FAIL)
+  const evalFailCount = evaluateItemInPreset({
+    parsed,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: lifeMod, multiplier: 1.0, mode: 'weighted', required: false, reqMin: '' },
+      { mod: fireResMod, multiplier: 1.0, mode: 'count', countGroup: 1, required: false, reqMin: '35' },
+      { mod: coldResMod, multiplier: 1.0, mode: 'count', countGroup: 1, required: false, reqMin: '40' },
+    ],
+    countGroupMins: { 1: 2 },
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold([1.0, 1.0, 1.0], {
+      targetMatchedMods: 2,
+      targetPerfectionPct: 50,
+      manualMinOverride: '50',
+      isMinCleared: false,
+    }),
+    database: starterDb,
+    manualMappings: {},
+  });
+
+  assert.equal(evalFailCount.allCountsPassed, false);
+  assert.equal(evalFailCount.countGroupResults[0].matchedCount, 1);
+  assert.equal(evalFailCount.countGroupResults[0].requiredMin, 2);
+  assert.equal(evalFailCount.overallPassed, false);
+});
+
+test('v1.015 persistence, migration, backup JSON, duplicate preset, and Share Setup (#s=...) preserve REQ, NOT, COUNT, and countGroupMins', () => {
+  const starterDb = createStarterDatabase();
+  const gloveMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const lifeMod = gloveMods.find((m) => m.id.includes('max_life'))!;
+  const fireResMod = gloveMods.find((m) => m.id.includes('fire_res'))!;
+  const coldResMod = gloveMods.find((m) => m.id.includes('cold_res'))!;
+  const lightResMod = gloveMods.find((m) => m.id.includes('lightning_res'))!;
+
+  // 1. Legacy migration (required: true without mode -> mode: 'req')
+  const migrated = normalizeSavedSelectedMods([
+    { modId: lifeMod.id, multiplier: 1.5, required: true, reqMin: '100' },
+    { modId: fireResMod.id, multiplier: 1.0, mode: 'not', required: false, reqMin: '' },
+    { modId: coldResMod.id, multiplier: 1.0, mode: 'count', countGroup: 1, required: false, reqMin: '30' },
+    { modId: lightResMod.id, multiplier: 0.5, mode: 'count', countGroup: 2, required: false, reqMin: '' },
+  ]);
+  assert.equal(migrated[0].mode, 'req');
+  assert.equal(migrated[0].required, true);
+  assert.equal(migrated[0].reqMin, '100');
+  assert.equal(migrated[1].mode, 'not');
+  assert.equal(Boolean(migrated[1].required), false);
+  assert.equal(migrated[2].mode, 'count');
+  assert.equal(migrated[2].countGroup, 1);
+  assert.equal(migrated[2].reqMin, '30');
+  assert.equal(migrated[3].mode, 'count');
+  assert.equal(migrated[3].countGroup, 2);
+
+  // 2. Backup JSON & Duplicate Preset round-trip
+  const preset: SavedPreset = {
+    id: 'preset-v1015',
+    name: 'Count & Not Test',
+    folderId: null,
+    order: 0,
+    createdAt: '2026-12-06T00:00:00.000Z',
+    updatedAt: '2026-12-06T00:00:00.000Z',
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: migrated,
+    countGroupMins: normalizeCountGroupMins({ 1: 1, 2: 1 }),
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: DEFAULT_QUICK_FILTERS,
+    tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard',
+  };
+
+  const backup = createBackupPayload([], [preset], {}, [], {});
+  const parsedBackup = parseBackupJson(JSON.stringify(backup));
+  assert.deepEqual(parsedBackup.presets[0].countGroupMins, { 1: 1, 2: 1 });
+  assert.equal(parsedBackup.presets[0].selectedMods[1].mode, 'not');
+  assert.equal(parsedBackup.presets[0].selectedMods[2].mode, 'count');
+  assert.equal(parsedBackup.presets[0].selectedMods[2].countGroup, 1);
+
+  const dup = duplicatePresetInList([preset], [], preset.id, 'Count & Not Copy', null);
+  assert.ok(dup.duplicated);
+  assert.deepEqual(dup.duplicated!.countGroupMins, { 1: 1, 2: 1 });
+  assert.notEqual(dup.duplicated!.countGroupMins, preset.countGroupMins);
+
+  // 3. Share Setup (#s=...) round-trip
+  const modMap = new Map(gloveMods.map((m) => [m.id, m]));
+  const hash = encodeSharedSetupToHash({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: migrated,
+    countGroupMins: { 1: 2, 2: 1 },
+    categoryModById: modMap,
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  const decoded = decodeSharedSetupFromHash(hash);
+  assert.ok(decoded);
+  assert.deepEqual(decoded!.countGroupMins, { 1: 2, 2: 1 });
+  assert.equal(decoded!.selectedMods[0].mode, 'req');
+  assert.equal(decoded!.selectedMods[0].reqMin, '100');
+  assert.equal(decoded!.selectedMods[1].mode, 'not');
+  assert.equal(decoded!.selectedMods[2].mode, 'count');
+  assert.equal(decoded!.selectedMods[2].countGroup, 1);
+  assert.equal(decoded!.selectedMods[2].reqMin, '30');
+  assert.equal(decoded!.selectedMods[3].mode, 'count');
+  assert.equal(decoded!.selectedMods[3].countGroup, 2);
+
+  // Resolve back into category mods cleanly
+  const rehydrated = resolveSelectedModsForCategory(decoded!.selectedMods, gloveMods, {});
+  assert.equal(rehydrated.length, 4);
+  assert.equal(rehydrated[1].mode, 'not');
+  assert.equal(rehydrated[2].mode, 'count');
+  assert.equal(rehydrated[2].countGroup, 1);
+});
+
 
 
 

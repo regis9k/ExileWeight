@@ -1,16 +1,19 @@
 import { POE2_CATEGORIES } from '../data/categories';
 import {
   BaseItemEntry,
+  CountGroupMins,
   CustomEssenceMod,
   DefenseSubtype,
   ItemCategoryMeta,
   ManualStatMappings,
+  ModConstraintMode,
   ModDatabase,
   ModDefinition,
   SelectedModConfig,
   ThresholdSettings,
   VmaxOverrides,
 } from '../types/poe2';
+import { resolveModConstraintMode } from './modConstraintMode';
 import { mergeCategoryModsWithCustom } from './presetsStorage';
 import { buildAllPseudoMods } from './pseudoResistances';
 import { resolveCategoryFromEssenceClass } from './repoeParser';
@@ -113,11 +116,21 @@ export interface PasteModalRowOverride {
   multiplier?: number;
 }
 
+export interface PresetEvaluationCountGroupResult {
+  group: number;
+  memberCount: number;
+  matchedCount: number;
+  requiredMin: number;
+  passed: boolean;
+}
+
 export interface PresetEvaluationRow {
   mod: ModDefinition;
   checked: boolean;
   presetMultiplier: number;
   multiplier: number;
+  mode: ModConstraintMode;
+  countGroup?: number;
   required: boolean;
   reqMin: string;
   matched: boolean;
@@ -126,6 +139,8 @@ export interface PresetEvaluationRow {
   weight: number;
   points: number;
   reqPassed: boolean | null; // null when mod is not marked REQ
+  notViolated: boolean; // true when mode === 'not' and item has this mod
+  countMatched: boolean | null; // non-null when mode === 'count' (true if present & satisfies optional min)
   isPseudo: boolean;
 }
 
@@ -139,6 +154,9 @@ export interface PresetEvaluationResult {
   minThreshold: number | undefined;
   passesThreshold: boolean;
   allReqsPassed: boolean;
+  allNotsPassed: boolean;
+  allCountsPassed: boolean;
+  countGroupResults: PresetEvaluationCountGroupResult[];
   overallPassed: boolean;
   hasLocalTweaks: boolean;
   rows: PresetEvaluationRow[];
@@ -1111,10 +1129,13 @@ export function evaluateItemInPreset(params: {
   resolvedSelectedMods: Array<{
     mod: ModDefinition;
     multiplier: number;
+    mode?: ModConstraintMode;
+    countGroup?: number;
     required: boolean;
     reqMin: string;
     resolvedStatId?: string;
   }>;
+  countGroupMins?: CountGroupMins;
   maxIlvl: number;
   vmaxOverrides: VmaxOverrides;
   thresholdCalc: ThresholdCalculationResult;
@@ -1128,6 +1149,7 @@ export function evaluateItemInPreset(params: {
     activeCategoryId,
     activeCategoryLabel,
     resolvedSelectedMods,
+    countGroupMins = {},
     maxIlvl,
     vmaxOverrides,
     thresholdCalc,
@@ -1303,13 +1325,25 @@ export function evaluateItemInPreset(params: {
         }
       }
 
-      const points = checked ? rawPoints : 0;
+      const resolvedConstraint = resolveModConstraintMode(active);
+      const isNotMode = resolvedConstraint.mode === 'not';
+      const isReqMode = resolvedConstraint.mode === 'req';
+      const isCountMode = resolvedConstraint.mode === 'count';
+
+      const points = checked && !isNotMode ? rawPoints : 0;
       const hasAny = rawTotal > 0;
 
       let reqPassed: boolean | null = null;
-      if (active.required) {
+      if (isReqMode) {
         reqPassed = validReqMin !== undefined ? rawTotal >= validReqMin : rawTotal > 0;
       }
+
+      const notViolated = isNotMode && hasAny;
+      const countMatched: boolean | null = isCountMode
+        ? validReqMin !== undefined
+          ? rawTotal >= validReqMin
+          : rawTotal > 0
+        : null;
 
       totalPoints += points;
       rows.push({
@@ -1317,21 +1351,30 @@ export function evaluateItemInPreset(params: {
         checked,
         presetMultiplier: active.multiplier,
         multiplier: effectiveMult,
-        required: active.required,
+        mode: resolvedConstraint.mode,
+        countGroup: resolvedConstraint.countGroup,
+        required: isReqMode,
         reqMin: active.reqMin,
         matched: hasAny,
         rolledValue: hasAny ? rawTotal : null,
         rolledDisplay,
-        weight: wPrimary,
+        weight: isNotMode ? 0 : wPrimary,
         points,
         reqPassed,
+        notViolated,
+        countMatched,
         isPseudo: true,
       });
       continue;
     }
 
+    const resolvedConstraint = resolveModConstraintMode(active);
+    const isNotMode = resolvedConstraint.mode === 'not';
+    const isReqMode = resolvedConstraint.mode === 'req';
+    const isCountMode = resolvedConstraint.mode === 'count';
+
     const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
-    const weight = calculateFinalWeight(summary.vMax, effectiveMult);
+    const weight = isNotMode ? 0 : calculateFinalWeight(summary.vMax, effectiveMult);
 
     const textPoolKey = `${mod.pool}::${normalizeModDefKeys(mod.text).signAgnosticKey}`;
     const matchedItemMod =
@@ -1340,10 +1383,13 @@ export function evaluateItemInPreset(params: {
       byNormalizedTextAndPool.get(textPoolKey);
 
     const rolledValue = matchedItemMod ? matchedItemMod.rolledValue : null;
-    const points = checked && rolledValue !== null && weight > 0 ? round1(rolledValue * weight) : 0;
+    const points =
+      checked && !isNotMode && rolledValue !== null && weight > 0
+        ? round1(rolledValue * weight)
+        : 0;
 
     let reqPassed: boolean | null = null;
-    if (active.required) {
+    if (isReqMode) {
       if (rolledValue === null) {
         reqPassed = false;
       } else if (validReqMin !== undefined) {
@@ -1353,13 +1399,24 @@ export function evaluateItemInPreset(params: {
       }
     }
 
+    const notViolated = isNotMode && matchedItemMod !== undefined;
+    const countMatched: boolean | null = isCountMode
+      ? rolledValue === null
+        ? false
+        : validReqMin !== undefined
+          ? rolledValue >= validReqMin
+          : true
+      : null;
+
     totalPoints += points;
     rows.push({
       mod,
       checked,
       presetMultiplier: active.multiplier,
       multiplier: effectiveMult,
-      required: active.required,
+      mode: resolvedConstraint.mode,
+      countGroup: resolvedConstraint.countGroup,
+      required: isReqMode,
       reqMin: active.reqMin,
       matched: matchedItemMod !== undefined,
       rolledValue,
@@ -1367,19 +1424,50 @@ export function evaluateItemInPreset(params: {
       weight,
       points,
       reqPassed,
+      notViolated,
+      countMatched,
       isPseudo: false,
     });
   }
 
   const itemScore = round1(totalPoints);
 
+  // Evaluate COUNT k groups across checked COUNT rows
+  const countGroupBuckets = new Map<number, { memberCount: number; matchedCount: number }>();
+  for (const r of rows) {
+    if (!r.checked || r.mode !== 'count' || r.countGroup === undefined) continue;
+    const bucket = countGroupBuckets.get(r.countGroup) ?? { memberCount: 0, matchedCount: 0 };
+    bucket.memberCount += 1;
+    if (r.countMatched) bucket.matchedCount += 1;
+    countGroupBuckets.set(r.countGroup, bucket);
+  }
+
+  const countGroupResults: PresetEvaluationCountGroupResult[] = Array.from(
+    countGroupBuckets.entries()
+  )
+    .sort((a, b) => a[0] - b[0])
+    .map(([group, stats]) => {
+      const rawMin =
+        typeof countGroupMins[group] === 'number' && Number.isFinite(countGroupMins[group])
+          ? Math.floor(countGroupMins[group])
+          : 1;
+      const requiredMin = Math.max(1, Math.min(stats.memberCount, rawMin));
+      return {
+        group,
+        memberCount: stats.memberCount,
+        matchedCount: stats.matchedCount,
+        requiredMin,
+        passed: stats.matchedCount >= requiredMin,
+      };
+    });
+
   let effectiveCalc = thresholdCalc;
   if (hasLocalTweaks) {
     const checkedMultipliers = rows
-      .filter((r) => r.checked && r.multiplier > 0)
+      .filter((r) => r.checked && r.mode !== 'not' && r.multiplier > 0)
       .map((r) => r.multiplier);
     const checkedPseudoMultipliers = rows
-      .filter((r) => r.checked && r.isPseudo && r.multiplier > 0)
+      .filter((r) => r.checked && r.mode !== 'not' && r.isPseudo && r.multiplier > 0)
       .map((r) => r.multiplier);
     const settingsToUse: ThresholdSettings = thresholdSettings ?? {
       targetMatchedMods: thresholdCalc.effectiveN,
@@ -1400,6 +1488,8 @@ export function evaluateItemInPreset(params: {
   const minThreshold = effectiveCalc.effectiveMin;
   const passesThreshold = minThreshold === undefined ? true : itemScore >= minThreshold;
   const allReqsPassed = rows.every((r) => (!r.checked ? true : r.reqPassed !== false));
+  const allNotsPassed = rows.every((r) => (!r.checked ? true : !r.notViolated));
+  const allCountsPassed = countGroupResults.every((g) => g.passed);
 
   return {
     categoryMismatch,
@@ -1411,7 +1501,10 @@ export function evaluateItemInPreset(params: {
     minThreshold,
     passesThreshold,
     allReqsPassed,
-    overallPassed: passesThreshold && allReqsPassed,
+    allNotsPassed,
+    allCountsPassed,
+    countGroupResults,
+    overallPassed: passesThreshold && allReqsPassed && allNotsPassed && allCountsPassed,
     hasLocalTweaks,
     rows,
   };
