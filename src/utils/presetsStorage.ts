@@ -21,6 +21,7 @@ import {
   pickDefaultLeague,
 } from './leagues';
 import { POE2_CATEGORIES } from '../data/categories';
+import { normalizeHolisticTarget } from './holisticEngine';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import { buildTradePayload, buildTradeUrl } from './tradeUrlBuilder';
 
@@ -46,6 +47,17 @@ const VALID_RARITY_OPTIONS = new Set([
   'magic',
   'normal',
   'unique',
+]);
+
+const VALID_SORT_OPTIONS = new Set<QuickTradeFilters['sort']>([
+  'weight_desc',
+  'price_asc',
+  'ar_desc',
+  'ev_desc',
+  'es_desc',
+  'pdps_desc',
+  'edps_desc',
+  'dps_desc',
 ]);
 
 export const DEFAULT_MAX_ILVL = 85;
@@ -85,12 +97,16 @@ export function normalizeQuickTradeFilters(
   raw?: Partial<QuickTradeFilters> | null
 ): QuickTradeFilters {
   const rarityCandidate = typeof raw?.rarity === 'string' ? raw.rarity : 'any';
+  const sortCandidate = typeof raw?.sort === 'string' ? raw.sort : 'weight_desc';
   return {
     ...DEFAULT_QUICK_FILTERS,
     ...(raw ?? {}),
     rarity: VALID_RARITY_OPTIONS.has(rarityCandidate)
       ? (rarityCandidate as QuickTradeFilters['rarity'])
       : 'any',
+    sort: VALID_SORT_OPTIONS.has(sortCandidate as QuickTradeFilters['sort'])
+      ? (sortCandidate as QuickTradeFilters['sort'])
+      : 'weight_desc',
     minDps: typeof raw?.minDps === 'string' ? raw.minDps : '',
     minPdps: typeof raw?.minPdps === 'string' ? raw.minPdps : '',
     minEdps: typeof raw?.minEdps === 'string' ? raw.minEdps : '',
@@ -312,6 +328,7 @@ export function loadInitialFoldersAndPresets(
     presets: Array.isArray(parsedPresets)
       ? parsedPresets.map((preset, idx) => {
           const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
+          const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
           return {
             ...preset,
             note: normalizePresetNote(preset.note),
@@ -320,6 +337,7 @@ export function loadInitialFoldersAndPresets(
               typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
             selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
             ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
+            ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
             filters: normalizeQuickTradeFilters(preset.filters),
           };
         })
@@ -357,6 +375,7 @@ export function loadPresets(): SavedPreset[] {
   if (!Array.isArray(stored)) return [];
   return stored.map((preset, idx) => {
     const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
+    const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
     return {
       ...preset,
       note: normalizePresetNote(preset.note),
@@ -364,6 +383,7 @@ export function loadPresets(): SavedPreset[] {
       order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
       selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
       ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
+      ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
       filters: normalizeQuickTradeFilters(preset.filters),
     };
   });
@@ -621,6 +641,7 @@ export function parseBackupJson(rawText: string): BackupPayload {
     folders: normalizedFolders,
     presets: candidate.presets.map((preset, idx) => {
       const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
+      const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
       return {
         ...preset,
         note: normalizePresetNote(preset.note),
@@ -628,6 +649,7 @@ export function parseBackupJson(rawText: string): BackupPayload {
         order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
         selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
         ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
+        ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
         filters: normalizeQuickTradeFilters(preset.filters),
       };
     }),
@@ -735,6 +757,7 @@ export function mergeImportedBackup(
     nextOrderByFolder.set(bucketKey, nextOrder + 1);
 
     const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
+    const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
     return {
       ...preset,
       id: nextId,
@@ -744,6 +767,7 @@ export function mergeImportedBackup(
       order: nextOrder,
       selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
       ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
+      ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
       filters: normalizeQuickTradeFilters(preset.filters),
     };
   });

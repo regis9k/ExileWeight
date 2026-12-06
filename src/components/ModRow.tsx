@@ -39,6 +39,7 @@ interface ModRowProps {
   isAmbiguousUnverified: boolean;
   duplicateCandidateCount: number;
   vmaxOverride?: number;
+  isInHolistic?: boolean;
   onToggle: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
   onCycleMode: (modId: string) => void;
@@ -97,6 +98,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
   isAmbiguousUnverified,
   duplicateCandidateCount,
   vmaxOverride,
+  isInHolistic = false,
   onToggle,
   onMultiplierChange,
   onCycleMode,
@@ -262,6 +264,16 @@ const ModRowInner: React.FC<ModRowProps> = ({
                 title="Hybrid multi-stat modifier"
               >
                 HYBRID
+              </span>
+            )}
+
+            {isInHolistic && (
+              <span
+                data-testid={`in-holistic-badge-${mod.id}`}
+                className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#2b2210] text-[#f5c451] border border-[#735720]"
+                title="Already accounted for by the active Holistic Target ceiling — consider excluding from Weighted Sum to avoid double-counting"
+              >
+                IN HOLISTIC
               </span>
             )}
 

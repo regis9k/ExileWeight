@@ -238,7 +238,26 @@ export type ListingStatusOption = 'securable' | 'online' | 'any';
 export type CurrencyOption = 'exalted' | 'divine' | 'chaos' | 'alch' | 'regal';
 export type ItemRarityOption = 'any' | 'nonunique' | 'rare' | 'magic' | 'normal' | 'unique';
 export type CorruptedOption = 'any' | 'false' | 'true';
-export type SortOption = 'weight_desc' | 'price_asc';
+export type SortOption =
+  | 'weight_desc'
+  | 'price_asc'
+  | 'ar_desc'
+  | 'ev_desc'
+  | 'es_desc'
+  | 'pdps_desc'
+  | 'edps_desc'
+  | 'dps_desc';
+
+export type HolisticTargetMode = 'off' | 'ar' | 'ev' | 'es' | 'both' | 'pdps' | 'edps' | 'dps';
+export type HolisticPrefixOverride = 'auto' | 3 | 2 | 1;
+export type HolisticAsOverride = 'auto' | 'on' | 'off';
+
+export interface HolisticTargetState {
+  mode: HolisticTargetMode;
+  perfectionPct: number; // 1..100, default 70
+  prefixOverride: HolisticPrefixOverride;
+  asOverride: HolisticAsOverride;
+}
 
 export interface QuickTradeFilters {
   league: string;
@@ -333,6 +352,7 @@ export interface SavedPreset {
   countGroupMins?: CountGroupMins;
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
+  holisticTarget?: HolisticTargetState;
   tradeUrl: string;
 }
 
@@ -440,5 +460,13 @@ export interface Poe2TradePayload {
       };
     };
   };
-  sort: { 'statgroup.0': 'desc' } | { price: 'asc' };
+  sort:
+    | { 'statgroup.0': 'desc' }
+    | { price: 'asc' }
+    | { ar: 'desc' }
+    | { ev: 'desc' }
+    | { es: 'desc' }
+    | { pdps: 'desc' }
+    | { edps: 'desc' }
+    | { dps: 'desc' };
 }

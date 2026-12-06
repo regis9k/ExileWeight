@@ -29,6 +29,7 @@ import {
   DefenseSubtype,
   FolderColorId,
   FolderIconId,
+  HolisticTargetState,
   ItemCategoryMeta,
   ManualStatMappings,
   ModDatabase,
@@ -154,10 +155,20 @@ import {
   ParsedPoe2Item,
   looksLikePoe2ItemText,
 } from './utils/itemClipboardParser';
+import {
+  DEFAULT_HOLISTIC_TARGET,
+  EquipmentFilterField,
+  adaptHolisticModeForContext,
+  adaptSortOptionForContext,
+  applyHolisticEquipmentOverrides,
+  calculateHolisticTarget,
+  normalizeHolisticTarget,
+} from './utils/holisticEngine';
 import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
 import { BaseTypeDropdown } from './components/BaseTypeDropdown';
 import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
+import { HolisticTargetBar } from './components/HolisticTargetBar';
 import { ImportBackupModal } from './components/ImportBackupModal';
 import { ModListSections } from './components/ModListSections';
 import { PasteItemModal } from './components/PasteItemModal';
@@ -267,6 +278,9 @@ export default function App() {
   const [countGroupMins, setCountGroupMins] = useState<CountGroupMins>({});
   const [thresholdSettings, setThresholdSettings] = useState<ThresholdSettings>(
     DEFAULT_THRESHOLD_SETTINGS
+  );
+  const [holisticTarget, setHolisticTarget] = useState<HolisticTargetState>(
+    DEFAULT_HOLISTIC_TARGET
   );
   const [quickFilters, setQuickFilters] = useState<QuickTradeFilters>(() => ({
     ...DEFAULT_QUICK_FILTERS,
@@ -571,13 +585,30 @@ export default function App() {
     setSelectedMods(resolvedSelections);
     setCountGroupMins(normalizeCountGroupMins(pendingSharedSetup.countGroupMins));
     setThresholdSettings({ ...pendingSharedSetup.threshold });
-    setQuickFilters((prev) =>
-      normalizeQuickTradeFilters({
+    const restoredHolistic = normalizeHolisticTarget(pendingSharedSetup.holisticTarget);
+    setHolisticTarget({
+      ...restoredHolistic,
+      mode: adaptHolisticModeForContext(
+        restoredHolistic.mode,
+        targetCategory,
+        pendingSharedSetup.defenseSubtype
+      ),
+    });
+    setQuickFilters((prev) => {
+      const merged = normalizeQuickTradeFilters({
         ...prev,
         ...pendingSharedSetup.filters,
         league: pendingSharedSetup.filters.league || prev.league,
-      })
-    );
+      });
+      return {
+        ...merged,
+        sort: adaptSortOptionForContext(
+          merged.sort,
+          targetCategory,
+          pendingSharedSetup.defenseSubtype
+        ),
+      };
+    });
     setSearchQuery('');
     setSharedSetupBannerVisible(true);
     setPendingSharedSetup(null);
@@ -1052,6 +1083,58 @@ export default function App() {
     );
   }, [mappedSelectedEntries, thresholdSettings]);
 
+  // Holistic Defence & Weapon DPS Target ceiling calculation (pure, memoized, zero tradeStats scans)
+  const categoryBases = useMemo(
+    () => database.basesByCategory?.[activeCategory.id] ?? [],
+    [database.basesByCategory, activeCategory.id]
+  );
+
+  const holisticResult = useMemo(
+    () =>
+      calculateHolisticTarget({
+        categoryId: activeCategory.id,
+        defenseSubtype,
+        selectedBaseType: baseType,
+        maxIlvl,
+        maxReqLvl: quickFilters.maxReqLvl,
+        categoryBases,
+        categoryMods,
+        selectedMods,
+        modMap: categoryModById,
+        countGroupMins,
+        openPrefix: quickFilters.openPrefix,
+        openSuffix: quickFilters.openSuffix,
+        targetMatchedMods: thresholdSettings.targetMatchedMods,
+        state: holisticTarget,
+      }),
+    [
+      activeCategory.id,
+      defenseSubtype,
+      baseType,
+      maxIlvl,
+      quickFilters.maxReqLvl,
+      quickFilters.openPrefix,
+      quickFilters.openSuffix,
+      categoryBases,
+      categoryMods,
+      selectedMods,
+      categoryModById,
+      countGroupMins,
+      thresholdSettings.targetMatchedMods,
+      holisticTarget,
+    ]
+  );
+
+  const effectiveQuickFilters = useMemo(
+    () => applyHolisticEquipmentOverrides(quickFilters, holisticResult.equipmentOverrides),
+    [quickFilters, holisticResult.equipmentOverrides]
+  );
+
+  const holisticAutoFields = useMemo(
+    () => new Set(Object.keys(holisticResult.equipmentOverrides) as EquipmentFilterField[]),
+    [holisticResult.equipmentOverrides]
+  );
+
   // PoE 2 Trade Payload & Direct URL
   const tradePayload = useMemo(() => {
     return buildTradePayload({
@@ -1063,7 +1146,7 @@ export default function App() {
       notFilters: constraintGroupData.notFilters,
       countGroups: constraintGroupData.countGroups,
       minWeightSum: thresholdCalc.effectiveMin,
-      filters: quickFilters,
+      filters: effectiveQuickFilters,
       emptyPrefixStatId: database.emptyPrefixStatId,
       emptySuffixStatId: database.emptySuffixStatId,
     });
@@ -1073,14 +1156,14 @@ export default function App() {
     deduplicatedTradeFilters,
     constraintGroupData,
     thresholdCalc.effectiveMin,
-    quickFilters,
+    effectiveQuickFilters,
     database.emptyPrefixStatId,
     database.emptySuffixStatId,
   ]);
 
   const tradeUrl = useMemo(() => {
-    return buildTradeUrl(quickFilters.league, tradePayload);
-  }, [quickFilters.league, tradePayload]);
+    return buildTradeUrl(effectiveQuickFilters.league, tradePayload);
+  }, [effectiveQuickFilters.league, tradePayload]);
 
   const activeMappedCount = mappedSelectedEntries.length + constraintGroupData.filterOnlyCount;
 
@@ -1097,10 +1180,23 @@ export default function App() {
     setSelectedMods([]);
     setCountGroupMins({});
     setSearchQuery('');
+    setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
+    setQuickFilters((prev) => ({
+      ...prev,
+      sort: adaptSortOptionForContext(prev.sort, newCategoryId, defenseSubtype),
+    }));
   };
 
   const handleDefenseSubtypeChange = (nextDefense: DefenseSubtype) => {
     setDefenseSubtype(nextDefense);
+    setHolisticTarget((prev) => ({
+      ...prev,
+      mode: adaptHolisticModeForContext(prev.mode, activeCategory.id, nextDefense),
+    }));
+    setQuickFilters((prev) => ({
+      ...prev,
+      sort: adaptSortOptionForContext(prev.sort, activeCategory.id, nextDefense),
+    }));
     if (baseType && nextDefense !== 'all') {
       const matching = filterBaseItemsForCategory(
         database.basesByCategory?.[activeCategory.id],
@@ -1124,9 +1220,15 @@ export default function App() {
     setBaseType(plan.targetBaseType);
     setSelectedMods(plan.selectedMods);
     setCountGroupMins({});
+    setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
     setQuickFilters((prev) => ({
       ...prev,
       minSockets: plan.targetMinSockets,
+      sort: adaptSortOptionForContext(
+        prev.sort,
+        plan.targetCategoryId,
+        plan.targetDefenseSubtype
+      ),
     }));
     setThresholdSettings((prev) => ({
       ...prev,
@@ -1255,6 +1357,7 @@ export default function App() {
     setSelectedMods([]);
     setCountGroupMins({});
     setThresholdSettings(DEFAULT_THRESHOLD_SETTINGS);
+    setHolisticTarget(DEFAULT_HOLISTIC_TARGET);
     setQuickFilters((prev) => ({
       ...DEFAULT_QUICK_FILTERS,
       league: prev.league,
@@ -1536,6 +1639,7 @@ export default function App() {
       ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
       threshold: { ...thresholdSettings },
       filters: { ...quickFilters },
+      ...(holisticTarget.mode !== 'off' ? { holisticTarget: { ...holisticTarget } } : {}),
       tradeUrl,
     };
     setPresets((prev) => {
@@ -1568,6 +1672,9 @@ export default function App() {
       manualMappings
     );
 
+    const restoredHolistic = normalizeHolisticTarget(preset.holisticTarget);
+    const normalizedFilters = normalizeQuickTradeFilters(preset.filters);
+
     setCategoryId(preset.categoryId);
     setDefenseSubtype(preset.defenseSubtype);
     setBaseType(preset.baseType ?? '');
@@ -1575,7 +1682,22 @@ export default function App() {
     setSelectedMods(resolvedSelections);
     setCountGroupMins(normalizeCountGroupMins(preset.countGroupMins));
     setThresholdSettings({ ...preset.threshold });
-    setQuickFilters(normalizeQuickTradeFilters(preset.filters));
+    setHolisticTarget({
+      ...restoredHolistic,
+      mode: adaptHolisticModeForContext(
+        restoredHolistic.mode,
+        preset.categoryId,
+        preset.defenseSubtype
+      ),
+    });
+    setQuickFilters({
+      ...normalizedFilters,
+      sort: adaptSortOptionForContext(
+        normalizedFilters.sort,
+        preset.categoryId,
+        preset.defenseSubtype
+      ),
+    });
     setSearchQuery('');
     setSharedSetupBannerVisible(false);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -1648,6 +1770,7 @@ export default function App() {
               countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
               threshold: { ...thresholdSettings },
               filters: { ...quickFilters },
+              holisticTarget: holisticTarget.mode !== 'off' ? { ...holisticTarget } : undefined,
               tradeUrl,
             }
           : p
@@ -1724,6 +1847,7 @@ export default function App() {
       manualMappings,
       threshold: thresholdSettings,
       filters: quickFilters,
+      holisticTarget,
     });
     const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
     try {
@@ -2368,6 +2492,19 @@ export default function App() {
                 </div>
               </section>
 
+              {/* Holistic Defence / Weapon DPS Target Bar (between Category/Defense Base card & Selected Mods) */}
+              <HolisticTargetBar
+                state={holisticTarget}
+                result={holisticResult}
+                onChange={(patch) =>
+                  setHolisticTarget((prev) => ({ ...prev, ...patch }))
+                }
+                onExcludeLocalMods={(modIds) => {
+                  const toRemove = new Set(modIds);
+                  setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
+                }}
+              />
+
               {/* Compact Selected Mods Strip */}
               <SelectedModsStrip
                 selectedItems={resolvedSelectedMods}
@@ -2402,6 +2539,7 @@ export default function App() {
                 selectedMap={selectedMap}
                 manualMappings={manualMappings}
                 vmaxOverrides={vmaxOverrides}
+                holisticLocalModIds={holisticResult.isActive ? holisticResult.localModIds : undefined}
                 onToggleMod={handleToggleMod}
                 onMultiplierChange={handleMultiplierChange}
                 onCycleMode={handleCycleModMode}
@@ -2428,6 +2566,8 @@ export default function App() {
         >
           <TradeFiltersPanel
             category={activeCategory}
+            defenseSubtype={defenseSubtype}
+            holisticAutoFields={holisticAutoFields}
             maxIlvl={maxIlvl}
             mappedSelectedCount={activeMappedCount}
             weightedModCount={mappedSelectedEntries.length}
@@ -2438,7 +2578,7 @@ export default function App() {
             totalSelectedCount={resolvedSelectedMods.length}
             thresholdSettings={thresholdSettings}
             thresholdCalc={thresholdCalc}
-            filters={quickFilters}
+            filters={effectiveQuickFilters}
             availableLeagues={availableLeagues}
             isRefreshingLeagues={isRefreshingLeagues}
             leagueFeedback={leagueFeedback}
@@ -2451,6 +2591,13 @@ export default function App() {
             }
             onCountGroupMinChange={handleCountGroupMinChange}
             onFiltersChange={(patch) => {
+              // If user manually edits an equipment field driven by Holistic Target, release Holistic cleanly
+              const editedAutoField = (Object.keys(patch) as EquipmentFilterField[]).some((k) =>
+                holisticAutoFields.has(k)
+              );
+              if (editedAutoField) {
+                setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
+              }
               setQuickFilters((prev) => ({ ...prev, ...patch }));
               if ('maxReqLvl' in patch) {
                 const nextRawLvl = patch.maxReqLvl ?? '';

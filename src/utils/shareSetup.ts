@@ -1,6 +1,10 @@
 import {
   CountGroupMins,
   DefenseSubtype,
+  HolisticAsOverride,
+  HolisticPrefixOverride,
+  HolisticTargetMode,
+  HolisticTargetState,
   ManualStatMappings,
   ModConstraintMode,
   ModDefinition,
@@ -8,6 +12,7 @@ import {
   SelectedModConfig,
   ThresholdSettings,
 } from '../types/poe2';
+import { normalizeHolisticTarget } from './holisticEngine';
 import {
   DEFAULT_MAX_ILVL,
   DEFAULT_QUICK_FILTERS,
@@ -55,6 +60,7 @@ export interface SharedSetupState {
   countGroupMins: CountGroupMins;
   threshold: ThresholdSettings;
   filters: Partial<QuickTradeFilters>;
+  holisticTarget: HolisticTargetState;
 }
 
 type CompactModModeToken = 0 | 1 | 'n' | 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6';
@@ -72,6 +78,8 @@ interface CompactSharedPayloadV1 {
   // [targetMatchedMods, targetPerfectionPct, manualMinOverride, isMinCleared(0|1)]
   t: [number, number, string, 0 | 1];
   f: Partial<QuickTradeFilters>;
+  // Optional Holistic Target tuple: [mode, perfectionPct, prefixOverride, asOverride]
+  h?: [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride];
 }
 
 function toBase64Url(input: string): string {
@@ -150,9 +158,11 @@ export function encodeSharedSetupToHash(input: {
   manualMappings: ManualStatMappings;
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
+  holisticTarget?: HolisticTargetState;
 }): string {
   const cleanBaseType = (input.baseType ?? '').trim();
   const cleanCountMins = normalizeCountGroupMins(input.countGroupMins);
+  const cleanHolistic = normalizeHolisticTarget(input.holisticTarget);
   const payload: CompactSharedPayloadV1 = {
     v: 1,
     c: input.categoryId,
@@ -199,6 +209,16 @@ export function encodeSharedSetupToHash(input: {
       input.threshold.isMinCleared ? 1 : 0,
     ],
     f: compactQuickFilters(input.filters),
+    ...(cleanHolistic.mode !== 'off'
+      ? {
+          h: [
+            cleanHolistic.mode,
+            cleanHolistic.perfectionPct,
+            cleanHolistic.prefixOverride,
+            cleanHolistic.asOverride,
+          ] as [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride],
+        }
+      : {}),
   };
 
   return `${SHARE_HASH_PREFIX}${toBase64Url(JSON.stringify(payload))}`;
@@ -289,6 +309,15 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
 
     const baseType = typeof parsed.b === 'string' ? parsed.b.trim() : '';
     const countGroupMins = normalizeCountGroupMins(parsed.g);
+    const rawH = Array.isArray(parsed.h) ? parsed.h : null;
+    const holisticTarget = rawH
+      ? normalizeHolisticTarget({
+          mode: rawH[0] as HolisticTargetMode,
+          perfectionPct: typeof rawH[1] === 'number' ? rawH[1] : undefined,
+          prefixOverride: rawH[2] as HolisticPrefixOverride,
+          asOverride: rawH[3] as HolisticAsOverride,
+        })
+      : normalizeHolisticTarget(null);
 
     return {
       categoryId: parsed.c.trim(),
@@ -299,6 +328,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       countGroupMins,
       threshold,
       filters,
+      holisticTarget,
     };
   } catch {
     return null;

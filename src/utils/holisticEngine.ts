@@ -1,0 +1,1570 @@
+import { POE2_CATEGORIES, isArmourDefenseCategory, isAttackWeaponCategory } from '../data/categories';
+import {
+  BaseItemEntry,
+  BaseStatRange,
+  CountGroupMins,
+  DefenseSubtype,
+  HolisticAsOverride,
+  HolisticPrefixOverride,
+  HolisticTargetMode,
+  HolisticTargetState,
+  ModDefinition,
+  QuickTradeFilters,
+  SelectedModConfig,
+  SortOption,
+} from '../types/poe2';
+import { resolveModConstraintMode } from './modConstraintMode';
+
+const CATEGORY_BY_ID = new Map(POE2_CATEGORIES.map((c) => [c.id, c]));
+
+export type HolisticKind = 'defence' | 'weapon' | null;
+export type DefenseStatKey = 'ar' | 'ev' | 'es';
+export type EquipmentFilterField =
+  | 'minArmour'
+  | 'minEvasion'
+  | 'minEnergyShield'
+  | 'minPdps'
+  | 'minEdps'
+  | 'minDps';
+
+export const DEFAULT_HOLISTIC_TARGET: HolisticTargetState = {
+  mode: 'off',
+  perfectionPct: 70,
+  prefixOverride: 'auto',
+  asOverride: 'auto',
+};
+
+const VALID_HOLISTIC_MODES = new Set<HolisticTargetMode>([
+  'off',
+  'ar',
+  'ev',
+  'es',
+  'both',
+  'pdps',
+  'edps',
+  'dps',
+]);
+
+const VALID_PREFIX_OVERRIDES = new Set<HolisticPrefixOverride>(['auto', 3, 2, 1]);
+const VALID_AS_OVERRIDES = new Set<HolisticAsOverride>(['auto', 'on', 'off']);
+
+export function normalizeHolisticTarget(
+  raw?: Partial<HolisticTargetState> | null
+): HolisticTargetState {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_HOLISTIC_TARGET };
+  const mode: HolisticTargetMode =
+    typeof raw.mode === 'string' && VALID_HOLISTIC_MODES.has(raw.mode as HolisticTargetMode)
+      ? (raw.mode as HolisticTargetMode)
+      : 'off';
+  const pctNum = typeof raw.perfectionPct === 'number' && Number.isFinite(raw.perfectionPct)
+    ? Math.round(raw.perfectionPct)
+    : DEFAULT_HOLISTIC_TARGET.perfectionPct;
+  const perfectionPct = Math.max(1, Math.min(100, pctNum));
+  const prefixOverride: HolisticPrefixOverride = VALID_PREFIX_OVERRIDES.has(
+    raw.prefixOverride as HolisticPrefixOverride
+  )
+    ? (raw.prefixOverride as HolisticPrefixOverride)
+    : 'auto';
+  const asOverride: HolisticAsOverride = VALID_AS_OVERRIDES.has(
+    raw.asOverride as HolisticAsOverride
+  )
+    ? (raw.asOverride as HolisticAsOverride)
+    : 'auto';
+
+  return { mode, perfectionPct, prefixOverride, asOverride };
+}
+
+export function getHolisticKind(categoryId: string): HolisticKind {
+  const meta = CATEGORY_BY_ID.get(categoryId);
+  if (!meta) return null;
+  if (isArmourDefenseCategory(meta)) return 'defence';
+  if (isAttackWeaponCategory(meta)) return 'weapon';
+  return null;
+}
+
+export function getEffectiveDefenseStats(
+  categoryId: string,
+  defenseSubtype: DefenseSubtype
+): DefenseStatKey[] {
+  if (categoryId === 'armour.focus') return ['es'];
+  if (categoryId === 'armour.buckler') return ['ev'];
+  switch (defenseSubtype) {
+    case 'str':
+      return ['ar'];
+    case 'dex':
+      return ['ev'];
+    case 'int':
+      return ['es'];
+    case 'str_dex':
+      return ['ar', 'ev'];
+    case 'str_int':
+      return ['ar', 'es'];
+    case 'dex_int':
+      return ['ev', 'es'];
+    case 'all':
+    default:
+      return ['ar', 'ev', 'es'];
+  }
+}
+
+export function getAvailableHolisticModes(
+  categoryId: string,
+  defenseSubtype: DefenseSubtype
+): Exclude<HolisticTargetMode, 'off'>[] {
+  const kind = getHolisticKind(categoryId);
+  if (kind === 'weapon') return ['pdps', 'edps', 'dps'];
+  if (kind === 'defence') {
+    const stats = getEffectiveDefenseStats(categoryId, defenseSubtype);
+    if (stats.length === 2) {
+      return ['both', stats[0], stats[1]];
+    }
+    return stats;
+  }
+  return [];
+}
+
+export function getDefaultActiveHolisticMode(
+  categoryId: string,
+  defenseSubtype: DefenseSubtype
+): Exclude<HolisticTargetMode, 'off'> | null {
+  const modes = getAvailableHolisticModes(categoryId, defenseSubtype);
+  return modes.length > 0 ? modes[0] : null;
+}
+
+export function adaptHolisticModeForContext(
+  currentMode: HolisticTargetMode,
+  categoryId: string,
+  defenseSubtype: DefenseSubtype,
+  preserveAcrossCategorySwitch = false
+): HolisticTargetMode {
+  if (currentMode === 'off') return 'off';
+  const available = getAvailableHolisticModes(categoryId, defenseSubtype);
+  if (available.length === 0) return 'off';
+
+  const isCurrentDefence =
+    currentMode === 'ar' ||
+    currentMode === 'ev' ||
+    currentMode === 'es' ||
+    currentMode === 'both';
+  const isCurrentWeapon =
+    currentMode === 'pdps' || currentMode === 'edps' || currentMode === 'dps';
+  const kind = getHolisticKind(categoryId);
+
+  if (kind === 'defence' && !isCurrentDefence) {
+    return preserveAcrossCategorySwitch ? available[0] : 'off';
+  }
+  if (kind === 'weapon' && !isCurrentWeapon) {
+    return preserveAcrossCategorySwitch ? available[0] : 'off';
+  }
+  if (available.includes(currentMode as Exclude<HolisticTargetMode, 'off'>)) {
+    return currentMode;
+  }
+  return available[0];
+}
+
+export function getAvailableSortOptions(
+  categoryId: string,
+  defenseSubtype: DefenseSubtype
+): SortOption[] {
+  const base: SortOption[] = ['weight_desc', 'price_asc'];
+  const kind = getHolisticKind(categoryId);
+  if (kind === 'weapon') {
+    return [...base, 'pdps_desc', 'edps_desc', 'dps_desc'];
+  }
+  if (kind === 'defence') {
+    const stats = getEffectiveDefenseStats(categoryId, defenseSubtype);
+    const statSorts: SortOption[] = stats.map((s) =>
+      s === 'ar' ? 'ar_desc' : s === 'ev' ? 'ev_desc' : 'es_desc'
+    );
+    return [...base, ...statSorts];
+  }
+  return base;
+}
+
+export function adaptSortOptionForContext(
+  currentSort: SortOption,
+  categoryId: string,
+  defenseSubtype: DefenseSubtype
+): SortOption {
+  const available = getAvailableSortOptions(categoryId, defenseSubtype);
+  return available.includes(currentSort) ? currentSort : 'weight_desc';
+}
+
+export function getDefenseStatShortLabel(stat: DefenseStatKey): string {
+  return stat === 'ar' ? 'AR' : stat === 'ev' ? 'EV' : 'ES';
+}
+
+export function getDefenseStatFullLabel(stat: DefenseStatKey): string {
+  return stat === 'ar' ? 'Armour' : stat === 'ev' ? 'Evasion' : 'ES';
+}
+
+export function getHolisticModeLabel(mode: HolisticTargetMode): string {
+  switch (mode) {
+    case 'ar':
+      return 'Armour';
+    case 'ev':
+      return 'Evasion';
+    case 'es':
+      return 'ES';
+    case 'both':
+      return 'Both';
+    case 'pdps':
+      return 'pDPS';
+    case 'edps':
+      return 'eDPS';
+    case 'dps':
+      return 'Total DPS';
+    default:
+      return 'Off';
+  }
+}
+
+export function getHolisticModeShortLabel(mode: HolisticTargetMode): string {
+  switch (mode) {
+    case 'ar':
+      return 'AR';
+    case 'ev':
+      return 'EV';
+    case 'es':
+      return 'ES';
+    case 'both':
+      return 'Both';
+    case 'pdps':
+      return 'pDPS';
+    case 'edps':
+      return 'eDPS';
+    case 'dps':
+      return 'DPS';
+    default:
+      return 'Off';
+  }
+}
+
+// ============================================================================
+// Local Mod Classification & T1 Value Extraction
+// ============================================================================
+
+export interface DefencePrefixContribution {
+  modId: string;
+  group: string;
+  flatAr: number;
+  flatEv: number;
+  flatEs: number;
+  incAr: number;
+  incEv: number;
+  incEs: number;
+  touchesAr: boolean;
+  touchesEv: boolean;
+  touchesEs: boolean;
+}
+
+export type WeaponLocalRole =
+  | 'flatPhys'
+  | 'incPhys'
+  | 'hybridPhys'
+  | 'flatFire'
+  | 'flatCold'
+  | 'flatLight'
+  | 'incAS';
+
+export interface WeaponLocalContribution {
+  modId: string;
+  group: string;
+  role: WeaponLocalRole;
+  value: number; // avg damage for flats, max % for incPhys/hybridPhys/incAS
+}
+
+function stripLocalMarker(text: string): string {
+  return text.replace(/\s*\(local\)\s*$/i, '').replace(/\s+/g, ' ').trim();
+}
+
+function getModLines(mod: ModDefinition): string[] {
+  if (mod.statTexts && mod.statTexts.length > 0) {
+    return mod.statTexts.map(stripLocalMarker).filter(Boolean);
+  }
+  return mod.text
+    .split(/\s*\/\s*/)
+    .map(stripLocalMarker)
+    .filter(Boolean);
+}
+
+function getBestEligibleTier(mod: ModDefinition, maxIlvl: number) {
+  const eligible = mod.tiers.filter((t) => t.requiredLevel <= maxIlvl);
+  if (eligible.length === 0) return null;
+  // Tiers are ordered T1 first (highest roll), pick highest value / lowest tierNumber
+  let best = eligible[0];
+  for (let i = 1; i < eligible.length; i++) {
+    const cur = eligible[i];
+    if (cur.tierNumber < best.tierNumber) {
+      best = cur;
+    } else if (cur.tierNumber === best.tierNumber && cur.requiredLevel > best.requiredLevel) {
+      best = cur;
+    }
+  }
+  return best;
+}
+
+function countPlaceholders(line: string): number {
+  const matches = line.match(/#/g);
+  return matches ? matches.length : 1;
+}
+
+const DISQUALIFYING_DEFENCE_LINE_RE =
+  /\b(life|mana|stun|thorns|block|rarity|light radius|spirit|accuracy|damage|attacks|spells|minions|from equipped|while|if you|recently|attribute|strength|dexterity|intelligence|resistance|movement)\b/i;
+
+const FLAT_AR_RE = /^\+?#\s+to\s+armour$/i;
+const FLAT_EV_RE = /^\+?#\s+to\s+evasion(?:\s+rating)?$/i;
+const FLAT_ES_RE = /^\+?#\s+to\s+(?:maximum\s+)?energy\s+shield$/i;
+const FLAT_AR_EV_RE = /^\+?#\s+to\s+armour\s+and\s+evasion(?:\s+rating)?$/i;
+const FLAT_AR_ES_RE = /^\+?#\s+to\s+armour\s+and\s+(?:maximum\s+)?energy\s+shield$/i;
+const FLAT_EV_ES_RE = /^\+?#\s+to\s+evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i;
+
+const INC_AR_RE = /^#%\s+increased\s+armour$/i;
+const INC_EV_RE = /^#%\s+increased\s+evasion(?:\s+rating)?$/i;
+const INC_ES_RE = /^#%\s+increased\s+(?:maximum\s+)?energy\s+shield$/i;
+const INC_AR_EV_RE = /^#%\s+increased\s+armour\s+and\s+evasion(?:\s+rating)?$/i;
+const INC_AR_ES_RE = /^#%\s+increased\s+armour\s+and\s+(?:maximum\s+)?energy\s+shield$/i;
+const INC_EV_ES_RE = /^#%\s+increased\s+evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i;
+const INC_ALL_DEF_RE =
+  /^#%\s+increased\s+armour,\s*evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i;
+
+/**
+ * Classifies a BASE MODS prefix on a defence item into its local Armour / Evasion / ES
+ * contribution at `maxIlvl`. Explicitly ignores Life, Mana, and Stun hybrid mods.
+ */
+export function classifyDefenceLocalPrefix(
+  mod: ModDefinition,
+  maxIlvl: number
+): DefencePrefixContribution | null {
+  if (mod.pool !== 'base' || mod.affixType !== 'prefix') return null;
+
+  const lines = getModLines(mod);
+  if (lines.length === 0) return null;
+
+  const tier = getBestEligibleTier(mod, maxIlvl);
+  if (!tier || tier.values.length === 0) return null;
+
+  let flatAr = 0;
+  let flatEv = 0;
+  let flatEs = 0;
+  let incAr = 0;
+  let incEv = 0;
+  let incEs = 0;
+  let valueIdx = 0;
+
+  for (const line of lines) {
+    if (DISQUALIFYING_DEFENCE_LINE_RE.test(line)) {
+      return null;
+    }
+    const placeholders = countPlaceholders(line);
+    const valObj = tier.values[Math.min(valueIdx, tier.values.length - 1)];
+    const val = Math.max(0, valObj?.max ?? 0);
+    valueIdx += Math.max(1, placeholders);
+
+    if (FLAT_AR_RE.test(line)) {
+      flatAr += val;
+    } else if (FLAT_EV_RE.test(line)) {
+      flatEv += val;
+    } else if (FLAT_ES_RE.test(line)) {
+      flatEs += val;
+    } else if (FLAT_AR_EV_RE.test(line)) {
+      flatAr += val;
+      flatEv += val;
+    } else if (FLAT_AR_ES_RE.test(line)) {
+      flatAr += val;
+      flatEs += val;
+    } else if (FLAT_EV_ES_RE.test(line)) {
+      flatEv += val;
+      flatEs += val;
+    } else if (INC_AR_RE.test(line)) {
+      incAr += val;
+    } else if (INC_EV_RE.test(line)) {
+      incEv += val;
+    } else if (INC_ES_RE.test(line)) {
+      incEs += val;
+    } else if (INC_AR_EV_RE.test(line)) {
+      incAr += val;
+      incEv += val;
+    } else if (INC_AR_ES_RE.test(line)) {
+      incAr += val;
+      incEs += val;
+    } else if (INC_EV_ES_RE.test(line)) {
+      incEv += val;
+      incEs += val;
+    } else if (INC_ALL_DEF_RE.test(line)) {
+      incAr += val;
+      incEv += val;
+      incEs += val;
+    } else {
+      // Any unknown secondary stat (e.g. light radius, life, mana, stun) disqualifies pure-defence ceiling
+      return null;
+    }
+  }
+
+  const touchesAr = flatAr > 0 || incAr > 0;
+  const touchesEv = flatEv > 0 || incEv > 0;
+  const touchesEs = flatEs > 0 || incEs > 0;
+  if (!touchesAr && !touchesEv && !touchesEs) return null;
+
+  return {
+    modId: mod.id,
+    group: mod.group || mod.id,
+    flatAr,
+    flatEv,
+    flatEs,
+    incAr,
+    incEv,
+    incEs,
+    touchesAr,
+    touchesEv,
+    touchesEs,
+  };
+}
+
+const DISQUALIFYING_WEAPON_LINE_RE =
+  /\b(to attacks|to spells|with bows|with maces|with swords|with axes|with spears|with crossbows|with quarterstaves|while|if you|recently|minions|as extra|elemental damage with|critical|chaos)\b/i;
+
+const WEAPON_FLAT_PHYS_RE = /^adds\s+#\s+to\s+#\s+physical\s+damage$/i;
+const WEAPON_FLAT_FIRE_RE = /^adds\s+#\s+to\s+#\s+fire\s+damage$/i;
+const WEAPON_FLAT_COLD_RE = /^adds\s+#\s+to\s+#\s+cold\s+damage$/i;
+const WEAPON_FLAT_LIGHT_RE = /^adds\s+#\s+to\s+#\s+lightning\s+damage$/i;
+const WEAPON_INC_PHYS_RE = /^#%\s+increased\s+physical\s+damage$/i;
+const WEAPON_ACCURACY_RE = /^\+?#\s+to\s+accuracy\s+rating$/i;
+const WEAPON_INC_AS_RE = /^#%\s+increased\s+attack\s+speed$/i;
+
+/**
+ * Classifies a BASE MODS weapon affix into its local DPS role at `maxIlvl`.
+ */
+export function classifyWeaponLocalMod(
+  mod: ModDefinition,
+  maxIlvl: number
+): WeaponLocalContribution | null {
+  if (mod.pool !== 'base') return null;
+
+  const lines = getModLines(mod);
+  if (lines.length === 0) return null;
+
+  const tier = getBestEligibleTier(mod, maxIlvl);
+  if (!tier || tier.values.length === 0) return null;
+
+  if (mod.affixType === 'suffix') {
+    if (lines.length !== 1) return null;
+    const line = lines[0];
+    if (DISQUALIFYING_WEAPON_LINE_RE.test(line)) return null;
+    if (WEAPON_INC_AS_RE.test(line)) {
+      const val = Math.max(0, tier.values[0]?.max ?? 0);
+      if (val <= 0) return null;
+      return {
+        modId: mod.id,
+        group: mod.group || mod.id,
+        role: 'incAS',
+        value: val,
+      };
+    }
+    return null;
+  }
+
+  if (mod.affixType !== 'prefix') return null;
+
+  if (lines.length === 1) {
+    const line = lines[0];
+    if (DISQUALIFYING_WEAPON_LINE_RE.test(line)) return null;
+
+    const rangeAvg =
+      tier.values.length >= 2
+        ? (Math.max(0, tier.values[0].max) + Math.max(0, tier.values[1].max)) / 2
+        : Math.max(0, tier.values[0]?.max ?? 0);
+
+    if (WEAPON_FLAT_PHYS_RE.test(line) && rangeAvg > 0) {
+      return { modId: mod.id, group: mod.group || mod.id, role: 'flatPhys', value: rangeAvg };
+    }
+    if (WEAPON_FLAT_FIRE_RE.test(line) && rangeAvg > 0) {
+      return { modId: mod.id, group: mod.group || mod.id, role: 'flatFire', value: rangeAvg };
+    }
+    if (WEAPON_FLAT_COLD_RE.test(line) && rangeAvg > 0) {
+      return { modId: mod.id, group: mod.group || mod.id, role: 'flatCold', value: rangeAvg };
+    }
+    if (WEAPON_FLAT_LIGHT_RE.test(line) && rangeAvg > 0) {
+      return { modId: mod.id, group: mod.group || mod.id, role: 'flatLight', value: rangeAvg };
+    }
+    if (WEAPON_INC_PHYS_RE.test(line)) {
+      const val = Math.max(0, tier.values[0]?.max ?? 0);
+      if (val > 0) {
+        return { modId: mod.id, group: mod.group || mod.id, role: 'incPhys', value: val };
+      }
+    }
+    return null;
+  }
+
+  // Hybrid % Increased Physical Damage + Accuracy Rating
+  if (lines.length === 2) {
+    let physLineIdx = -1;
+    let hasAccuracy = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (DISQUALIFYING_WEAPON_LINE_RE.test(lines[i])) return null;
+      if (WEAPON_INC_PHYS_RE.test(lines[i])) physLineIdx = i;
+      else if (WEAPON_ACCURACY_RE.test(lines[i])) hasAccuracy = true;
+    }
+    if (physLineIdx >= 0 && hasAccuracy) {
+      let valIdx = 0;
+      for (let i = 0; i < physLineIdx; i++) {
+        valIdx += Math.max(1, countPlaceholders(lines[i]));
+      }
+      const val = Math.max(0, tier.values[Math.min(valIdx, tier.values.length - 1)]?.max ?? 0);
+      if (val > 0) {
+        return {
+          modId: mod.id,
+          group: mod.group || mod.id,
+          role: 'hybridPhys',
+          value: val,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns the set of BASE MODS IDs that belong to the currently active Holistic Target
+ * (used for slot-budget exclusion, `IN HOLISTIC` row badges, and `Exclude K local mods`).
+ */
+export function getActiveHolisticLocalModIds(
+  categoryMods: ModDefinition[],
+  categoryId: string,
+  defenseSubtype: DefenseSubtype,
+  mode: HolisticTargetMode,
+  maxIlvl: number,
+  includeWeaponAs: boolean
+): Set<string> {
+  const result = new Set<string>();
+  if (mode === 'off') return result;
+
+  const kind = getHolisticKind(categoryId);
+  if (kind === 'defence') {
+    const activeStats: DefenseStatKey[] =
+      mode === 'both'
+        ? getEffectiveDefenseStats(categoryId, defenseSubtype)
+        : mode === 'ar' || mode === 'ev' || mode === 'es'
+          ? [mode]
+          : [];
+    if (activeStats.length === 0) return result;
+
+    for (const mod of categoryMods) {
+      if (!isModAllowedForSubtype(mod, categoryId, defenseSubtype)) continue;
+      const contrib = classifyDefenceLocalPrefix(mod, maxIlvl);
+      if (!contrib) continue;
+      if (
+        (activeStats.includes('ar') && contrib.touchesAr) ||
+        (activeStats.includes('ev') && contrib.touchesEv) ||
+        (activeStats.includes('es') && contrib.touchesEs)
+      ) {
+        result.add(mod.id);
+      }
+    }
+    return result;
+  }
+
+  if (kind === 'weapon') {
+    for (const mod of categoryMods) {
+      const contrib = classifyWeaponLocalMod(mod, maxIlvl);
+      if (!contrib) continue;
+      if (contrib.role === 'incAS') {
+        if (includeWeaponAs) result.add(mod.id);
+        continue;
+      }
+      if (mode === 'pdps') {
+        if (
+          contrib.role === 'flatPhys' ||
+          contrib.role === 'incPhys' ||
+          contrib.role === 'hybridPhys'
+        ) {
+          result.add(mod.id);
+        }
+      } else if (mode === 'edps') {
+        if (
+          contrib.role === 'flatFire' ||
+          contrib.role === 'flatCold' ||
+          contrib.role === 'flatLight'
+        ) {
+          result.add(mod.id);
+        }
+      } else if (mode === 'dps') {
+        result.add(mod.id);
+      }
+    }
+  }
+
+  return result;
+}
+
+function isModAllowedForSubtype(
+  mod: ModDefinition,
+  categoryId: string,
+  defenseSubtype: DefenseSubtype
+): boolean {
+  if (!mod.defenseSubtypes || mod.defenseSubtypes.length === 0) return true;
+  if (categoryId === 'armour.focus') return mod.defenseSubtypes.includes('int');
+  if (categoryId === 'armour.buckler') return mod.defenseSubtypes.includes('dex');
+  if (defenseSubtype === 'all') return true;
+  return mod.defenseSubtypes.includes(defenseSubtype);
+}
+
+// ============================================================================
+// Conservative Local Slot Budget (`Auto` + Manual Override)
+// ============================================================================
+
+export interface LocalSlotBudgetInput {
+  selectedMods: SelectedModConfig[];
+  modMap: Map<string, ModDefinition>;
+  localModIds: Set<string>;
+  countGroupMins: CountGroupMins;
+  openPrefix: boolean;
+  openSuffix: boolean;
+  targetMatchedMods: number;
+  prefixOverride: HolisticPrefixOverride;
+  asOverride: HolisticAsOverride;
+}
+
+export interface LocalSlotBudgetResult {
+  hardPre: number;
+  softPre: number;
+  autoPrefixBudget: number; // 0..3
+  effectivePrefixBudget: number; // 0..3
+  hardSuf: number;
+  autoAsBudget: 0 | 1;
+  effectiveAsBudget: 0 | 1;
+}
+
+export function computeLocalSlotBudget(input: LocalSlotBudgetInput): LocalSlotBudgetResult {
+  const {
+    selectedMods,
+    modMap,
+    localModIds,
+    countGroupMins,
+    openPrefix,
+    openSuffix,
+    targetMatchedMods,
+    prefixOverride,
+    asOverride,
+  } = input;
+
+  let hardPre = openPrefix ? 1 : 0;
+  let hardSuf = openSuffix ? 1 : 0;
+  let hardNonPrefixCount = 0;
+  let wPre = 0;
+  let wOther = 0;
+
+  // Group non-local COUNT mods by group index
+  const countGroups = new Map<number, { prefixes: number; nonPrefixes: number; suffixes: number }>();
+
+  for (const cfg of selectedMods) {
+    const resolved = resolveModConstraintMode(cfg);
+    if (resolved.mode === 'not') continue; // NOT mods reserve 0 slots
+    if (localModIds.has(cfg.modId)) continue; // Ignore local mods belonging to active holistic target
+
+    const modDef = modMap.get(cfg.modId);
+    const isPseudo = cfg.modId.includes('::pseudo::') || Boolean(modDef?.isPseudo);
+    const isPrefix = !isPseudo && modDef?.affixType === 'prefix';
+    const isSuffix = !isPseudo && modDef?.affixType === 'suffix';
+
+    if (resolved.mode === 'req') {
+      if (isPrefix) {
+        hardPre += 1;
+      } else {
+        hardNonPrefixCount += 1;
+        if (isSuffix) hardSuf += 1;
+      }
+    } else if (resolved.mode === 'count') {
+      const grp = resolved.countGroup ?? 1;
+      const entry = countGroups.get(grp) ?? { prefixes: 0, nonPrefixes: 0, suffixes: 0 };
+      if (isPrefix) entry.prefixes += 1;
+      else entry.nonPrefixes += 1;
+      if (isSuffix) entry.suffixes += 1;
+      countGroups.set(grp, entry);
+    } else {
+      // mode === 'weighted'
+      if (cfg.multiplier > 0) {
+        if (isPrefix) wPre += 1;
+        else wOther += 1;
+      }
+    }
+  }
+
+  for (const [grp, entry] of countGroups.entries()) {
+    const groupMin = Math.max(1, countGroupMins[grp] ?? 1);
+    const forcedPrefixes = Math.min(entry.prefixes, Math.max(0, groupMin - entry.nonPrefixes));
+    const forcedSuffixes = Math.min(entry.suffixes, Math.max(0, groupMin - entry.prefixes));
+    hardPre += forcedPrefixes;
+    hardSuf += forcedSuffixes;
+    hardNonPrefixCount += Math.min(entry.nonPrefixes, groupMin);
+  }
+
+  const softPre = Math.max(0, Math.min(wPre, targetMatchedMods - wOther - hardNonPrefixCount));
+  const autoPrefixBudget = hardPre >= 3 ? 0 : Math.max(1, 3 - hardPre - softPre);
+  const effectivePrefixBudget =
+    prefixOverride === 'auto' ? autoPrefixBudget : prefixOverride;
+
+  const autoAsBudget: 0 | 1 = hardSuf >= 3 ? 0 : 1;
+  const effectiveAsBudget: 0 | 1 =
+    asOverride === 'auto' ? autoAsBudget : asOverride === 'on' ? 1 : 0;
+
+  return {
+    hardPre,
+    softPre,
+    autoPrefixBudget,
+    effectivePrefixBudget,
+    hardSuf,
+    autoAsBudget,
+    effectiveAsBudget,
+  };
+}
+
+// ============================================================================
+// Reference Base Selection & Exact 100% Ceiling Calculations (20% Q, 0 Runes)
+// ============================================================================
+
+function getBaseStatValue(range?: BaseStatRange): number {
+  if (!range) return 0;
+  return Math.max(0, range.max ?? range.min ?? 0);
+}
+
+function getBaseDefenceValue(base: BaseItemEntry, stat: DefenseStatKey): number {
+  if (!base.defences) return 0;
+  if (stat === 'ar') return getBaseStatValue(base.defences.armour);
+  if (stat === 'ev') return getBaseStatValue(base.defences.evasion);
+  return getBaseStatValue(base.defences.energyShield);
+}
+
+function getBaseRequiredLevel(base: BaseItemEntry): number {
+  return base.requirements?.level ?? base.dropLevel ?? 0;
+}
+
+function filterBasesByLevel(bases: BaseItemEntry[], maxReqLvl: string): BaseItemEntry[] {
+  const parsed = Number.parseInt(maxReqLvl.trim(), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return bases;
+  const filtered = bases.filter(
+    (b) => (b.dropLevel ?? 0) <= parsed && getBaseRequiredLevel(b) <= parsed
+  );
+  return filtered.length > 0 ? filtered : bases;
+}
+
+function getEligibleDefenceBasePool(
+  categoryBases: BaseItemEntry[],
+  categoryId: string,
+  defenseSubtype: DefenseSubtype,
+  mode: HolisticTargetMode,
+  selectedBaseType: string,
+  maxReqLvl: string
+): { candidates: BaseItemEntry[]; isExplicitBase: boolean } {
+  if (selectedBaseType) {
+    const found = categoryBases.find((b) => b.name === selectedBaseType);
+    if (found) return { candidates: [found], isExplicitBase: true };
+  }
+  if (categoryBases.length === 0) return { candidates: [], isExplicitBase: false };
+
+  let pool = categoryBases;
+  if (categoryId === 'armour.focus') {
+    const esBases = pool.filter((b) => getBaseDefenceValue(b, 'es') > 0);
+    if (esBases.length > 0) pool = esBases;
+  } else if (categoryId === 'armour.buckler') {
+    const evBases = pool.filter((b) => getBaseDefenceValue(b, 'ev') > 0);
+    if (evBases.length > 0) pool = evBases;
+  } else if (defenseSubtype !== 'all') {
+    const bySubtype = pool.filter((b) => b.defenseSubtype === defenseSubtype);
+    if (bySubtype.length > 0) {
+      pool = bySubtype;
+    } else {
+      const reqStats = getEffectiveDefenseStats(categoryId, defenseSubtype);
+      const byDef = pool.filter((b) => reqStats.every((s) => getBaseDefenceValue(b, s) > 0));
+      if (byDef.length > 0) pool = byDef;
+    }
+  } else if (mode === 'ar' || mode === 'ev' || mode === 'es') {
+    const byStat = pool.filter((b) => getBaseDefenceValue(b, mode) > 0);
+    if (byStat.length > 0) pool = byStat;
+  }
+
+  return { candidates: filterBasesByLevel(pool, maxReqLvl), isExplicitBase: false };
+}
+
+function getEligibleWeaponBasePool(
+  categoryBases: BaseItemEntry[],
+  selectedBaseType: string,
+  maxReqLvl: string
+): { candidates: BaseItemEntry[]; isExplicitBase: boolean } {
+  if (selectedBaseType) {
+    const found = categoryBases.find((b) => b.name === selectedBaseType);
+    if (found) return { candidates: [found], isExplicitBase: true };
+  }
+  const weaponBases = categoryBases.filter(
+    (b) => (b.weapon?.physMax ?? 0) > 0 && (b.weapon?.attacksPerSecond ?? 0) > 0
+  );
+  const pool = weaponBases.length > 0 ? weaponBases : categoryBases;
+  return { candidates: filterBasesByLevel(pool, maxReqLvl), isExplicitBase: false };
+}
+
+function generateCombinations<T>(items: T[], maxSize: number): T[][] {
+  const k = Math.min(maxSize, items.length);
+  if (k <= 0) return [[]];
+  const results: T[][] = [];
+  const current: T[] = [];
+
+  function backtrack(start: number, targetLen: number) {
+    if (current.length === targetLen) {
+      results.push([...current]);
+      return;
+    }
+    for (let i = start; i <= items.length - (targetLen - current.length); i++) {
+      current.push(items[i]);
+      backtrack(i + 1, targetLen);
+      current.pop();
+    }
+  }
+
+  backtrack(0, k);
+  return results;
+}
+
+function evalSingleDefenceAtScale(
+  baseVal: number,
+  flatVal: number,
+  incVal: number,
+  scale: number
+): number {
+  return Math.floor((baseVal + flatVal * scale) * (1 + (incVal * scale) / 100) * 1.2);
+}
+
+function solveRollQualityRatio(
+  targetFloor: number,
+  evalFn: (r: number) => number
+): { isAtOrBelowBase: boolean; ratio: number } {
+  const baseVal = evalFn(0);
+  const maxVal = evalFn(1);
+  if (targetFloor <= baseVal || maxVal <= baseVal) {
+    return { isAtOrBelowBase: true, ratio: 0 };
+  }
+  if (targetFloor >= maxVal) {
+    return { isAtOrBelowBase: false, ratio: 1 };
+  }
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) / 2;
+    if (evalFn(mid) < targetFloor) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return { isAtOrBelowBase: false, ratio: (lo + hi) / 2 };
+}
+
+// ============================================================================
+// Main Calculation Entrypoint
+// ============================================================================
+
+export interface HolisticCalculationInput {
+  categoryId: string;
+  defenseSubtype: DefenseSubtype;
+  selectedBaseType: string;
+  maxIlvl: number;
+  maxReqLvl: string;
+  categoryBases: BaseItemEntry[];
+  categoryMods: ModDefinition[];
+  selectedMods: SelectedModConfig[];
+  modMap: Map<string, ModDefinition>;
+  countGroupMins: CountGroupMins;
+  openPrefix: boolean;
+  openSuffix: boolean;
+  targetMatchedMods: number;
+  state: HolisticTargetState;
+}
+
+export interface HolisticStatResult {
+  key: 'ar' | 'ev' | 'es' | 'pdps' | 'edps' | 'dps';
+  shortLabel: string;
+  filterField: EquipmentFilterField;
+  maxCeiling: number;
+  targetFloor: number;
+}
+
+export interface HolisticCalculationResult {
+  isSupported: boolean;
+  kind: HolisticKind;
+  isActive: boolean;
+  mode: HolisticTargetMode;
+  availableModes: Exclude<HolisticTargetMode, 'off'>[];
+  referenceBaseName: string | null;
+  isExplicitBase: boolean;
+  budget: LocalSlotBudgetResult;
+  stats: HolisticStatResult[];
+  rollQualityLabel: string; // e.g. "≈ 77% avg T1 rolls" or "≤ white base (0% rolls)"
+  rollQualityPct: number | null; // null if ≤ white base
+  localModIds: Set<string>;
+  overlappingSelectedModIds: string[]; // Checked non-NOT local mods that overlap
+  equipmentOverrides: Partial<Record<EquipmentFilterField, string>>;
+}
+
+function getFieldForStatKey(key: HolisticStatResult['key']): EquipmentFilterField {
+  switch (key) {
+    case 'ar':
+      return 'minArmour';
+    case 'ev':
+      return 'minEvasion';
+    case 'es':
+      return 'minEnergyShield';
+    case 'pdps':
+      return 'minPdps';
+    case 'edps':
+      return 'minEdps';
+    case 'dps':
+      return 'minDps';
+  }
+}
+
+export function calculateHolisticTarget(
+  input: HolisticCalculationInput
+): HolisticCalculationResult {
+  const {
+    categoryId,
+    defenseSubtype,
+    selectedBaseType,
+    maxIlvl,
+    maxReqLvl,
+    categoryBases,
+    categoryMods,
+    selectedMods,
+    modMap,
+    countGroupMins,
+    openPrefix,
+    openSuffix,
+    targetMatchedMods,
+    state,
+  } = input;
+
+  const kind = getHolisticKind(categoryId);
+  const availableModes = getAvailableHolisticModes(categoryId, defenseSubtype);
+  const isSupported = kind !== null && availableModes.length > 0;
+
+  const emptyBudget: LocalSlotBudgetResult = {
+    hardPre: 0,
+    softPre: 0,
+    autoPrefixBudget: 3,
+    effectivePrefixBudget: 3,
+    hardSuf: 0,
+    autoAsBudget: 1,
+    effectiveAsBudget: 1,
+  };
+
+  if (!isSupported || state.mode === 'off') {
+    return {
+      isSupported,
+      kind,
+      isActive: false,
+      mode: 'off',
+      availableModes,
+      referenceBaseName: null,
+      isExplicitBase: false,
+      budget: emptyBudget,
+      stats: [],
+      rollQualityLabel: '',
+      rollQualityPct: null,
+      localModIds: new Set<string>(),
+      overlappingSelectedModIds: [],
+      equipmentOverrides: {},
+    };
+  }
+
+  const effectiveMode = adaptHolisticModeForContext(state.mode, categoryId, defenseSubtype, true);
+  if (effectiveMode === 'off') {
+    return {
+      isSupported,
+      kind,
+      isActive: false,
+      mode: 'off',
+      availableModes,
+      referenceBaseName: null,
+      isExplicitBase: false,
+      budget: emptyBudget,
+      stats: [],
+      rollQualityLabel: '',
+      rollQualityPct: null,
+      localModIds: new Set<string>(),
+      overlappingSelectedModIds: [],
+      equipmentOverrides: {},
+    };
+  }
+
+  // First pass: collect local mod IDs (with AS tentatively included for weapons so AS itself isn't treated as a non-local suffix)
+  const tentativeLocalModIds = getActiveHolisticLocalModIds(
+    categoryMods,
+    categoryId,
+    defenseSubtype,
+    effectiveMode,
+    maxIlvl,
+    true
+  );
+
+  const budget = computeLocalSlotBudget({
+    selectedMods,
+    modMap,
+    localModIds: tentativeLocalModIds,
+    countGroupMins,
+    openPrefix,
+    openSuffix,
+    targetMatchedMods,
+    prefixOverride: state.prefixOverride,
+    asOverride: state.asOverride,
+  });
+
+  // Final local mod IDs (for weapons, only mark incAS as in-holistic when effectiveAsBudget === 1)
+  const localModIds =
+    kind === 'weapon' && budget.effectiveAsBudget === 0
+      ? getActiveHolisticLocalModIds(
+          categoryMods,
+          categoryId,
+          defenseSubtype,
+          effectiveMode,
+          maxIlvl,
+          false
+        )
+      : tentativeLocalModIds;
+
+  const overlappingSelectedModIds = selectedMods
+    .filter((cfg) => resolveModConstraintMode(cfg).mode !== 'not' && localModIds.has(cfg.modId))
+    .map((cfg) => cfg.modId);
+
+  const pct = Math.max(1, Math.min(100, state.perfectionPct));
+  const P = budget.effectivePrefixBudget;
+
+  if (kind === 'defence') {
+    return computeDefenceHolistic({
+      categoryId,
+      defenseSubtype,
+      selectedBaseType,
+      maxIlvl,
+      maxReqLvl,
+      categoryBases,
+      categoryMods,
+      effectiveMode,
+      availableModes,
+      budget,
+      pct,
+      P,
+      localModIds,
+      overlappingSelectedModIds,
+    });
+  }
+
+  return computeWeaponHolistic({
+    categoryBases,
+    categoryMods,
+    selectedBaseType,
+    maxIlvl,
+    maxReqLvl,
+    effectiveMode,
+    availableModes,
+    budget,
+    pct,
+    P,
+    localModIds,
+    overlappingSelectedModIds,
+  });
+}
+
+function computeDefenceHolistic(params: {
+  categoryId: string;
+  defenseSubtype: DefenseSubtype;
+  selectedBaseType: string;
+  maxIlvl: number;
+  maxReqLvl: string;
+  categoryBases: BaseItemEntry[];
+  categoryMods: ModDefinition[];
+  effectiveMode: Exclude<HolisticTargetMode, 'off'>;
+  availableModes: Exclude<HolisticTargetMode, 'off'>[];
+  budget: LocalSlotBudgetResult;
+  pct: number;
+  P: number;
+  localModIds: Set<string>;
+  overlappingSelectedModIds: string[];
+}): HolisticCalculationResult {
+  const {
+    categoryId,
+    defenseSubtype,
+    selectedBaseType,
+    maxIlvl,
+    maxReqLvl,
+    categoryBases,
+    categoryMods,
+    effectiveMode,
+    availableModes,
+    budget,
+    pct,
+    P,
+    localModIds,
+    overlappingSelectedModIds,
+  } = params;
+
+  const { candidates: basePool, isExplicitBase } = getEligibleDefenceBasePool(
+    categoryBases,
+    categoryId,
+    defenseSubtype,
+    effectiveMode,
+    selectedBaseType,
+    maxReqLvl
+  );
+
+  // Deduplicate qualifying defence prefixes by `mod.group` (PoE 2 disallows two mods from same group)
+  const groupBest = new Map<string, DefencePrefixContribution>();
+  const activeStats: DefenseStatKey[] =
+    effectiveMode === 'both'
+      ? getEffectiveDefenseStats(categoryId, defenseSubtype)
+      : [effectiveMode as DefenseStatKey];
+
+  for (const mod of categoryMods) {
+    if (!isModAllowedForSubtype(mod, categoryId, defenseSubtype)) continue;
+    const contrib = classifyDefenceLocalPrefix(mod, maxIlvl);
+    if (!contrib) continue;
+
+    // Must touch at least one active stat
+    const relevant =
+      (activeStats.includes('ar') && contrib.touchesAr) ||
+      (activeStats.includes('ev') && contrib.touchesEv) ||
+      (activeStats.includes('es') && contrib.touchesEs);
+    if (!relevant) continue;
+
+    const existing = groupBest.get(contrib.group);
+    const contribScore =
+      (activeStats.includes('ar') ? contrib.flatAr + contrib.incAr * 2 : 0) +
+      (activeStats.includes('ev') ? contrib.flatEv + contrib.incEv * 2 : 0) +
+      (activeStats.includes('es') ? contrib.flatEs * 2 + contrib.incEs * 2 : 0);
+    const existingScore = existing
+      ? (activeStats.includes('ar') ? existing.flatAr + existing.incAr * 2 : 0) +
+        (activeStats.includes('ev') ? existing.flatEv + existing.incEv * 2 : 0) +
+        (activeStats.includes('es') ? existing.flatEs * 2 + existing.incEs * 2 : 0)
+      : -1;
+
+    if (!existing || contribScore > existingScore) {
+      groupBest.set(contrib.group, contrib);
+    }
+  }
+
+  const prefixPool = Array.from(groupBest.values());
+  const combos = generateCombinations(prefixPool, P);
+
+  if (basePool.length === 0) {
+    return {
+      isSupported: true,
+      kind: 'defence',
+      isActive: true,
+      mode: effectiveMode,
+      availableModes,
+      referenceBaseName: null,
+      isExplicitBase,
+      budget,
+      stats: [],
+      rollQualityLabel: 'No base data available',
+      rollQualityPct: null,
+      localModIds,
+      overlappingSelectedModIds,
+      equipmentOverrides: {},
+    };
+  }
+
+  if (effectiveMode === 'both' && activeStats.length === 2) {
+    const [stat1, stat2] = activeStats;
+    // Pick highest-tier hybrid base by combined 20%-Q base defences (ES weighted x2.5 for scale parity)
+    let bestBase = basePool[0];
+    let bestBaseScore = -1;
+    for (const b of basePool) {
+      const b1 = getBaseDefenceValue(b, stat1) * 1.2;
+      const b2 = getBaseDefenceValue(b, stat2) * 1.2;
+      const w1 = stat1 === 'es' ? b1 * 2.5 : b1;
+      const w2 = stat2 === 'es' ? b2 * 2.5 : b2;
+      const score = w1 + w2;
+      if (score > bestBaseScore || (score === bestBaseScore && b.sortPower > bestBase.sortPower)) {
+        bestBaseScore = score;
+        bestBase = b;
+      }
+    }
+
+    const base1 = getBaseDefenceValue(bestBase, stat1);
+    const base2 = getBaseDefenceValue(bestBase, stat2);
+
+    const sumCombo = (combo: DefencePrefixContribution[], stat: DefenseStatKey) => {
+      let flat = 0;
+      let inc = 0;
+      for (const c of combo) {
+        if (stat === 'ar') {
+          flat += c.flatAr;
+          inc += c.incAr;
+        } else if (stat === 'ev') {
+          flat += c.flatEv;
+          inc += c.incEv;
+        } else {
+          flat += c.flatEs;
+          inc += c.incEs;
+        }
+      }
+      return { flat, inc };
+    };
+
+    // Solo ceilings for normalized dual optimization so ES is never sacrificed for larger AR numbers
+    let soloMax1 = Math.max(1, evalSingleDefenceAtScale(base1, 0, 0, 1));
+    let soloMax2 = Math.max(1, evalSingleDefenceAtScale(base2, 0, 0, 1));
+    for (const combo of combos) {
+      const s1 = sumCombo(combo, stat1);
+      const s2 = sumCombo(combo, stat2);
+      soloMax1 = Math.max(soloMax1, evalSingleDefenceAtScale(base1, s1.flat, s1.inc, 1));
+      soloMax2 = Math.max(soloMax2, evalSingleDefenceAtScale(base2, s2.flat, s2.inc, 1));
+    }
+
+    let bestCombo: DefencePrefixContribution[] = combos[0] ?? [];
+    let bestNormScore = -1;
+    let bestCeil1 = evalSingleDefenceAtScale(base1, 0, 0, 1);
+    let bestCeil2 = evalSingleDefenceAtScale(base2, 0, 0, 1);
+
+    for (const combo of combos) {
+      const s1 = sumCombo(combo, stat1);
+      const s2 = sumCombo(combo, stat2);
+      const v1 = evalSingleDefenceAtScale(base1, s1.flat, s1.inc, 1);
+      const v2 = evalSingleDefenceAtScale(base2, s2.flat, s2.inc, 1);
+      const normScore = v1 / soloMax1 + v2 / soloMax2;
+      if (normScore > bestNormScore) {
+        bestNormScore = normScore;
+        bestCombo = combo;
+        bestCeil1 = v1;
+        bestCeil2 = v2;
+      }
+    }
+
+    const s1 = sumCombo(bestCombo, stat1);
+    const s2 = sumCombo(bestCombo, stat2);
+    const floor1 = Math.round(bestCeil1 * (pct / 100));
+    const floor2 = Math.round(bestCeil2 * (pct / 100));
+
+    const rq1 = solveRollQualityRatio(floor1, (r) =>
+      evalSingleDefenceAtScale(base1, s1.flat, s1.inc, r)
+    );
+    const rq2 = solveRollQualityRatio(floor2, (r) =>
+      evalSingleDefenceAtScale(base2, s2.flat, s2.inc, r)
+    );
+
+    const bothBase = rq1.isAtOrBelowBase && rq2.isAtOrBelowBase;
+    const avgPct = bothBase ? null : Math.round(((rq1.ratio + rq2.ratio) / 2) * 100);
+    const rollQualityLabel = bothBase
+      ? '≤ white base (0% rolls)'
+      : `≈ ${avgPct}% avg T1 rolls`;
+
+    const stats: HolisticStatResult[] = [
+      {
+        key: stat1,
+        shortLabel: getDefenseStatShortLabel(stat1),
+        filterField: getFieldForStatKey(stat1),
+        maxCeiling: bestCeil1,
+        targetFloor: floor1,
+      },
+      {
+        key: stat2,
+        shortLabel: getDefenseStatShortLabel(stat2),
+        filterField: getFieldForStatKey(stat2),
+        maxCeiling: bestCeil2,
+        targetFloor: floor2,
+      },
+    ];
+
+    const equipmentOverrides: Partial<Record<EquipmentFilterField, string>> = {};
+    for (const st of stats) {
+      if (st.targetFloor > 0) {
+        equipmentOverrides[st.filterField] = String(st.targetFloor);
+      }
+    }
+
+    return {
+      isSupported: true,
+      kind: 'defence',
+      isActive: true,
+      mode: effectiveMode,
+      availableModes,
+      referenceBaseName: bestBase.name,
+      isExplicitBase,
+      budget,
+      stats,
+      rollQualityLabel,
+      rollQualityPct: avgPct,
+      localModIds,
+      overlappingSelectedModIds,
+      equipmentOverrides,
+    };
+  }
+
+  // Single defence stat (`ar` | `ev` | `es`)
+  const stat = (effectiveMode === 'both' ? activeStats[0] : effectiveMode) as DefenseStatKey;
+  let bestBase = basePool[0];
+  let bestCeil = -1;
+  let bestFlat = 0;
+  let bestInc = 0;
+
+  for (const base of basePool) {
+    const baseVal = getBaseDefenceValue(base, stat);
+    for (const combo of combos) {
+      let flat = 0;
+      let inc = 0;
+      for (const c of combo) {
+        if (stat === 'ar') {
+          flat += c.flatAr;
+          inc += c.incAr;
+        } else if (stat === 'ev') {
+          flat += c.flatEv;
+          inc += c.incEv;
+        } else {
+          flat += c.flatEs;
+          inc += c.incEs;
+        }
+      }
+      const ceil = evalSingleDefenceAtScale(baseVal, flat, inc, 1);
+      if (ceil > bestCeil || (ceil === bestCeil && base.sortPower > bestBase.sortPower)) {
+        bestCeil = ceil;
+        bestBase = base;
+        bestFlat = flat;
+        bestInc = inc;
+      }
+    }
+  }
+
+  const bestBaseVal = getBaseDefenceValue(bestBase, stat);
+  const maxCeiling = Math.max(0, bestCeil);
+  const targetFloor = Math.round(maxCeiling * (pct / 100));
+  const rq = solveRollQualityRatio(targetFloor, (r) =>
+    evalSingleDefenceAtScale(bestBaseVal, bestFlat, bestInc, r)
+  );
+  const rollQualityPct = rq.isAtOrBelowBase ? null : Math.round(rq.ratio * 100);
+  const rollQualityLabel = rq.isAtOrBelowBase
+    ? '≤ white base (0% rolls)'
+    : `≈ ${rollQualityPct}% avg T1 rolls`;
+
+  const filterField = getFieldForStatKey(stat);
+  const equipmentOverrides: Partial<Record<EquipmentFilterField, string>> =
+    targetFloor > 0 ? { [filterField]: String(targetFloor) } : {};
+
+  return {
+    isSupported: true,
+    kind: 'defence',
+    isActive: true,
+    mode: stat,
+    availableModes,
+    referenceBaseName: bestBase.name,
+    isExplicitBase,
+    budget,
+    stats: [
+      {
+        key: stat,
+        shortLabel: getDefenseStatShortLabel(stat),
+        filterField,
+        maxCeiling,
+        targetFloor,
+      },
+    ],
+    rollQualityLabel,
+    rollQualityPct,
+    localModIds,
+    overlappingSelectedModIds,
+    equipmentOverrides,
+  };
+}
+
+function computeWeaponHolistic(params: {
+  categoryBases: BaseItemEntry[];
+  categoryMods: ModDefinition[];
+  selectedBaseType: string;
+  maxIlvl: number;
+  maxReqLvl: string;
+  effectiveMode: Exclude<HolisticTargetMode, 'off'>;
+  availableModes: Exclude<HolisticTargetMode, 'off'>[];
+  budget: LocalSlotBudgetResult;
+  pct: number;
+  P: number;
+  localModIds: Set<string>;
+  overlappingSelectedModIds: string[];
+}): HolisticCalculationResult {
+  const {
+    categoryBases,
+    categoryMods,
+    selectedBaseType,
+    maxIlvl,
+    maxReqLvl,
+    effectiveMode,
+    availableModes,
+    budget,
+    pct,
+    P,
+    localModIds,
+    overlappingSelectedModIds,
+  } = params;
+
+  const { candidates: basePool, isExplicitBase } = getEligibleWeaponBasePool(
+    categoryBases,
+    selectedBaseType,
+    maxReqLvl
+  );
+
+  // Extract highest T1 max per weapon role (deduped by role & group)
+  const roleBest = new Map<WeaponLocalRole, WeaponLocalContribution>();
+  for (const mod of categoryMods) {
+    const contrib = classifyWeaponLocalMod(mod, maxIlvl);
+    if (!contrib) continue;
+    const prev = roleBest.get(contrib.role);
+    if (!prev || contrib.value > prev.value) {
+      roleBest.set(contrib.role, contrib);
+    }
+  }
+
+  const incAS = roleBest.get('incAS')?.value ?? 0;
+  const S = budget.effectiveAsBudget;
+
+  const prefixCandidates: WeaponLocalContribution[] = [];
+  const allowedRoles: WeaponLocalRole[] =
+    effectiveMode === 'pdps'
+      ? ['flatPhys', 'incPhys', 'hybridPhys']
+      : effectiveMode === 'edps'
+        ? ['flatFire', 'flatCold', 'flatLight']
+        : ['flatPhys', 'incPhys', 'hybridPhys', 'flatFire', 'flatCold', 'flatLight'];
+
+  for (const role of allowedRoles) {
+    const c = roleBest.get(role);
+    if (c && c.value > 0) {
+      prefixCandidates.push(c);
+    }
+  }
+
+  const combos = generateCombinations(prefixCandidates, P);
+
+  if (basePool.length === 0) {
+    return {
+      isSupported: true,
+      kind: 'weapon',
+      isActive: true,
+      mode: effectiveMode,
+      availableModes,
+      referenceBaseName: null,
+      isExplicitBase,
+      budget,
+      stats: [],
+      rollQualityLabel: 'No base data available',
+      rollQualityPct: null,
+      localModIds,
+      overlappingSelectedModIds,
+      equipmentOverrides: {},
+    };
+  }
+
+  const evalWeaponComboAtScale = (
+    basePhysAvg: number,
+    baseAPS: number,
+    combo: WeaponLocalContribution[],
+    scale: number
+  ): number => {
+    let flatPhys = 0;
+    let incPhys = 0;
+    let hybridPhys = 0;
+    let flatEle = 0;
+    for (const c of combo) {
+      if (c.role === 'flatPhys') flatPhys += c.value;
+      else if (c.role === 'incPhys') incPhys += c.value;
+      else if (c.role === 'hybridPhys') hybridPhys += c.value;
+      else if (c.role === 'flatFire' || c.role === 'flatCold' || c.role === 'flatLight') {
+        flatEle += c.value;
+      }
+    }
+
+    const effAPS = baseAPS * (1 + (S * incAS * scale) / 100);
+    // CRITICAL: 20% Quality (* 1.2) multiplies ONLY Physical Damage — NEVER elemental damage!
+    const physHit =
+      (basePhysAvg + flatPhys * scale) * (1 + ((incPhys + hybridPhys) * scale) / 100) * 1.2;
+    const eleHit = flatEle * scale;
+
+    if (effectiveMode === 'pdps') return physHit * effAPS;
+    if (effectiveMode === 'edps') return eleHit * effAPS;
+    return (physHit + eleHit) * effAPS;
+  };
+
+  let bestBase = basePool[0];
+  let bestCombo: WeaponLocalContribution[] = combos[0] ?? [];
+  let bestRawCeil = -1;
+
+  for (const base of basePool) {
+    const basePhysAvg = ((base.weapon?.physMin ?? 0) + (base.weapon?.physMax ?? 0)) / 2;
+    const baseAPS = base.weapon?.attacksPerSecond ?? 1.2;
+    for (const combo of combos) {
+      const val = evalWeaponComboAtScale(basePhysAvg, baseAPS, combo, 1);
+      if (val > bestRawCeil || (val === bestRawCeil && base.sortPower > bestBase.sortPower)) {
+        bestRawCeil = val;
+        bestBase = base;
+        bestCombo = combo;
+      }
+    }
+  }
+
+  const bestBasePhysAvg = ((bestBase.weapon?.physMin ?? 0) + (bestBase.weapon?.physMax ?? 0)) / 2;
+  const bestBaseAPS = bestBase.weapon?.attacksPerSecond ?? 1.2;
+  const maxCeiling = Math.max(0, Math.round(bestRawCeil));
+  const targetFloor = Math.round(maxCeiling * (pct / 100));
+
+  const rq = solveRollQualityRatio(targetFloor, (r) =>
+    evalWeaponComboAtScale(bestBasePhysAvg, bestBaseAPS, bestCombo, r)
+  );
+  const rollQualityPct = rq.isAtOrBelowBase ? null : Math.round(rq.ratio * 100);
+  const rollQualityLabel = rq.isAtOrBelowBase
+    ? '≤ white base (0% rolls)'
+    : `≈ ${rollQualityPct}% avg T1 rolls`;
+
+  const statKey = effectiveMode as 'pdps' | 'edps' | 'dps';
+  const filterField = getFieldForStatKey(statKey);
+  const equipmentOverrides: Partial<Record<EquipmentFilterField, string>> =
+    targetFloor > 0 ? { [filterField]: String(targetFloor) } : {};
+
+  return {
+    isSupported: true,
+    kind: 'weapon',
+    isActive: true,
+    mode: statKey,
+    availableModes,
+    referenceBaseName: bestBase.name,
+    isExplicitBase,
+    budget,
+    stats: [
+      {
+        key: statKey,
+        shortLabel: getHolisticModeShortLabel(statKey),
+        filterField,
+        maxCeiling,
+        targetFloor,
+      },
+    ],
+    rollQualityLabel,
+    rollQualityPct,
+    localModIds,
+    overlappingSelectedModIds,
+    equipmentOverrides,
+  };
+}
+
+/**
+ * Merges active Holistic Target equipment floor overrides into QuickTradeFilters
+ * without mutating the user's underlying manual filter state.
+ */
+export function applyHolisticEquipmentOverrides(
+  filters: QuickTradeFilters,
+  overrides: Partial<Record<EquipmentFilterField, string>>
+): QuickTradeFilters {
+  const keys = Object.keys(overrides) as EquipmentFilterField[];
+  if (keys.length === 0) return filters;
+  const next = { ...filters };
+  for (const key of keys) {
+    const val = overrides[key];
+    if (val !== undefined) {
+      next[key] = val;
+    }
+  }
+  return next;
+}

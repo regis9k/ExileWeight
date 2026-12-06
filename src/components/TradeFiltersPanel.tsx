@@ -17,19 +17,27 @@ import {
 import {
   CorruptedOption,
   CurrencyOption,
+  DefenseSubtype,
   ItemCategoryMeta,
   ItemRarityOption,
   ListingStatusOption,
   Poe2TradePayload,
   QuickTradeFilters,
+  SortOption,
   ThresholdSettings,
 } from '../types/poe2';
+import {
+  EquipmentFilterField,
+  getAvailableSortOptions,
+} from '../utils/holisticEngine';
 import { ActiveCountGroupInfo, getCountGroupStyle } from '../utils/modConstraintMode';
 import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
 
 interface TradeFiltersPanelProps {
   category: ItemCategoryMeta;
+  defenseSubtype: DefenseSubtype;
+  holisticAutoFields?: Set<EquipmentFilterField>;
   maxIlvl: number;
   mappedSelectedCount: number;
   weightedModCount: number;
@@ -89,8 +97,24 @@ const QUICK_PERFECTION_PCTS = [75, 80, 85, 90, 95];
 const COMPACT_NUM_INPUT =
   'w-full px-1.5 py-1 h-7 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none';
 
+const COMPACT_AUTO_NUM_INPUT =
+  'w-full px-1.5 py-1 h-7 text-xs font-mono tabular-nums rounded bg-[#181510] border border-[#c89b3c]/65 text-[#f7dca0] placeholder:text-[#5c5a54] focus:border-[#e0b455] focus:outline-none';
+
+const SORT_META: Record<SortOption, { compact: string; wide: string; title: string }> = {
+  weight_desc: { compact: 'W.Sum', wide: 'Weighted Sum (Desc)', title: 'Sort by Weighted Sum (Descending)' },
+  price_asc: { compact: 'Price', wide: 'Price (Asc)', title: 'Sort by Price (Ascending)' },
+  ar_desc: { compact: 'AR', wide: 'Armour', title: 'Sort by Armour (Descending)' },
+  ev_desc: { compact: 'EV', wide: 'Evasion', title: 'Sort by Evasion Rating (Descending)' },
+  es_desc: { compact: 'ES', wide: 'ES', title: 'Sort by Energy Shield (Descending)' },
+  pdps_desc: { compact: 'pDPS', wide: 'pDPS', title: 'Sort by Physical DPS (Descending)' },
+  edps_desc: { compact: 'eDPS', wide: 'eDPS', title: 'Sort by Elemental DPS (Descending)' },
+  dps_desc: { compact: 'DPS', wide: 'DPS', title: 'Sort by Total DPS (Descending)' },
+};
+
 export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   category,
+  defenseSubtype,
+  holisticAutoFields,
   maxIlvl,
   mappedSelectedCount,
   weightedModCount,
@@ -759,8 +783,11 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             </span>
             <div className="grid grid-cols-4 gap-1">
               <div>
-                <label htmlFor="min-dps-input" className="block text-[10px] text-[#9c9990] mb-0.5">
-                  DPS
+                <label htmlFor="min-dps-input" className="flex items-center justify-between text-[10px] text-[#9c9990] mb-0.5">
+                  <span>DPS</span>
+                  {holisticAutoFields?.has('minDps') && (
+                    <span className="text-[9px] font-mono text-[#e0b455]">Auto</span>
+                  )}
                 </label>
                 <input
                   id="min-dps-input"
@@ -770,12 +797,15 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   placeholder="Any"
                   value={filters.minDps}
                   onChange={(e) => onFiltersChange({ minDps: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
+                  className={holisticAutoFields?.has('minDps') ? COMPACT_AUTO_NUM_INPUT : COMPACT_NUM_INPUT}
                 />
               </div>
               <div>
-                <label htmlFor="min-pdps-input" className="block text-[10px] text-[#9c9990] mb-0.5">
-                  pDPS
+                <label htmlFor="min-pdps-input" className="flex items-center justify-between text-[10px] text-[#9c9990] mb-0.5">
+                  <span>pDPS</span>
+                  {holisticAutoFields?.has('minPdps') && (
+                    <span className="text-[9px] font-mono text-[#e0b455]">Auto</span>
+                  )}
                 </label>
                 <input
                   id="min-pdps-input"
@@ -785,12 +815,15 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   placeholder="Any"
                   value={filters.minPdps}
                   onChange={(e) => onFiltersChange({ minPdps: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
+                  className={holisticAutoFields?.has('minPdps') ? COMPACT_AUTO_NUM_INPUT : COMPACT_NUM_INPUT}
                 />
               </div>
               <div>
-                <label htmlFor="min-edps-input" className="block text-[10px] text-[#9c9990] mb-0.5">
-                  eDPS
+                <label htmlFor="min-edps-input" className="flex items-center justify-between text-[10px] text-[#9c9990] mb-0.5">
+                  <span>eDPS</span>
+                  {holisticAutoFields?.has('minEdps') && (
+                    <span className="text-[9px] font-mono text-[#e0b455]">Auto</span>
+                  )}
                 </label>
                 <input
                   id="min-edps-input"
@@ -800,7 +833,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   placeholder="Any"
                   value={filters.minEdps}
                   onChange={(e) => onFiltersChange({ minEdps: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
+                  className={holisticAutoFields?.has('minEdps') ? COMPACT_AUTO_NUM_INPUT : COMPACT_NUM_INPUT}
                 />
               </div>
               <div>
@@ -918,8 +951,11 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             </span>
             <div className="grid grid-cols-3 gap-1">
               <div>
-                <label htmlFor="min-armour-input" className="block text-[10px] text-[#9c9990] mb-0.5">
-                  Min Armour
+                <label htmlFor="min-armour-input" className="flex items-center justify-between text-[10px] text-[#9c9990] mb-0.5">
+                  <span>Min Armour</span>
+                  {holisticAutoFields?.has('minArmour') && (
+                    <span className="text-[9px] font-mono text-[#e0b455]">Auto</span>
+                  )}
                 </label>
                 <input
                   id="min-armour-input"
@@ -928,12 +964,15 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   placeholder="Any"
                   value={filters.minArmour ?? ''}
                   onChange={(e) => onFiltersChange({ minArmour: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
+                  className={holisticAutoFields?.has('minArmour') ? COMPACT_AUTO_NUM_INPUT : COMPACT_NUM_INPUT}
                 />
               </div>
               <div>
-                <label htmlFor="min-evasion-input" className="block text-[10px] text-[#9c9990] mb-0.5">
-                  Min Evasion
+                <label htmlFor="min-evasion-input" className="flex items-center justify-between text-[10px] text-[#9c9990] mb-0.5">
+                  <span>Min Evasion</span>
+                  {holisticAutoFields?.has('minEvasion') && (
+                    <span className="text-[9px] font-mono text-[#e0b455]">Auto</span>
+                  )}
                 </label>
                 <input
                   id="min-evasion-input"
@@ -942,12 +981,15 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   placeholder="Any"
                   value={filters.minEvasion ?? ''}
                   onChange={(e) => onFiltersChange({ minEvasion: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
+                  className={holisticAutoFields?.has('minEvasion') ? COMPACT_AUTO_NUM_INPUT : COMPACT_NUM_INPUT}
                 />
               </div>
               <div>
-                <label htmlFor="min-es-input" className="block text-[10px] text-[#9c9990] mb-0.5">
-                  Min ES
+                <label htmlFor="min-es-input" className="flex items-center justify-between text-[10px] text-[#9c9990] mb-0.5">
+                  <span>Min ES</span>
+                  {holisticAutoFields?.has('minEnergyShield') && (
+                    <span className="text-[9px] font-mono text-[#e0b455]">Auto</span>
+                  )}
                 </label>
                 <input
                   id="min-es-input"
@@ -957,7 +999,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   placeholder="Any"
                   value={filters.minEnergyShield ?? ''}
                   onChange={(e) => onFiltersChange({ minEnergyShield: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
+                  className={holisticAutoFields?.has('minEnergyShield') ? COMPACT_AUTO_NUM_INPUT : COMPACT_NUM_INPUT}
                 />
               </div>
               <div>
@@ -999,35 +1041,41 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </div>
         )}
 
-        {/* Sort Order */}
+        {/* Dynamic Single-Row Sort Order (zero extra vertical height on 1080p) */}
         <div className="pt-1.5 border-t border-[#22222c]">
           <span className="block text-[11px] text-[#b7b4aa] mb-0.5">Sort Order</span>
-          <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]">
-            <button
-              type="button"
-              onClick={() => onFiltersChange({ sort: 'weight_desc' })}
-              aria-pressed={filters.sort === 'weight_desc'}
-              className={`py-1 px-1 text-[10.5px] rounded transition-colors cursor-pointer whitespace-nowrap ${
-                filters.sort === 'weight_desc'
-                  ? 'bg-[#262633] text-[#f2e8cf] border border-[#c89b3c]/50'
-                  : 'text-[#9c9990] hover:text-[#ecebe6]'
-              }`}
-            >
-              Weighted Sum (Desc)
-            </button>
-            <button
-              type="button"
-              onClick={() => onFiltersChange({ sort: 'price_asc' })}
-              aria-pressed={filters.sort === 'price_asc'}
-              className={`py-1 px-1 text-[10.5px] rounded transition-colors cursor-pointer whitespace-nowrap ${
-                filters.sort === 'price_asc'
-                  ? 'bg-[#262633] text-[#f2e8cf] border border-[#c89b3c]/50'
-                  : 'text-[#9c9990] hover:text-[#ecebe6]'
-              }`}
-            >
-              Price (Asc)
-            </button>
-          </div>
+          {(() => {
+            const sortOptions = getAvailableSortOptions(category.id, defenseSubtype);
+            const useCompactLabels = sortOptions.length > 2;
+            return (
+              <div
+                data-testid="sort-order-bar"
+                className="flex flex-nowrap items-center gap-0.5 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]"
+              >
+                {sortOptions.map((opt) => {
+                  const meta = SORT_META[opt];
+                  const active = filters.sort === opt;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      data-testid={`sort-option-${opt}`}
+                      title={meta.title}
+                      onClick={() => onFiltersChange({ sort: opt })}
+                      aria-pressed={active}
+                      className={`flex-1 min-w-0 py-1 px-1 text-[10px] rounded transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                        active
+                          ? 'bg-[#262633] text-[#f2e8cf] border border-[#c89b3c]/50 font-medium'
+                          : 'text-[#9c9990] hover:text-[#ecebe6] border border-transparent'
+                      }`}
+                    >
+                      {useCompactLabels ? meta.compact : meta.wide}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Expandable JSON Payload Preview */}

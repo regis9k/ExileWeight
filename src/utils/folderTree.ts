@@ -739,6 +739,7 @@ export function duplicatePresetInList(
     updatedAt: now,
     selectedMods: source.selectedMods.map((m) => ({ ...m })),
     ...(source.countGroupMins ? { countGroupMins: { ...source.countGroupMins } } : {}),
+    ...(source.holisticTarget ? { holisticTarget: { ...source.holisticTarget } } : {}),
     threshold: { ...source.threshold },
     filters: { ...source.filters },
   };
@@ -821,6 +822,7 @@ export function extractFolderSubtreeForExport(
       note: typeof p.note === 'string' ? p.note : '',
       selectedMods: p.selectedMods.map((m) => ({ ...m })),
       ...(p.countGroupMins ? { countGroupMins: { ...p.countGroupMins } } : {}),
+      ...(p.holisticTarget ? { holisticTarget: { ...p.holisticTarget } } : {}),
       threshold: { ...p.threshold },
       filters: { ...p.filters },
     }));

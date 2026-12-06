@@ -27,6 +27,7 @@ interface ModListSectionsProps {
   selectedMap: Map<string, SelectedModConfig>;
   manualMappings: ManualStatMappings;
   vmaxOverrides: VmaxOverrides;
+  holisticLocalModIds?: Set<string>;
   onToggleMod: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
   onCycleMode: (modId: string) => void;
@@ -51,6 +52,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   selectedMap,
   manualMappings,
   vmaxOverrides,
+  holisticLocalModIds,
   onToggleMod,
   onMultiplierChange,
   onCycleMode,
@@ -203,6 +205,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
         isAmbiguousUnverified={resolved.isAmbiguousUnverified}
         duplicateCandidateCount={duplicateCandidateCount}
         vmaxOverride={vmaxOverrides[mod.id]}
+        isInHolistic={Boolean(holisticLocalModIds && holisticLocalModIds.has(mod.id))}
         onToggle={onToggleMod}
         onMultiplierChange={onMultiplierChange}
         onCycleMode={onCycleMode}

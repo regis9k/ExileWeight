@@ -138,6 +138,18 @@ import {
   resolveModConstraintMode,
 } from './modConstraintMode';
 import {
+  DEFAULT_HOLISTIC_TARGET,
+  adaptHolisticModeForContext,
+  adaptSortOptionForContext,
+  applyHolisticEquipmentOverrides,
+  calculateHolisticTarget,
+  computeLocalSlotBudget,
+  getAvailableHolisticModes,
+  getAvailableSortOptions,
+  getHolisticKind,
+  normalizeHolisticTarget,
+} from './holisticEngine';
+import {
   MAX_FOLDER_DEPTH,
   canCreateSubfolder,
   canDropFolder,
@@ -4036,8 +4048,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.015 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.015');
+  // 3. APP_VERSION bumped to 1.016 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.016');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -6856,7 +6868,625 @@ test('v1.015 persistence, migration, backup JSON, duplicate preset, and Share Se
   assert.equal(rehydrated[2].countGroup, 1);
 });
 
+test('v1.016 Holistic Defence ceiling math: 20% Q 0-rune formula, ignores Life/Mana/Stun hybrids, handles hybrid Both mode & maxReqLvl base filtering', () => {
+  const bases = [
+    {
+      name: 'Low Plate',
+      dropLevel: 20,
+      defenseSubtype: 'str' as const,
+      sortPower: 200,
+      summary: 'Lvl 20 · 200 AR',
+      requirements: { level: 20 },
+      defences: { armour: { min: 200, max: 200 } },
+    },
+    {
+      name: 'Expert Steel Plate',
+      dropLevel: 78,
+      defenseSubtype: 'str' as const,
+      sortPower: 500,
+      summary: 'Lvl 78 · 500 AR',
+      requirements: { level: 78 },
+      defences: { armour: { min: 500, max: 500 } },
+    },
+    {
+      name: 'Expert Hybrid Vest',
+      dropLevel: 78,
+      defenseSubtype: 'str_int' as const,
+      sortPower: 450,
+      summary: 'Lvl 78 · 300 AR · 120 ES',
+      requirements: { level: 78 },
+      defences: {
+        armour: { min: 300, max: 300 },
+        energyShield: { min: 120, max: 120 },
+      },
+    },
+  ];
 
+  const mods: ModDefinition[] = [
+    {
+      id: 'flat_ar',
+      group: 'BaseLocalDefences',
+      categoryId: 'armour.chest',
+      text: '+# to Armour (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      defenseSubtypes: ['str', 'str_int'],
+      tiers: [{ id: 't1', name: 'Carapaced', tierNumber: 1, requiredLevel: 80, values: [{ min: 150, max: 200 }] }],
+    },
+    {
+      id: 'inc_ar',
+      group: 'DefencesPercent',
+      categoryId: 'armour.chest',
+      text: '#% increased Armour (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      defenseSubtypes: ['str'],
+      tiers: [{ id: 't1', name: 'Unassailable', tierNumber: 1, requiredLevel: 82, values: [{ min: 100, max: 110 }] }],
+    },
+    // Life hybrid MUST be ignored for 100% pure defence ceiling!
+    {
+      id: 'hybrid_ar_life',
+      group: 'DefencesPercentAndLife',
+      categoryId: 'armour.chest',
+      text: '#% increased Armour / +# to maximum Life',
+      statTexts: ['#% increased Armour', '+# to maximum Life'],
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isHybrid: true,
+      isLocal: true,
+      defenseSubtypes: ['str'],
+      tiers: [{ id: 't1', name: 'Mammoth', tierNumber: 1, requiredLevel: 78, values: [{ min: 38, max: 42 }, { min: 30, max: 38 }] }],
+    },
+    // Stun hybrid MUST be ignored!
+    {
+      id: 'hybrid_ar_stun',
+      group: 'DefencesPercentAndStun',
+      categoryId: 'armour.chest',
+      text: '#% increased Armour / #% increased Stun Threshold',
+      statTexts: ['#% increased Armour', '#% increased Stun Threshold'],
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isHybrid: true,
+      isLocal: true,
+      defenseSubtypes: ['str'],
+      tiers: [{ id: 't1', name: 'Unbreakable', tierNumber: 1, requiredLevel: 78, values: [{ min: 38, max: 42 }, { min: 15, max: 20 }] }],
+    },
+    // Hybrid STR/INT dual prefixes
+    {
+      id: 'dual_flat_ar_es',
+      group: 'BaseLocalArmourAndES',
+      categoryId: 'armour.chest',
+      text: '+# to Armour / +# to maximum Energy Shield',
+      statTexts: ['+# to Armour', '+# to maximum Energy Shield'],
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isHybrid: true,
+      isLocal: true,
+      defenseSubtypes: ['str_int'],
+      tiers: [{ id: 't1', name: 'Bastion', tierNumber: 1, requiredLevel: 80, values: [{ min: 80, max: 100 }, { min: 40, max: 50 }] }],
+    },
+    {
+      id: 'dual_inc_ar_es',
+      group: 'ArmourAndESPercent',
+      categoryId: 'armour.chest',
+      text: '#% increased Armour and Energy Shield (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      defenseSubtypes: ['str_int'],
+      tiers: [{ id: 't1', name: 'Aegis', tierNumber: 1, requiredLevel: 82, values: [{ min: 90, max: 100 }] }],
+    },
+  ];
+  const modMap = new Map(mods.map((m) => [m.id, m]));
 
+  // Pure STR: floor((500 + 200) * (1 + 110/100) * 1.2) = floor(700 * 2.1 * 1.2) = 1764 (Life/Stun hybrids ignored!)
+  const strRes = calculateHolisticTarget({
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: bases,
+    categoryMods: mods,
+    selectedMods: [{ modId: 'flat_ar', multiplier: 1.0 }],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' },
+  });
+  assert.equal(strRes.referenceBaseName, 'Expert Steel Plate');
+  assert.equal(strRes.stats[0].maxCeiling, 1764);
+  assert.equal(strRes.stats[0].targetFloor, Math.round(1764 * 0.7)); // 1235
+  assert.equal(strRes.equipmentOverrides.minArmour, '1235');
+  assert.ok(strRes.rollQualityLabel.startsWith('≈ '));
+  assert.deepEqual(strRes.overlappingSelectedModIds, ['flat_ar']);
+  assert.equal(strRes.localModIds.has('hybrid_ar_life'), false);
+  assert.equal(strRes.localModIds.has('hybrid_ar_stun'), false);
 
+  // Target <= white base at 20% Q (floor(500 * 1.2) = 600) -> "≤ white base (0% rolls)"
+  const lowPctRes = calculateHolisticTarget({
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: bases,
+    categoryMods: mods,
+    selectedMods: [],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'ar', perfectionPct: 25, prefixOverride: 'auto', asOverride: 'auto' },
+  });
+  assert.equal(lowPctRes.rollQualityLabel, '≤ white base (0% rolls)');
 
+  // maxReqLvl = 40 restricts reference base to Low Plate (Lvl 20, 200 AR)
+  const lvlRestricted = calculateHolisticTarget({
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '40',
+    categoryBases: bases,
+    categoryMods: mods,
+    selectedMods: [],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' },
+  });
+  assert.equal(lvlRestricted.referenceBaseName, 'Low Plate');
+  assert.equal(lvlRestricted.stats[0].maxCeiling, Math.floor((200 + 200) * 2.1 * 1.2));
+
+  // Hybrid STR/INT in 'both' mode evaluates BOTH AR & ES on Expert Hybrid Vest
+  const bothRes = calculateHolisticTarget({
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str_int',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: bases,
+    categoryMods: mods,
+    selectedMods: [],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'both', perfectionPct: 70, prefixOverride: 2, asOverride: 'auto' },
+  });
+  assert.equal(bothRes.referenceBaseName, 'Expert Hybrid Vest');
+  assert.equal(bothRes.stats.length, 2);
+  // Dual flat (+100 AR / +50 ES) + Dual inc (+100% AR+ES) @ 20% Q:
+  // AR = floor((300 + 100) * 2.0 * 1.2) = 960, ES = floor((120 + 50) * 2.0 * 1.2) = 408
+  assert.equal(bothRes.stats[0].maxCeiling, 960);
+  assert.equal(bothRes.stats[1].maxCeiling, 408);
+  assert.equal(bothRes.equipmentOverrides.minArmour, String(Math.round(960 * 0.7)));
+  assert.equal(bothRes.equipmentOverrides.minEnergyShield, String(Math.round(408 * 0.7)));
+});
+
+test('v1.016 Holistic Weapon DPS math: 20% Quality multiplies ONLY Physical Damage (never elemental) + AS suffix toggle', () => {
+  const bases = [
+    {
+      name: 'Expert Dualstring Bow',
+      dropLevel: 78,
+      sortPower: 100,
+      summary: 'Lvl 78',
+      requirements: { level: 78 },
+      weapon: { physMin: 60, physMax: 100, attacksPerSecond: 1.2, critChance: 5 },
+    },
+  ];
+  const mods: ModDefinition[] = [
+    {
+      id: 'w_flat_phys',
+      group: 'LocalAddedPhysicalDamage',
+      categoryId: 'weapon.bow',
+      text: 'Adds # to # Physical Damage (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: true,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Flaring', tierNumber: 1, requiredLevel: 77, values: [{ min: 30, max: 40 }, { min: 70, max: 80 }] }], // avg 60
+    },
+    {
+      id: 'w_inc_phys',
+      group: 'LocalPhysicalDamagePercent',
+      categoryId: 'weapon.bow',
+      text: '#% increased Physical Damage (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Merciless', tierNumber: 1, requiredLevel: 82, values: [{ min: 170, max: 175 }] }],
+    },
+    {
+      id: 'w_hyb_phys',
+      group: 'LocalPhysicalDamagePercentAndAccuracy',
+      categoryId: 'weapon.bow',
+      text: '#% increased Physical Damage / +# to Accuracy Rating',
+      statTexts: ['#% increased Physical Damage', '+# to Accuracy Rating'],
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isHybrid: true,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Dictator', tierNumber: 1, requiredLevel: 82, values: [{ min: 70, max: 75 }, { min: 150, max: 200 }] }],
+    },
+    {
+      id: 'w_flat_fire',
+      group: 'LocalAddedFireDamage',
+      categoryId: 'weapon.bow',
+      text: 'Adds # to # Fire Damage (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: true,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Incinerating', tierNumber: 1, requiredLevel: 82, values: [{ min: 80, max: 100 }, { min: 160, max: 200 }] }], // avg 150
+    },
+    {
+      id: 'w_flat_cold',
+      group: 'LocalAddedColdDamage',
+      categoryId: 'weapon.bow',
+      text: 'Adds # to # Cold Damage (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: true,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Crystallising', tierNumber: 1, requiredLevel: 82, values: [{ min: 60, max: 80 }, { min: 140, max: 160 }] }], // avg 120
+    },
+    {
+      id: 'w_flat_light',
+      group: 'LocalAddedLightningDamage',
+      categoryId: 'weapon.bow',
+      text: 'Adds # to # Lightning Damage (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: true,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Vaporising', tierNumber: 1, requiredLevel: 82, values: [{ min: 10, max: 20 }, { min: 220, max: 280 }] }], // avg 150
+    },
+    {
+      id: 'w_ias',
+      group: 'LocalIncreasedAttackSpeed',
+      categoryId: 'weapon.bow',
+      text: '#% increased Attack Speed (Local)',
+      affixType: 'suffix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'of Celebration', tierNumber: 1, requiredLevel: 82, values: [{ min: 24, max: 25 }] }],
+    },
+  ];
+  const modMap = new Map(mods.map((m) => [m.id, m]));
+
+  // pDPS with P=3, AS=On: ((80 + 60) * (1 + (175 + 75)/100) * 1.2) * (1.2 * 1.25) = (140 * 3.5 * 1.2) * 1.5 = 588 * 1.5 = 882
+  const pdpsRes = calculateHolisticTarget({
+    categoryId: 'weapon.bow',
+    defenseSubtype: 'all',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: bases,
+    categoryMods: mods,
+    selectedMods: [],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'pdps', perfectionPct: 70, prefixOverride: 3, asOverride: 'on' },
+  });
+  assert.equal(pdpsRes.stats[0].maxCeiling, 882);
+  assert.equal(pdpsRes.stats[0].targetFloor, Math.round(882 * 0.7)); // 617
+  assert.equal(pdpsRes.equipmentOverrides.minPdps, '617');
+
+  // eDPS with P=3, AS=Off: (150 + 120 + 150) * 1.2 = 420 * 1.2 = 504 (STRICTLY NO * 1.2 quality multiplier!)
+  const edpsNoAs = calculateHolisticTarget({
+    categoryId: 'weapon.bow',
+    defenseSubtype: 'all',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: bases,
+    categoryMods: mods,
+    selectedMods: [],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'edps', perfectionPct: 80, prefixOverride: 3, asOverride: 'off' },
+  });
+  assert.equal(edpsNoAs.stats[0].maxCeiling, 504);
+  assert.equal(edpsNoAs.stats[0].targetFloor, Math.round(504 * 0.8)); // 403
+  assert.equal(edpsNoAs.equipmentOverrides.minEdps, '403');
+  assert.equal(edpsNoAs.localModIds.has('w_ias'), false);
+
+  // Total DPS with P=3, AS=On picks optimal 3 across all 6 prefixes:
+  // flatPhys(60) + incPhys(175%) + flatFire(150): (((80+60)*2.75*1.2) + 150) * 1.5 = (462 + 150) * 1.5 = 918 (> 882 all-phys!)
+  const totalRes = calculateHolisticTarget({
+    categoryId: 'weapon.bow',
+    defenseSubtype: 'all',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: bases,
+    categoryMods: mods,
+    selectedMods: [],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'dps', perfectionPct: 70, prefixOverride: 3, asOverride: 'on' },
+  });
+  assert.equal(totalRes.stats[0].maxCeiling, 918);
+  assert.equal(totalRes.equipmentOverrides.minDps, String(Math.round(918 * 0.7))); // 643
+});
+
+test('v1.016 Conservative Local Slot Budget: Open Prefix/Suffix, REQ, COUNT forced vs mixed, NOT=0, soft weighted clamp >= 1', () => {
+  const mkMod = (id: string, affixType: 'prefix' | 'suffix'): ModDefinition => ({
+    id,
+    group: id,
+    categoryId: 'armour.gloves',
+    text: id,
+    affixType,
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 10 }] }],
+  });
+  const modMap = new Map<string, ModDefinition>([
+    ['p1', mkMod('p1', 'prefix')],
+    ['p2', mkMod('p2', 'prefix')],
+    ['p3', mkMod('p3', 'prefix')],
+    ['s1', mkMod('s1', 'suffix')],
+    ['s2', mkMod('s2', 'suffix')],
+    ['s3', mkMod('s3', 'suffix')],
+    ['local_p', mkMod('local_p', 'prefix')],
+  ]);
+  const localModIds = new Set(['local_p']);
+
+  // 1. Open Prefix + 1 REQ prefix + 1 NOT prefix (NOT reserves 0!) -> hardPre = 2, autoPrefixBudget = 1
+  const r1 = computeLocalSlotBudget({
+    selectedMods: [
+      { modId: 'p1', multiplier: 1, mode: 'req' },
+      { modId: 'p2', multiplier: 0, mode: 'not' },
+      { modId: 'local_p', multiplier: 1, mode: 'req' }, // local mod ignored
+    ],
+    modMap,
+    localModIds,
+    countGroupMins: {},
+    openPrefix: true,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    prefixOverride: 'auto',
+    asOverride: 'auto',
+  });
+  assert.equal(r1.hardPre, 2);
+  assert.equal(r1.autoPrefixBudget, 1);
+
+  // 2. COUNT group with 2 prefixes + 0 suffixes, min=2 -> forces 2 prefixes; mixed COUNT group with 2 prefixes + 2 suffixes, min=2 -> forces 0 prefixes!
+  const rCountForced = computeLocalSlotBudget({
+    selectedMods: [
+      { modId: 'p1', multiplier: 1, mode: 'count', countGroup: 1 },
+      { modId: 'p2', multiplier: 1, mode: 'count', countGroup: 1 },
+    ],
+    modMap,
+    localModIds,
+    countGroupMins: { 1: 2 },
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    prefixOverride: 'auto',
+    asOverride: 'auto',
+  });
+  assert.equal(rCountForced.hardPre, 2);
+  assert.equal(rCountForced.autoPrefixBudget, 1);
+
+  const rCountMixed = computeLocalSlotBudget({
+    selectedMods: [
+      { modId: 'p1', multiplier: 1, mode: 'count', countGroup: 1 },
+      { modId: 'p2', multiplier: 1, mode: 'count', countGroup: 1 },
+      { modId: 's1', multiplier: 1, mode: 'count', countGroup: 1 },
+      { modId: 's2', multiplier: 1, mode: 'count', countGroup: 1 },
+    ],
+    modMap,
+    localModIds,
+    countGroupMins: { 1: 2 },
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 2,
+    prefixOverride: 'auto',
+    asOverride: 'auto',
+  });
+  assert.equal(rCountMixed.hardPre, 0);
+  assert.equal(rCountMixed.autoPrefixBudget, 3);
+
+  // 3. Soft weighted prefixes: 3 weighted suffixes + 1 weighted prefix, targetN=4 -> softPre=1 -> autoPrefixBudget=2
+  const rSoft = computeLocalSlotBudget({
+    selectedMods: [
+      { modId: 'p1', multiplier: 1, mode: 'weighted' },
+      { modId: 's1', multiplier: 1, mode: 'weighted' },
+      { modId: 's2', multiplier: 1, mode: 'weighted' },
+      { modId: 's3', multiplier: 1, mode: 'weighted' },
+    ],
+    modMap,
+    localModIds,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    prefixOverride: 'auto',
+    asOverride: 'auto',
+  });
+  assert.equal(rSoft.softPre, 1);
+  assert.equal(rSoft.autoPrefixBudget, 2);
+
+  // 4. Hard reserved prefixes >= 3 -> autoPrefixBudget = 0; hard reserved suffixes >= 3 -> autoAsBudget = 0
+  const rFull = computeLocalSlotBudget({
+    selectedMods: [
+      { modId: 'p1', multiplier: 1, mode: 'req' },
+      { modId: 'p2', multiplier: 1, mode: 'req' },
+      { modId: 's1', multiplier: 1, mode: 'req' },
+      { modId: 's2', multiplier: 1, mode: 'req' },
+    ],
+    modMap,
+    localModIds,
+    countGroupMins: {},
+    openPrefix: true,
+    openSuffix: true,
+    targetMatchedMods: 4,
+    prefixOverride: 'auto',
+    asOverride: 'auto',
+  });
+  assert.equal(rFull.hardPre, 3);
+  assert.equal(rFull.autoPrefixBudget, 0);
+  assert.equal(rFull.hardSuf, 3);
+  assert.equal(rFull.autoAsBudget, 0);
+  assert.equal(rFull.effectiveAsBudget, 0);
+});
+
+test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holistic preset/backup/Share Setup persistence', () => {
+  // 1. Category gating & dynamic sort options
+  assert.equal(getHolisticKind('armour.gloves'), 'defence');
+  assert.equal(getHolisticKind('armour.focus'), 'defence');
+  assert.equal(getHolisticKind('weapon.bow'), 'weapon');
+  assert.equal(getHolisticKind('accessory.ring'), null);
+  assert.equal(getHolisticKind('weapon.wand'), null);
+  assert.equal(getHolisticKind('weapon.sceptre'), null);
+
+  assert.deepEqual(getAvailableHolisticModes('armour.gloves', 'str_int'), ['both', 'ar', 'es']);
+  assert.deepEqual(getAvailableHolisticModes('armour.focus', 'all'), ['es']);
+  assert.deepEqual(getAvailableHolisticModes('armour.buckler', 'all'), ['ev']);
+  assert.deepEqual(getAvailableHolisticModes('weapon.bow', 'all'), ['pdps', 'edps', 'dps']);
+  assert.deepEqual(getAvailableHolisticModes('accessory.ring', 'all'), []);
+
+  assert.deepEqual(getAvailableSortOptions('armour.gloves', 'str_int'), [
+    'weight_desc',
+    'price_asc',
+    'ar_desc',
+    'es_desc',
+  ]);
+  assert.deepEqual(getAvailableSortOptions('weapon.bow', 'all'), [
+    'weight_desc',
+    'price_asc',
+    'pdps_desc',
+    'edps_desc',
+    'dps_desc',
+  ]);
+  assert.deepEqual(getAvailableSortOptions('accessory.ring', 'all'), ['weight_desc', 'price_asc']);
+
+  // Adaptation on defense/category switch
+  assert.equal(adaptHolisticModeForContext('ar', 'armour.gloves', 'dex'), 'ev');
+  assert.equal(adaptHolisticModeForContext('ar', 'armour.gloves', 'str_int'), 'ar');
+  assert.equal(adaptHolisticModeForContext('ar', 'accessory.ring', 'all'), 'off');
+  assert.equal(adaptSortOptionForContext('ar_desc', 'armour.gloves', 'dex'), 'weight_desc');
+  assert.equal(adaptSortOptionForContext('pdps_desc', 'accessory.ring', 'all'), 'weight_desc');
+
+  // 2. Trade API payload sort keys (even with 0 weighted filters!) & auto-synced equipment_filters
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+  const bowCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.bow')!;
+  const ringCat = POE2_CATEGORIES.find((c) => c.id === 'accessory.ring')!;
+
+  const syncedArmourFilters = applyHolisticEquipmentOverrides(
+    { ...DEFAULT_QUICK_FILTERS, sort: 'ar_desc' },
+    { minArmour: '420' }
+  );
+  const arPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [],
+    minWeightSum: undefined,
+    filters: syncedArmourFilters,
+  });
+  assert.deepEqual(arPayload.sort, { ar: 'desc' });
+  assert.deepEqual(arPayload.query.filters.equipment_filters, { filters: { ar: { min: 420 } } });
+
+  const pdpsPayload = buildTradePayload({
+    category: bowCat,
+    weightedFilters: [],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, sort: 'pdps_desc', minPdps: '610' },
+  });
+  assert.deepEqual(pdpsPayload.sort, { pdps: 'desc' });
+  assert.deepEqual(pdpsPayload.query.filters.equipment_filters, { filters: { pdps: { min: 610 } } });
+
+  // Invalid equipment sort on Ring falls back safely
+  const ringPayload = buildTradePayload({
+    category: ringCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, sort: 'ar_desc' },
+  });
+  assert.deepEqual(ringPayload.sort, { 'statgroup.0': 'desc' });
+
+  // 3. Persistence round-trip: SavedPreset, duplicate, backup JSON, legacy fallback, and Share Setup (#s=...)
+  const holisticState = {
+    mode: 'both' as const,
+    perfectionPct: 75,
+    prefixOverride: 2 as const,
+    asOverride: 'auto' as const,
+  };
+  const preset: SavedPreset = {
+    id: 'p-holistic-1',
+    name: 'Hybrid Chest Target',
+    note: '',
+    folderId: null,
+    order: 0,
+    createdAt: '2026-12-06T00:00:00.000Z',
+    updatedAt: '2026-12-06T00:00:00.000Z',
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str_int',
+    baseType: '',
+    maxIlvl: 85,
+    selectedMods: [],
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, sort: 'es_desc' },
+    holisticTarget: holisticState,
+    tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard',
+  };
+
+  const backup = createBackupPayload([], [preset], {});
+  const parsed = parseBackupJson(JSON.stringify(backup));
+  assert.deepEqual(parsed.presets[0].holisticTarget, holisticState);
+  assert.equal(parsed.presets[0].filters.sort, 'es_desc');
+
+  // Legacy preset without holisticTarget defaults safely to mode: 'off'
+  assert.deepEqual(normalizeHolisticTarget(undefined), DEFAULT_HOLISTIC_TARGET);
+
+  const dup = duplicatePresetInList([preset], [], preset.id, 'Hybrid Copy', null);
+  assert.deepEqual(dup.duplicated?.holisticTarget, holisticState);
+  assert.notEqual(dup.duplicated?.holisticTarget, preset.holisticTarget);
+
+  // Share Setup (#s=...) round-trip
+  const hash = encodeSharedSetupToHash({
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str_int',
+    baseType: '',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, sort: 'ar_desc' },
+    holisticTarget: holisticState,
+  });
+  const decoded = decodeSharedSetupFromHash(hash);
+  assert.ok(decoded);
+  assert.deepEqual(decoded!.holisticTarget, holisticState);
+  assert.equal(decoded!.filters.sort, 'ar_desc');
+});

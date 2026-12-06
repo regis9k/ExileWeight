@@ -343,11 +343,26 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     };
   }
 
-  // Only sort by statgroup.0 when Weighted Sum group is present at stats[0]; otherwise fall back to price
-  const sort: Poe2TradePayload['sort'] =
-    !hasWeightedFilters || filters.sort === 'price_asc'
-      ? { price: 'asc' }
-      : { 'statgroup.0': 'desc' };
+  // Resolve PoE 2 Trade API sort order (equipment sorts work even without weighted filters;
+  // statgroup.0 requires a Weighted Sum group at stats[0], otherwise falls back to price)
+  let sort: Poe2TradePayload['sort'];
+  if (filters.sort === 'price_asc') {
+    sort = { price: 'asc' };
+  } else if (filters.sort === 'ar_desc' && isArmourDefenseCategory(category)) {
+    sort = { ar: 'desc' };
+  } else if (filters.sort === 'ev_desc' && isArmourDefenseCategory(category)) {
+    sort = { ev: 'desc' };
+  } else if (filters.sort === 'es_desc' && isArmourDefenseCategory(category)) {
+    sort = { es: 'desc' };
+  } else if (filters.sort === 'pdps_desc' && isAttackWeaponCategory(category)) {
+    sort = { pdps: 'desc' };
+  } else if (filters.sort === 'edps_desc' && isAttackWeaponCategory(category)) {
+    sort = { edps: 'desc' };
+  } else if (filters.sort === 'dps_desc' && isAttackWeaponCategory(category)) {
+    sort = { dps: 'desc' };
+  } else {
+    sort = hasWeightedFilters ? { 'statgroup.0': 'desc' } : { price: 'asc' };
+  }
 
   const cleanBaseType = (baseType ?? '').trim();
 
