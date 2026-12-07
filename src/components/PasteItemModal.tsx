@@ -655,7 +655,15 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                             </div>
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]">
                               {evaluation.holisticBenchmark.rollQualityLabel && (
-                                <span className="font-mono text-[#e0b455]">
+                                <span
+                                  data-testid="eval-holistic-roll-quality"
+                                  title={evaluation.holisticBenchmark.rollQualityTooltip || undefined}
+                                  className={`font-mono text-[#e0b455] ${
+                                    evaluation.holisticBenchmark.rollQualityTooltip
+                                      ? 'cursor-help underline decoration-dotted decoration-[#8a6d2b] underline-offset-2'
+                                      : ''
+                                  }`}
+                                >
                                   {evaluation.holisticBenchmark.rollQualityLabel}
                                 </span>
                               )}
@@ -993,7 +1001,15 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                         </div>
                         <div className="text-right text-[11px] font-mono">
                           {loadPlan.holisticPlan.benchmark.rollQualityLabel && (
-                            <div className="text-[#e0b455]">
+                            <div
+                              data-testid="load-holistic-roll-quality"
+                              title={loadPlan.holisticPlan.benchmark.rollQualityTooltip || undefined}
+                              className={`text-[#e0b455] ${
+                                loadPlan.holisticPlan.benchmark.rollQualityTooltip
+                                  ? 'cursor-help underline decoration-dotted decoration-[#8a6d2b] underline-offset-2'
+                                  : ''
+                              }`}
+                            >
                               {loadPlan.holisticPlan.benchmark.rollQualityLabel}
                             </div>
                           )}

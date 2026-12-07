@@ -1,4 +1,9 @@
-import { ManualStatMappings, ModDefinition, TradeStatEntry } from '../types/poe2';
+import {
+  HolisticTargetMode,
+  ManualStatMappings,
+  ModDefinition,
+  TradeStatEntry,
+} from '../types/poe2';
 
 /**
  * Strips PoE 2 inline tooltip hyperlink markup from stat description strings:
@@ -344,6 +349,82 @@ export function extractCanonicalTokens(text: string): string[] {
     .filter((tok) => tok.length >= 2 && !STOP_WORDS.has(tok));
 }
 
+export type InflatingRuneBucketKey = 'armour' | 'evasion' | 'es' | 'pdps' | 'edps' | 'dps';
+
+export interface InflatingRuneStat {
+  id: string;
+  text: string;
+}
+
+export type InflatingRuneBuckets = Record<InflatingRuneBucketKey, InflatingRuneStat[]>;
+
+const RUNE_DISQUALIFIER_RE =
+  /\b(spell|spells|minion|minions|totem|totems|ally|allies|presence|companion|companions|while|if you|recently|on kill|per |from equipped|with bows|with maces|with swords|with axes|with spears|with crossbows|with quarterstaves|as extra|critical|chaos|thorns|to attacks|to spells|leech|resistance|life|mana|spirit|rarity|attribute|strength|dexterity|intelligence|accuracy|stun|block|movement|chill|freeze|shock|ignite|ailment|flask|charm|curse|brand|mine|trap)\b/i;
+
+const RUNE_AR_RE = /^(?:\+?#\s+to|#%\s+increased)\s+armour$/i;
+const RUNE_EV_RE = /^(?:\+?#\s+to|#%\s+increased)\s+evasion(?:\s+rating)?$/i;
+const RUNE_ES_RE = /^(?:\+?#\s+to|#%\s+increased)\s+(?:maximum\s+)?energy\s+shield$/i;
+const RUNE_AR_EV_RE = /^(?:\+?#\s+to|#%\s+increased)\s+armour\s+and\s+evasion(?:\s+rating)?$/i;
+const RUNE_AR_ES_RE =
+  /^(?:\+?#\s+to|#%\s+increased)\s+armour\s+and\s+(?:maximum\s+)?energy\s+shield$/i;
+const RUNE_EV_ES_RE =
+  /^(?:\+?#\s+to|#%\s+increased)\s+evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i;
+const RUNE_ALL_DEF_RE =
+  /^(?:\+?#\s+to|#%\s+increased)\s+armour,\s*evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i;
+const RUNE_PHYS_RE =
+  /^(?:#%\s+increased\s+physical\s+damage|adds\s+#\s+to\s+#\s+physical\s+damage)$/i;
+const RUNE_ELE_FLAT_RE = /^adds\s+#\s+to\s+#\s+(?:fire|cold|lightning)\s+damage$/i;
+const RUNE_AS_RE = /^#%\s+increased\s+attack\s+speed$/i;
+
+function classifyInflatingRuneBuckets(entry: TradeStatEntry): InflatingRuneBucketKey[] {
+  if (!entry.id.startsWith('rune.')) return [];
+  if (entry.ref && /\(global\)/i.test(entry.ref) && !/\(local\)/i.test(entry.ref)) {
+    return [];
+  }
+
+  const cleaned = cleanPoe2Markup(entry.text)
+    .replace(/\s*\((?:local|martial weapons|armour|weapons?)\)\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned || RUNE_DISQUALIFIER_RE.test(cleaned)) return [];
+
+  const buckets = new Set<InflatingRuneBucketKey>();
+
+  if (RUNE_AR_RE.test(cleaned)) {
+    buckets.add('armour');
+  } else if (RUNE_EV_RE.test(cleaned)) {
+    buckets.add('evasion');
+  } else if (RUNE_ES_RE.test(cleaned)) {
+    buckets.add('es');
+  } else if (RUNE_AR_EV_RE.test(cleaned)) {
+    buckets.add('armour');
+    buckets.add('evasion');
+  } else if (RUNE_AR_ES_RE.test(cleaned)) {
+    buckets.add('armour');
+    buckets.add('es');
+  } else if (RUNE_EV_ES_RE.test(cleaned)) {
+    buckets.add('evasion');
+    buckets.add('es');
+  } else if (RUNE_ALL_DEF_RE.test(cleaned)) {
+    buckets.add('armour');
+    buckets.add('evasion');
+    buckets.add('es');
+  } else if (RUNE_PHYS_RE.test(cleaned)) {
+    buckets.add('pdps');
+    buckets.add('dps');
+  } else if (RUNE_ELE_FLAT_RE.test(cleaned)) {
+    buckets.add('edps');
+    buckets.add('dps');
+  } else if (RUNE_AS_RE.test(cleaned)) {
+    buckets.add('pdps');
+    buckets.add('edps');
+    buckets.add('dps');
+  }
+
+  return Array.from(buckets);
+}
+
 export interface StatLookupIndex {
   byId: Map<string, TradeStatEntry>;
   /** Exact sign-agnostic, `(Local)`-stripped normalized text (from entry.text & entry.aliases) -> matching stats */
@@ -357,6 +438,8 @@ export interface StatLookupIndex {
   byStrippedNorm: Map<string, TradeStatEntry[]>;
   byStrippedStem: Map<string, TradeStatEntry[]>;
   byTokenKey: Map<string, TradeStatEntry[]>;
+  /** Pre-indexed inflating `rune.stat_*` IDs per Holistic defence/weapon target (built once per catalog) */
+  inflatingRunes: InflatingRuneBuckets;
 }
 
 /**
@@ -374,6 +457,14 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
   const byStrippedNorm = new Map<string, TradeStatEntry[]>();
   const byStrippedStem = new Map<string, TradeStatEntry[]>();
   const byTokenKey = new Map<string, TradeStatEntry[]>();
+  const inflatingRunes: InflatingRuneBuckets = {
+    armour: [],
+    evasion: [],
+    es: [],
+    pdps: [],
+    edps: [],
+    dps: [],
+  };
 
   const pushMapList = (map: Map<string, TradeStatEntry[]>, key: string, entry: TradeStatEntry) => {
     const list = map.get(key);
@@ -398,6 +489,20 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
       entry.type === entryType ? entry : { ...entry, type: entryType };
 
     byId.set(normalizedEntry.id, normalizedEntry);
+
+    // Pre-index inflating `rune.*` stat IDs once per Trade catalog
+    if (normalizedEntry.id.startsWith('rune.')) {
+      const runeBuckets = classifyInflatingRuneBuckets(normalizedEntry);
+      if (runeBuckets.length > 0) {
+        const runeInfo: InflatingRuneStat = {
+          id: normalizedEntry.id,
+          text: normalizedEntry.text,
+        };
+        for (const bucketKey of runeBuckets) {
+          inflatingRunes[bucketKey].push(runeInfo);
+        }
+      }
+    }
 
     const primaryTexts: string[] = [
       normalizedEntry.text,
@@ -453,7 +558,49 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
     byStrippedNorm,
     byStrippedStem,
     byTokenKey,
+    inflatingRunes,
   };
+}
+
+/**
+ * O(1) lookup returning the deduplicated list of inflating `rune.stat_*` entries
+ * to exclude via Trade API `NOT` for the active Holistic Defence / Weapon DPS mode.
+ */
+export function getInflatingRuneStatsForHolisticMode(
+  statIndex: StatLookupIndex,
+  mode: HolisticTargetMode,
+  activeDefenseStats: Array<'ar' | 'ev' | 'es'> = []
+): InflatingRuneStat[] {
+  if (mode === 'off') return [];
+  const buckets = statIndex.inflatingRunes;
+  if (!buckets) return [];
+
+  if (mode === 'ar') return buckets.armour;
+  if (mode === 'ev') return buckets.evasion;
+  if (mode === 'es') return buckets.es;
+  if (mode === 'pdps') return buckets.pdps;
+  if (mode === 'edps') return buckets.edps;
+  if (mode === 'dps') return buckets.dps;
+
+  if (mode === 'both') {
+    const seen = new Set<string>();
+    const combined: InflatingRuneStat[] = [];
+    const targetStats: Array<'ar' | 'ev' | 'es'> =
+      activeDefenseStats.length > 0 ? activeDefenseStats : ['ar', 'ev', 'es'];
+    for (const st of targetStats) {
+      const list =
+        st === 'ar' ? buckets.armour : st === 'ev' ? buckets.evasion : buckets.es;
+      for (const item of list) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          combined.push(item);
+        }
+      }
+    }
+    return combined;
+  }
+
+  return [];
 }
 
 const statLookupIndexCache = new WeakMap<TradeStatEntry[], StatLookupIndex>();

@@ -98,6 +98,20 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'desecrated.stat_2901986750', text: '+#% to all Elemental Resistances', type: 'desecrated' },
   { id: 'desecrated.stat_3917489142', text: '#% increased Rarity of Items found', type: 'desecrated' },
   { id: 'desecrated.stat_3981240776', text: '+# to Spirit', type: 'desecrated' },
+
+  // Socketed Rune / Soul Core stats (PoE 2 Trade API `rune.*` pool)
+  { id: 'rune.stat_3321629045', text: '#% increased Armour, Evasion and Energy Shield', type: 'rune' },
+  { id: 'rune.stat_1062208444', text: '#% increased Armour', type: 'rune' },
+  { id: 'rune.stat_124859000', text: '#% increased Evasion Rating', type: 'rune' },
+  { id: 'rune.stat_4015621042', text: '#% increased Energy Shield', type: 'rune' },
+  { id: 'rune.stat_1509134228', text: '#% increased Physical Damage', type: 'rune' },
+  { id: 'rune.stat_1940865751', text: 'Adds # to # Physical Damage', type: 'rune' },
+  { id: 'rune.stat_709508406', text: 'Adds # to # Fire Damage', type: 'rune' },
+  { id: 'rune.stat_1037193709', text: 'Adds # to # Cold Damage', type: 'rune' },
+  { id: 'rune.stat_3336890334', text: 'Adds # to # Lightning Damage', type: 'rune' },
+  { id: 'rune.stat_210067635', text: '#% increased Attack Speed', type: 'rune' },
+  // Non-inflating utility/resistance rune (must NEVER be excluded by No Def/DPS Runes)
+  { id: 'rune.stat_3372524247', text: '+#% to Fire Resistance', type: 'rune' },
 ];
 
 const STARTER_GLOVES_MODS: ModDefinition[] = [

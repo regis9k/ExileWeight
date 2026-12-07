@@ -11,10 +11,12 @@ import {
   getHolisticModeLabel,
   getHolisticModeShortLabel,
 } from '../utils/holisticEngine';
+import { InflatingRuneStat } from '../utils/statMatcher';
 
 interface HolisticTargetBarProps {
   state: HolisticTargetState;
   result: HolisticCalculationResult;
+  excludedRuneStats: InflatingRuneStat[];
   onChange: (patch: Partial<HolisticTargetState>) => void;
   onExcludeLocalMods: (modIds: string[]) => void;
 }
@@ -28,6 +30,7 @@ function formatInt(n: number): string {
 export const HolisticTargetBar: React.FC<HolisticTargetBarProps> = ({
   state,
   result,
+  excludedRuneStats,
   onChange,
   onExcludeLocalMods,
 }) => {
@@ -73,7 +76,7 @@ export const HolisticTargetBar: React.FC<HolisticTargetBarProps> = ({
               key={mode}
               type="button"
               data-testid={`holistic-enable-${mode}`}
-              onClick={() => onChange({ mode })}
+              onClick={() => onChange({ mode, excludeInflatingRunes: true })}
               className="px-2 py-0.5 rounded text-[10.5px] font-medium bg-[#1b1b24] hover:bg-[#c89b3c]/20 text-[#d8d3c8] hover:text-[#f5d78e] border border-[#2e2e3a] hover:border-[#c89b3c]/60 transition-colors cursor-pointer whitespace-nowrap"
               title={`Enable ${titleText} targeting ${getHolisticModeLabel(mode)}`}
             >
@@ -311,32 +314,73 @@ export const HolisticTargetBar: React.FC<HolisticTargetBarProps> = ({
             {targetFloorSummary}
           </span>
 
-          {/* Muted Equivalent Roll Quality Indicator */}
+          {/* Muted Equivalent Average Tier Readout with Hover Roll Breakdown */}
           {result.rollQualityLabel && (
             <span
               data-testid="holistic-roll-quality"
-              className="text-[10.5px] font-mono text-[#8e8b82] whitespace-nowrap"
+              title={result.rollQualityTooltip || undefined}
+              className={`text-[10.5px] font-mono text-[#a39f95] whitespace-nowrap ${
+                result.rollQualityTooltip
+                  ? 'cursor-help underline decoration-dotted decoration-[#5b5952] underline-offset-2'
+                  : ''
+              }`}
             >
               {result.rollQualityLabel}
             </span>
           )}
         </div>
 
-        {/* Double-counting safeguard button */}
-        {overlapCount > 0 && (
-          <button
-            type="button"
-            data-testid="holistic-exclude-local-btn"
-            onClick={() => onExcludeLocalMods(result.overlappingSelectedModIds)}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium bg-[#f59e0b]/15 hover:bg-[#f59e0b]/25 text-[#fbbf24] border border-[#f59e0b]/45 transition-colors cursor-pointer whitespace-nowrap"
-            title="Uncheck selected local defence/weapon mods already covered by Holistic Target to avoid double-counting in Weighted Sum"
-          >
-            <AlertTriangle className="w-3 h-3 shrink-0" />
-            <span>
-              Exclude {overlapCount} local mod{overlapCount === 1 ? '' : 's'}
-            </span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Contextual Inflating-Rune Exclusion Toggle (Trade API NOT on inflating rune.stat_*) */}
+          {(() => {
+            const runeToggleChecked = state.excludeInflatingRunes !== false;
+            const runeToggleLabel = isWeapon ? 'No DPS Runes' : 'No Def Runes';
+            const runeCount = excludedRuneStats.length;
+            const runeTooltip =
+              runeCount > 0
+                ? `Excludes ${runeCount} inflating ${isWeapon ? 'weapon DPS' : 'defence'} rune stat${
+                    runeCount === 1 ? '' : 's'
+                  } via Trade NOT (0-socket, empty-socket, and non-inflating resistance/utility runes still pass):\n${excludedRuneStats
+                    .map((r) => `• ${r.text}`)
+                    .join('\n')}`
+                : `Excludes inflating ${isWeapon ? 'weapon DPS' : 'defence'} rune.stat_* mods via Trade NOT when available in the loaded Trade catalog.`;
+            return (
+              <label
+                title={runeTooltip}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] cursor-pointer select-none whitespace-nowrap transition-colors ${
+                  runeToggleChecked
+                    ? 'bg-[#171722] border-[#353546] text-[#d9d5cb] hover:border-[#c89b3c]/50'
+                    : 'bg-[#0e0e13] border-[#24242f] text-[#7c7970] hover:text-[#b7b4aa]'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="holistic-exclude-runes-checkbox"
+                  checked={runeToggleChecked}
+                  onChange={(e) => onChange({ excludeInflatingRunes: e.target.checked })}
+                  className="w-3 h-3 rounded border-[#3a3a4a] bg-[#0c0c10] accent-[#c89b3c] cursor-pointer"
+                />
+                <span>{runeToggleLabel}</span>
+              </label>
+            );
+          })()}
+
+          {/* Double-counting safeguard button */}
+          {overlapCount > 0 && (
+            <button
+              type="button"
+              data-testid="holistic-exclude-local-btn"
+              onClick={() => onExcludeLocalMods(result.overlappingSelectedModIds)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium bg-[#f59e0b]/15 hover:bg-[#f59e0b]/25 text-[#fbbf24] border border-[#f59e0b]/45 transition-colors cursor-pointer whitespace-nowrap"
+              title="Uncheck selected local defence/weapon mods already covered by Holistic Target to avoid double-counting in Weighted Sum"
+            >
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+              <span>
+                Exclude {overlapCount} local mod{overlapCount === 1 ? '' : 's'}
+              </span>
+            </button>
+          )}
+        </div>
       </div>
     </section>
   );

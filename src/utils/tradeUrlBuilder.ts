@@ -66,6 +66,21 @@ export function parsePositiveIntFilter(
 }
 
 /**
+ * Parses a non-negative integer filter string (0..maxAllowed), used for Sockets Min/Max.
+ */
+export function parseNonNegativeIntFilter(
+  raw: string | undefined,
+  maxAllowed?: number
+): number | null {
+  const trimmed = (raw ?? '').trim();
+  if (trimmed === '' || !/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
+  if (maxAllowed !== undefined && parsed > maxAllowed) return null;
+  return parsed;
+}
+
+/**
  * Derives the highest PoE 2 affix item level equippable at character level L (1-100).
  * PoE 2 affix level requirement is floor(0.8 * affix_ilvl), so the exact inverse is:
  * derivedIlvl = clamp(floor((5 * L + 4) / 4), 1, 85).
@@ -305,9 +320,13 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   }
 
   if (isSocketableCategory(category)) {
-    const sockets = parsePositiveIntFilter(filters.minSockets, 6);
-    if (sockets !== null) {
-      equipFilters.rune_sockets = { min: sockets };
+    const minSockets = parseNonNegativeIntFilter(filters.minSockets, 6);
+    const maxSockets = parseNonNegativeIntFilter(filters.maxSockets, 6);
+    if (minSockets !== null || maxSockets !== null) {
+      equipFilters.rune_sockets = {
+        ...(minSockets !== null ? { min: minSockets } : {}),
+        ...(maxSockets !== null ? { max: maxSockets } : {}),
+      };
     }
   }
 

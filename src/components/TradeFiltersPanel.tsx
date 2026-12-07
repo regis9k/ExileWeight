@@ -31,6 +31,7 @@ import {
   getAvailableSortOptions,
 } from '../utils/holisticEngine';
 import { ActiveCountGroupInfo, getCountGroupStyle } from '../utils/modConstraintMode';
+import { WeightedSumTierEstimate } from '../utils/tierEstimator';
 import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
 
@@ -38,6 +39,7 @@ interface TradeFiltersPanelProps {
   category: ItemCategoryMeta;
   defenseSubtype: DefenseSubtype;
   holisticAutoFields?: Set<EquipmentFilterField>;
+  weightedSumTierEstimate?: WeightedSumTierEstimate | null;
   maxIlvl: number;
   mappedSelectedCount: number;
   weightedModCount: number;
@@ -97,6 +99,9 @@ const QUICK_PERFECTION_PCTS = [75, 80, 85, 90, 95];
 const COMPACT_NUM_INPUT =
   'w-full px-1.5 py-1 h-7 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none';
 
+const COMPACT_SOCKET_INPUT =
+  'w-full px-1 py-1 h-7 text-center text-[11px] font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
+
 const COMPACT_AUTO_NUM_INPUT =
   'w-full px-1.5 py-1 h-7 text-xs font-mono tabular-nums rounded bg-[#181510] border border-[#c89b3c]/65 text-[#f7dca0] placeholder:text-[#5c5a54] focus:border-[#e0b455] focus:outline-none';
 
@@ -115,6 +120,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   category,
   defenseSubtype,
   holisticAutoFields,
+  weightedSumTierEstimate,
   maxIlvl,
   mappedSelectedCount,
   weightedModCount,
@@ -364,27 +370,51 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-[10.5px] text-[#7a7870]">
-            <span className="truncate">
-              {isFilterOnlyQuery
-                ? 'Filter-only (Weighted Sum omitted)'
-                : thresholdSettings.isMinCleared
-                  ? 'Min omitted from Trade query'
-                  : thresholdCalc.isManualOverride
-                    ? 'Manual override active'
-                    : 'Auto from top N multipliers'}
+          <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-[#7a7870]">
+            <span className="truncate flex items-center gap-1 min-w-0">
+              {isFilterOnlyQuery ? (
+                <span>Filter-only (Weighted Sum omitted)</span>
+              ) : thresholdSettings.isMinCleared ? (
+                <span>Min omitted from Trade query</span>
+              ) : thresholdCalc.isManualOverride ? (
+                <>
+                  <span>Manual</span>
+                  {weightedSumTierEstimate && (
+                    <>
+                      <span>·</span>
+                      <span
+                        data-testid="weighted-sum-tier-readout"
+                        title={weightedSumTierEstimate.tooltip}
+                        className="font-mono text-[#a39f95] cursor-help underline decoration-dotted decoration-[#5b5952] underline-offset-2 truncate"
+                      >
+                        {weightedSumTierEstimate.label}
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span>Auto from top N</span>
+              )}
             </span>
             {!isFilterOnlyQuery &&
-              (thresholdSettings.isMinCleared || thresholdCalc.isManualOverride) &&
-              weightedModCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onThresholdChange({ manualMinOverride: '', isMinCleared: false })}
-                  className="text-[#c89b3c] hover:underline cursor-pointer shrink-0 ml-1"
-                >
-                  Auto ({thresholdCalc.calculatedMin})
-                </button>
-              )}
+            (thresholdSettings.isMinCleared || thresholdCalc.isManualOverride) &&
+            weightedModCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => onThresholdChange({ manualMinOverride: '', isMinCleared: false })}
+                className="text-[#c89b3c] hover:underline cursor-pointer shrink-0 ml-1"
+              >
+                Auto ({thresholdCalc.calculatedMin})
+              </button>
+            ) : !isFilterOnlyQuery && !thresholdSettings.isMinCleared && weightedSumTierEstimate ? (
+              <span
+                data-testid="weighted-sum-tier-readout"
+                title={weightedSumTierEstimate.tooltip}
+                className="font-mono text-[#a39f95] cursor-help underline decoration-dotted decoration-[#5b5952] underline-offset-2 shrink-0 whitespace-nowrap"
+              >
+                {weightedSumTierEstimate.label}
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -781,7 +811,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             <span className="block text-[11.5px] font-medium text-[#e5d8b8]">
               Weapon DPS ({category.label})
             </span>
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-[1fr_1fr_1fr_1.45fr] gap-1">
               <div>
                 <label htmlFor="min-dps-input" className="flex items-center justify-between text-[10px] text-[#9c9990] mb-0.5">
                   <span>DPS</span>
@@ -839,30 +869,47 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               <div>
                 <label
                   htmlFor="min-sockets-input"
-                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  title="Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)"
                   className="block text-[10px] text-[#9c9990] mb-0.5"
                 >
                   Sockets
                 </label>
-                <input
-                  id="min-sockets-input"
-                  aria-label="Min Sockets"
-                  type="number"
-                  min="1"
-                  max="6"
-                  step="1"
-                  placeholder="Any"
-                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
-                  value={filters.minSockets ?? ''}
-                  onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
-                />
+                <div className="grid grid-cols-2 gap-0.5">
+                  <input
+                    id="min-sockets-input"
+                    data-testid="min-sockets-input"
+                    aria-label="Min Sockets"
+                    type="number"
+                    min="0"
+                    max="6"
+                    step="1"
+                    placeholder="Min"
+                    title="Minimum Augmentable Sockets (0–6)"
+                    value={filters.minSockets ?? ''}
+                    onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
+                    className={COMPACT_SOCKET_INPUT}
+                  />
+                  <input
+                    id="max-sockets-input"
+                    data-testid="max-sockets-input"
+                    aria-label="Max Sockets"
+                    type="number"
+                    min="0"
+                    max="6"
+                    step="1"
+                    placeholder="Max"
+                    title="Maximum Augmentable Sockets (0–6)"
+                    value={filters.maxSockets ?? ''}
+                    onChange={(e) => onFiltersChange({ maxSockets: e.target.value })}
+                    className={COMPACT_SOCKET_INPUT}
+                  />
+                </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* Sceptre Equipment Filters (Min Spirit + Min Sockets) */}
+        {/* Sceptre Equipment Filters (Min Spirit + Sockets Min/Max) */}
         {!isArmourDefenseCategory(category) && hasEquipmentSpiritFilter(category) && (
           <div className="pt-1.5 border-t border-[#22222c] space-y-1">
             <span className="block text-[11.5px] font-medium text-[#e5d8b8]">
@@ -886,29 +933,47 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               <div>
                 <label
                   htmlFor="min-sockets-input"
-                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  title="Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)"
                   className="block text-[10px] text-[#9c9990] mb-0.5"
                 >
-                  Min Sockets
+                  Sockets
                 </label>
-                <input
-                  id="min-sockets-input"
-                  type="number"
-                  min="1"
-                  max="6"
-                  step="1"
-                  placeholder="Any"
-                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
-                  value={filters.minSockets ?? ''}
-                  onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
-                />
+                <div className="grid grid-cols-2 gap-1">
+                  <input
+                    id="min-sockets-input"
+                    data-testid="min-sockets-input"
+                    aria-label="Min Sockets"
+                    type="number"
+                    min="0"
+                    max="6"
+                    step="1"
+                    placeholder="Min"
+                    title="Minimum Augmentable Sockets (0–6)"
+                    value={filters.minSockets ?? ''}
+                    onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
+                    className={COMPACT_SOCKET_INPUT}
+                  />
+                  <input
+                    id="max-sockets-input"
+                    data-testid="max-sockets-input"
+                    aria-label="Max Sockets"
+                    type="number"
+                    min="0"
+                    max="6"
+                    step="1"
+                    placeholder="Max"
+                    title="Maximum Augmentable Sockets (0–6)"
+                    value={filters.maxSockets ?? ''}
+                    onChange={(e) => onFiltersChange({ maxSockets: e.target.value })}
+                    className={COMPACT_SOCKET_INPUT}
+                  />
+                </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* Caster Weapons (Wands & Staves) Equipment Filters (Min Sockets) */}
+        {/* Caster Weapons (Wands & Staves) Equipment Filters (Sockets Min/Max) */}
         {isSocketableCategory(category) &&
           !isAttackWeaponCategory(category) &&
           !isArmourDefenseCategory(category) &&
@@ -921,29 +986,47 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 <div>
                   <label
                     htmlFor="min-sockets-input"
-                    title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                    title="Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)"
                     className="block text-[10px] text-[#9c9990] mb-0.5"
                   >
-                    Min Sockets
+                    Sockets
                   </label>
-                  <input
-                    id="min-sockets-input"
-                    type="number"
-                    min="1"
-                    max="6"
-                    step="1"
-                    placeholder="Any"
-                    title="Minimum Augmentable Sockets (Runes / Soul Cores)"
-                    value={filters.minSockets ?? ''}
-                    onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
-                    className={COMPACT_NUM_INPUT}
-                  />
+                  <div className="grid grid-cols-2 gap-1">
+                    <input
+                      id="min-sockets-input"
+                      data-testid="min-sockets-input"
+                      aria-label="Min Sockets"
+                      type="number"
+                      min="0"
+                      max="6"
+                      step="1"
+                      placeholder="Min"
+                      title="Minimum Augmentable Sockets (0–6)"
+                      value={filters.minSockets ?? ''}
+                      onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
+                      className={COMPACT_SOCKET_INPUT}
+                    />
+                    <input
+                      id="max-sockets-input"
+                      data-testid="max-sockets-input"
+                      aria-label="Max Sockets"
+                      type="number"
+                      min="0"
+                      max="6"
+                      step="1"
+                      placeholder="Max"
+                      title="Maximum Augmentable Sockets (0–6)"
+                      value={filters.maxSockets ?? ''}
+                      onChange={(e) => onFiltersChange({ maxSockets: e.target.value })}
+                      className={COMPACT_SOCKET_INPUT}
+                    />
+                  </div>
                 </div>
               </div>
             </div>
           )}
 
-        {/* Armour & Equipment Filters (compact 3-column grid: 2 rows instead of 3) */}
+        {/* Armour & Equipment Filters (compact 3-column grid: 2 rows, Sockets Min/Max spans cols 2-3) */}
         {isArmourDefenseCategory(category) && (
           <div className="pt-1.5 border-t border-[#22222c] space-y-1">
             <span className="block text-[11.5px] font-medium text-[#e5d8b8]">
@@ -1016,26 +1099,44 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   className={COMPACT_NUM_INPUT}
                 />
               </div>
-              <div>
+              <div className="col-span-2">
                 <label
                   htmlFor="min-sockets-input"
-                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
+                  title="Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)"
                   className="block text-[10px] text-[#9c9990] mb-0.5"
                 >
-                  Min Sockets
+                  Sockets
                 </label>
-                <input
-                  id="min-sockets-input"
-                  type="number"
-                  min="1"
-                  max="6"
-                  step="1"
-                  placeholder="Any"
-                  title="Minimum Augmentable Sockets (Runes / Soul Cores)"
-                  value={filters.minSockets ?? ''}
-                  onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
-                  className={COMPACT_NUM_INPUT}
-                />
+                <div className="grid grid-cols-2 gap-1">
+                  <input
+                    id="min-sockets-input"
+                    data-testid="min-sockets-input"
+                    aria-label="Min Sockets"
+                    type="number"
+                    min="0"
+                    max="6"
+                    step="1"
+                    placeholder="Min"
+                    title="Minimum Augmentable Sockets (0–6)"
+                    value={filters.minSockets ?? ''}
+                    onChange={(e) => onFiltersChange({ minSockets: e.target.value })}
+                    className={COMPACT_SOCKET_INPUT}
+                  />
+                  <input
+                    id="max-sockets-input"
+                    data-testid="max-sockets-input"
+                    aria-label="Max Sockets"
+                    type="number"
+                    min="0"
+                    max="6"
+                    step="1"
+                    placeholder="Max"
+                    title="Maximum Augmentable Sockets (0–6)"
+                    value={filters.maxSockets ?? ''}
+                    onChange={(e) => onFiltersChange({ maxSockets: e.target.value })}
+                    className={COMPACT_SOCKET_INPUT}
+                  />
+                </div>
               </div>
             </div>
           </div>

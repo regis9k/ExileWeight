@@ -78,8 +78,8 @@ interface CompactSharedPayloadV1 {
   // [targetMatchedMods, targetPerfectionPct, manualMinOverride, isMinCleared(0|1)]
   t: [number, number, string, 0 | 1];
   f: Partial<QuickTradeFilters>;
-  // Optional Holistic Target tuple: [mode, perfectionPct, prefixOverride, asOverride]
-  h?: [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride];
+  // Optional Holistic Target tuple: [mode, perfectionPct, prefixOverride, asOverride, excludeInflatingRunes(0|1)?]
+  h?: [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride, (0 | 1)?];
 }
 
 function toBase64Url(input: string): string {
@@ -137,6 +137,7 @@ function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilt
   if (filters.minEnergyShield.trim()) out.minEnergyShield = filters.minEnergyShield.trim();
   if (filters.minSpirit.trim()) out.minSpirit = filters.minSpirit.trim();
   if (filters.minSockets.trim()) out.minSockets = filters.minSockets.trim();
+  if ((filters.maxSockets ?? '').trim()) out.maxSockets = filters.maxSockets.trim();
   if (filters.maxReqLvl.trim()) out.maxReqLvl = filters.maxReqLvl.trim();
   if (filters.maxReqStr.trim()) out.maxReqStr = filters.maxReqStr.trim();
   if (filters.maxReqDex.trim()) out.maxReqDex = filters.maxReqDex.trim();
@@ -211,12 +212,20 @@ export function encodeSharedSetupToHash(input: {
     f: compactQuickFilters(input.filters),
     ...(cleanHolistic.mode !== 'off'
       ? {
-          h: [
-            cleanHolistic.mode,
-            cleanHolistic.perfectionPct,
-            cleanHolistic.prefixOverride,
-            cleanHolistic.asOverride,
-          ] as [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride],
+          h: (cleanHolistic.excludeInflatingRunes === false
+            ? [
+                cleanHolistic.mode,
+                cleanHolistic.perfectionPct,
+                cleanHolistic.prefixOverride,
+                cleanHolistic.asOverride,
+                0,
+              ]
+            : [
+                cleanHolistic.mode,
+                cleanHolistic.perfectionPct,
+                cleanHolistic.prefixOverride,
+                cleanHolistic.asOverride,
+              ]) as [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride, (0 | 1)?],
         }
       : {}),
   };
@@ -316,6 +325,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
           perfectionPct: typeof rawH[1] === 'number' ? rawH[1] : undefined,
           prefixOverride: rawH[2] as HolisticPrefixOverride,
           asOverride: rawH[3] as HolisticAsOverride,
+          excludeInflatingRunes: rawH[4] === 0 ? false : true,
         })
       : normalizeHolisticTarget(null);
 

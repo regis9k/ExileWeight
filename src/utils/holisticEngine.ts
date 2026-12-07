@@ -15,6 +15,13 @@ import {
 } from '../types/poe2';
 import { resolveModConstraintMode } from './modConstraintMode';
 import { isNormalRareDroppableBase } from './repoeParser';
+import {
+  TierStep,
+  evalAffixTierCurve,
+  extractStatIndexTierSteps,
+  formatAverageTier,
+  solveContinuousTier,
+} from './tierEstimator';
 
 const CATEGORY_BY_ID = new Map(POE2_CATEGORIES.map((c) => [c.id, c]));
 
@@ -33,6 +40,7 @@ export const DEFAULT_HOLISTIC_TARGET: HolisticTargetState = {
   perfectionPct: 70,
   prefixOverride: 'auto',
   asOverride: 'auto',
+  excludeInflatingRunes: true,
 };
 
 const VALID_HOLISTIC_MODES = new Set<HolisticTargetMode>([
@@ -71,8 +79,9 @@ export function normalizeHolisticTarget(
   )
     ? (raw.asOverride as HolisticAsOverride)
     : 'auto';
+  const excludeInflatingRunes = raw.excludeInflatingRunes !== false;
 
-  return { mode, perfectionPct, prefixOverride, asOverride };
+  return { mode, perfectionPct, prefixOverride, asOverride, excludeInflatingRunes };
 }
 
 export function getHolisticKind(categoryId: string): HolisticKind {
@@ -245,6 +254,13 @@ export function getHolisticModeShortLabel(mode: HolisticTargetMode): string {
 // Local Mod Classification & T1 Value Extraction
 // ============================================================================
 
+export interface DefenceStatCurveEntry {
+  stat: DefenseStatKey;
+  kind: 'flat' | 'inc';
+  isHybrid: boolean;
+  steps: TierStep[];
+}
+
 export interface DefencePrefixContribution {
   modId: string;
   group: string;
@@ -258,6 +274,7 @@ export interface DefencePrefixContribution {
   touchesEv: boolean;
   touchesEs: boolean;
   hasNonDefenceCompanion: boolean;
+  statCurves: DefenceStatCurveEntry[];
 }
 
 export type WeaponLocalRole =
@@ -274,6 +291,7 @@ export interface WeaponLocalContribution {
   group: string;
   role: WeaponLocalRole;
   value: number; // avg damage for flats, max % for incPhys/hybridPhys/incAS
+  steps: TierStep[];
 }
 
 function stripLocalMarker(text: string): string {
@@ -358,50 +376,80 @@ export function classifyDefenceLocalPrefix(
   let incEs = 0;
   let hasNonDefenceCompanion = false;
   let valueIdx = 0;
+  const rawStatCurves: Array<{ stat: DefenseStatKey; kind: 'flat' | 'inc'; steps: TierStep[] }> = [];
 
   for (const line of lines) {
     if (NON_LOCAL_DEFENCE_LINE_RE.test(line)) {
       return null;
     }
     const placeholders = countPlaceholders(line);
-    const valObj = tier.values[Math.min(valueIdx, tier.values.length - 1)];
+    const currentValIdx = Math.min(valueIdx, tier.values.length - 1);
+    const valObj = tier.values[currentValIdx];
     const val = Math.max(0, valObj?.max ?? 0);
     valueIdx += Math.max(1, placeholders);
 
+    const addCurve = (stat: DefenseStatKey, kind: 'flat' | 'inc') => {
+      const steps = extractStatIndexTierSteps(mod, maxIlvl, currentValIdx, false);
+      if (steps.length > 0) {
+        rawStatCurves.push({ stat, kind, steps });
+      }
+    };
+
     if (FLAT_AR_RE.test(line)) {
       flatAr += val;
+      addCurve('ar', 'flat');
     } else if (FLAT_EV_RE.test(line)) {
       flatEv += val;
+      addCurve('ev', 'flat');
     } else if (FLAT_ES_RE.test(line)) {
       flatEs += val;
+      addCurve('es', 'flat');
     } else if (FLAT_AR_EV_RE.test(line)) {
       flatAr += val;
       flatEv += val;
+      addCurve('ar', 'flat');
+      addCurve('ev', 'flat');
     } else if (FLAT_AR_ES_RE.test(line)) {
       flatAr += val;
       flatEs += val;
+      addCurve('ar', 'flat');
+      addCurve('es', 'flat');
     } else if (FLAT_EV_ES_RE.test(line)) {
       flatEv += val;
       flatEs += val;
+      addCurve('ev', 'flat');
+      addCurve('es', 'flat');
     } else if (INC_AR_RE.test(line)) {
       incAr += val;
+      addCurve('ar', 'inc');
     } else if (INC_EV_RE.test(line)) {
       incEv += val;
+      addCurve('ev', 'inc');
     } else if (INC_ES_RE.test(line)) {
       incEs += val;
+      addCurve('es', 'inc');
     } else if (INC_AR_EV_RE.test(line)) {
       incAr += val;
       incEv += val;
+      addCurve('ar', 'inc');
+      addCurve('ev', 'inc');
     } else if (INC_AR_ES_RE.test(line)) {
       incAr += val;
       incEs += val;
+      addCurve('ar', 'inc');
+      addCurve('es', 'inc');
     } else if (INC_EV_ES_RE.test(line)) {
       incEv += val;
       incEs += val;
+      addCurve('ev', 'inc');
+      addCurve('es', 'inc');
     } else if (INC_ALL_DEF_RE.test(line)) {
       incAr += val;
       incEv += val;
       incEs += val;
+      addCurve('ar', 'inc');
+      addCurve('ev', 'inc');
+      addCurve('es', 'inc');
     } else if (COMPANION_HYBRID_DEFENCE_LINE_RE.test(line)) {
       // Valid local defence hybrid companion (e.g. +# to maximum Life / Mana / Stun Threshold)
       hasNonDefenceCompanion = true;
@@ -416,6 +464,11 @@ export function classifyDefenceLocalPrefix(
   const touchesEs = flatEs > 0 || incEs > 0;
   if (!touchesAr && !touchesEv && !touchesEs) return null;
 
+  const statCurves: DefenceStatCurveEntry[] = rawStatCurves.map((c) => ({
+    ...c,
+    isHybrid: hasNonDefenceCompanion,
+  }));
+
   return {
     modId: mod.id,
     group: mod.group || mod.id,
@@ -429,6 +482,7 @@ export function classifyDefenceLocalPrefix(
     touchesEv,
     touchesEs,
     hasNonDefenceCompanion,
+    statCurves,
   };
 }
 
@@ -470,6 +524,7 @@ export function classifyWeaponLocalMod(
         group: mod.group || mod.id,
         role: 'incAS',
         value: val,
+        steps: extractStatIndexTierSteps(mod, maxIlvl, 0, false),
       };
     }
     return null;
@@ -481,27 +536,57 @@ export function classifyWeaponLocalMod(
     const line = lines[0];
     if (DISQUALIFYING_WEAPON_LINE_RE.test(line)) return null;
 
-    const rangeAvg =
-      tier.values.length >= 2
-        ? (Math.max(0, tier.values[0].max) + Math.max(0, tier.values[1].max)) / 2
-        : Math.max(0, tier.values[0]?.max ?? 0);
+    const isRange = tier.values.length >= 2;
+    const rangeAvg = isRange
+      ? (Math.max(0, tier.values[0].max) + Math.max(0, tier.values[1].max)) / 2
+      : Math.max(0, tier.values[0]?.max ?? 0);
 
     if (WEAPON_FLAT_PHYS_RE.test(line) && rangeAvg > 0) {
-      return { modId: mod.id, group: mod.group || mod.id, role: 'flatPhys', value: rangeAvg };
+      return {
+        modId: mod.id,
+        group: mod.group || mod.id,
+        role: 'flatPhys',
+        value: rangeAvg,
+        steps: extractStatIndexTierSteps(mod, maxIlvl, 0, isRange),
+      };
     }
     if (WEAPON_FLAT_FIRE_RE.test(line) && rangeAvg > 0) {
-      return { modId: mod.id, group: mod.group || mod.id, role: 'flatFire', value: rangeAvg };
+      return {
+        modId: mod.id,
+        group: mod.group || mod.id,
+        role: 'flatFire',
+        value: rangeAvg,
+        steps: extractStatIndexTierSteps(mod, maxIlvl, 0, isRange),
+      };
     }
     if (WEAPON_FLAT_COLD_RE.test(line) && rangeAvg > 0) {
-      return { modId: mod.id, group: mod.group || mod.id, role: 'flatCold', value: rangeAvg };
+      return {
+        modId: mod.id,
+        group: mod.group || mod.id,
+        role: 'flatCold',
+        value: rangeAvg,
+        steps: extractStatIndexTierSteps(mod, maxIlvl, 0, isRange),
+      };
     }
     if (WEAPON_FLAT_LIGHT_RE.test(line) && rangeAvg > 0) {
-      return { modId: mod.id, group: mod.group || mod.id, role: 'flatLight', value: rangeAvg };
+      return {
+        modId: mod.id,
+        group: mod.group || mod.id,
+        role: 'flatLight',
+        value: rangeAvg,
+        steps: extractStatIndexTierSteps(mod, maxIlvl, 0, isRange),
+      };
     }
     if (WEAPON_INC_PHYS_RE.test(line)) {
       const val = Math.max(0, tier.values[0]?.max ?? 0);
       if (val > 0) {
-        return { modId: mod.id, group: mod.group || mod.id, role: 'incPhys', value: val };
+        return {
+          modId: mod.id,
+          group: mod.group || mod.id,
+          role: 'incPhys',
+          value: val,
+          steps: extractStatIndexTierSteps(mod, maxIlvl, 0, false),
+        };
       }
     }
     return null;
@@ -521,13 +606,15 @@ export function classifyWeaponLocalMod(
       for (let i = 0; i < physLineIdx; i++) {
         valIdx += Math.max(1, countPlaceholders(lines[i]));
       }
-      const val = Math.max(0, tier.values[Math.min(valIdx, tier.values.length - 1)]?.max ?? 0);
+      const clampedIdx = Math.min(valIdx, tier.values.length - 1);
+      const val = Math.max(0, tier.values[clampedIdx]?.max ?? 0);
       if (val > 0) {
         return {
           modId: mod.id,
           group: mod.group || mod.id,
           role: 'hybridPhys',
           value: val,
+          steps: extractStatIndexTierSteps(mod, maxIlvl, clampedIdx, false),
         };
       }
     }
@@ -915,12 +1002,25 @@ export interface HolisticCalculationInput {
   state: HolisticTargetState;
 }
 
+export interface HolisticDefenceCurveMod {
+  kind: 'flat' | 'inc';
+  isHybrid: boolean;
+  steps: TierStep[];
+}
+
+export interface HolisticWeaponCurveMod {
+  role: WeaponLocalRole;
+  steps: TierStep[];
+}
+
 export type HolisticStatCurveParams =
   | {
       kind: 'defence';
+      stat: DefenseStatKey;
       baseVal: number;
       flatVal: number;
       incVal: number;
+      modCurves: HolisticDefenceCurveMod[];
     }
   | {
       kind: 'weapon';
@@ -932,6 +1032,7 @@ export type HolisticStatCurveParams =
       flatEle: number;
       incAS: number;
       S: 0 | 1;
+      modCurves: HolisticWeaponCurveMod[];
     };
 
 export interface HolisticStatResult {
@@ -953,7 +1054,9 @@ export interface HolisticCalculationResult {
   isExplicitBase: boolean;
   budget: LocalSlotBudgetResult;
   stats: HolisticStatResult[];
-  rollQualityLabel: string; // e.g. "≈ 77% avg T1 rolls" or "≤ white base (0% rolls)"
+  rollQualityLabel: string; // e.g. "≈ T2.16 rolls", "≈ T1 (high, 78%)", "> T6", or "≤ white base"
+  rollQualityTier?: number | null;
+  rollQualityTooltip?: string;
   rollQualityPct: number | null; // null if ≤ white base
   localModIds: Set<string>;
   overlappingSelectedModIds: string[]; // Checked non-NOT local mods that overlap
@@ -1305,11 +1408,36 @@ function computeDefenceHolistic(params: {
       evalSingleDefenceAtScale(base2, s2.flat, s2.inc, r)
     );
 
-    const bothBase = rq1.isAtOrBelowBase && rq2.isAtOrBelowBase;
-    const avgPct = bothBase ? null : Math.round(((rq1.ratio + rq2.ratio) / 2) * 100);
-    const rollQualityLabel = bothBase
-      ? '≤ white base (0% rolls)'
-      : `≈ ${avgPct}% avg T1 rolls`;
+    const modCurves1 = extractDefenceComboCurves(bestCombo, stat1);
+    const modCurves2 = extractDefenceComboCurves(bestCombo, stat2);
+
+    const curve1: HolisticStatCurveParams = {
+      kind: 'defence',
+      stat: stat1,
+      baseVal: base1,
+      flatVal: s1.flat,
+      incVal: s1.inc,
+      modCurves: modCurves1,
+    };
+    const curve2: HolisticStatCurveParams = {
+      kind: 'defence',
+      stat: stat2,
+      baseVal: base2,
+      flatVal: s2.flat,
+      incVal: s2.inc,
+      modCurves: modCurves2,
+    };
+
+    const tierSolved = solveCombinedCurvesTier([
+      { targetValue: floor1, curve: curve1 },
+      { targetValue: floor2, curve: curve2 },
+    ]);
+
+    const bothBase = tierSolved.isAtOrBelowBase;
+    const avgPct =
+      bothBase || (rq1.isAtOrBelowBase && rq2.isAtOrBelowBase)
+        ? null
+        : Math.round(((rq1.ratio + rq2.ratio) / 2) * 100);
 
     const stats: HolisticStatResult[] = [
       {
@@ -1318,12 +1446,7 @@ function computeDefenceHolistic(params: {
         filterField: getFieldForStatKey(stat1),
         maxCeiling: bestCeil1,
         targetFloor: floor1,
-        curveParams: {
-          kind: 'defence',
-          baseVal: base1,
-          flatVal: s1.flat,
-          incVal: s1.inc,
-        },
+        curveParams: curve1,
       },
       {
         key: stat2,
@@ -1331,12 +1454,7 @@ function computeDefenceHolistic(params: {
         filterField: getFieldForStatKey(stat2),
         maxCeiling: bestCeil2,
         targetFloor: floor2,
-        curveParams: {
-          kind: 'defence',
-          baseVal: base2,
-          flatVal: s2.flat,
-          incVal: s2.inc,
-        },
+        curveParams: curve2,
       },
     ];
 
@@ -1357,7 +1475,9 @@ function computeDefenceHolistic(params: {
       isExplicitBase,
       budget,
       stats,
-      rollQualityLabel,
+      rollQualityLabel: tierSolved.label,
+      rollQualityTier: tierSolved.tier,
+      rollQualityTooltip: tierSolved.tooltip,
       rollQualityPct: avgPct,
       localModIds,
       overlappingSelectedModIds,
@@ -1368,6 +1488,7 @@ function computeDefenceHolistic(params: {
   // Single defence stat (`ar` | `ev` | `es`)
   const stat = (effectiveMode === 'both' ? activeStats[0] : effectiveMode) as DefenseStatKey;
   let bestBase = basePool[0];
+  let bestCombo: DefencePrefixContribution[] = combos[0] ?? [];
   let bestCeil = -1;
   let bestFlat = 0;
   let bestInc = 0;
@@ -1393,6 +1514,7 @@ function computeDefenceHolistic(params: {
       if (ceil > bestCeil || (ceil === bestCeil && base.sortPower > bestBase.sortPower)) {
         bestCeil = ceil;
         bestBase = base;
+        bestCombo = combo;
         bestFlat = flat;
         bestInc = inc;
       }
@@ -1405,10 +1527,18 @@ function computeDefenceHolistic(params: {
   const rq = solveRollQualityRatio(targetFloor, (r) =>
     evalSingleDefenceAtScale(bestBaseVal, bestFlat, bestInc, r)
   );
-  const rollQualityPct = rq.isAtOrBelowBase ? null : Math.round(rq.ratio * 100);
-  const rollQualityLabel = rq.isAtOrBelowBase
-    ? '≤ white base (0% rolls)'
-    : `≈ ${rollQualityPct}% avg T1 rolls`;
+
+  const singleCurve: HolisticStatCurveParams = {
+    kind: 'defence',
+    stat,
+    baseVal: bestBaseVal,
+    flatVal: bestFlat,
+    incVal: bestInc,
+    modCurves: extractDefenceComboCurves(bestCombo, stat),
+  };
+  const tierSolved = solveCombinedCurvesTier([{ targetValue: targetFloor, curve: singleCurve }]);
+  const rollQualityPct =
+    tierSolved.isAtOrBelowBase || rq.isAtOrBelowBase ? null : Math.round(rq.ratio * 100);
 
   const filterField = getFieldForStatKey(stat);
   const equipmentOverrides: Partial<Record<EquipmentFilterField, string>> =
@@ -1430,15 +1560,12 @@ function computeDefenceHolistic(params: {
         filterField,
         maxCeiling,
         targetFloor,
-        curveParams: {
-          kind: 'defence',
-          baseVal: bestBaseVal,
-          flatVal: bestFlat,
-          incVal: bestInc,
-        },
+        curveParams: singleCurve,
       },
     ],
-    rollQualityLabel,
+    rollQualityLabel: tierSolved.label,
+    rollQualityTier: tierSolved.tier,
+    rollQualityTooltip: tierSolved.tooltip,
     rollQualityPct,
     localModIds,
     overlappingSelectedModIds,
@@ -1586,10 +1713,6 @@ function computeWeaponHolistic(params: {
   const rq = solveRollQualityRatio(targetFloor, (r) =>
     evalWeaponComboAtScale(bestBasePhysAvg, bestBaseAPS, bestCombo, r)
   );
-  const rollQualityPct = rq.isAtOrBelowBase ? null : Math.round(rq.ratio * 100);
-  const rollQualityLabel = rq.isAtOrBelowBase
-    ? '≤ white base (0% rolls)'
-    : `≈ ${rollQualityPct}% avg T1 rolls`;
 
   const statKey = effectiveMode as 'pdps' | 'edps' | 'dps';
   const filterField = getFieldForStatKey(statKey);
@@ -1599,13 +1722,37 @@ function computeWeaponHolistic(params: {
   let bestFlatPhys = 0;
   let bestIncPhys = 0;
   let bestFlatEle = 0;
+  const weaponModCurves: HolisticWeaponCurveMod[] = [];
   for (const c of bestCombo) {
+    if (c.steps.length > 0) {
+      weaponModCurves.push({ role: c.role, steps: c.steps });
+    }
     if (c.role === 'flatPhys') bestFlatPhys += c.value;
     else if (c.role === 'incPhys' || c.role === 'hybridPhys') bestIncPhys += c.value;
     else if (c.role === 'flatFire' || c.role === 'flatCold' || c.role === 'flatLight') {
       bestFlatEle += c.value;
     }
   }
+  const asContrib = roleBest.get('incAS');
+  if (S === 1 && asContrib && asContrib.steps.length > 0) {
+    weaponModCurves.push({ role: 'incAS', steps: asContrib.steps });
+  }
+
+  const weaponCurve: HolisticStatCurveParams = {
+    kind: 'weapon',
+    mode: statKey,
+    basePhysAvg: bestBasePhysAvg,
+    baseAPS: bestBaseAPS,
+    flatPhys: bestFlatPhys,
+    incPhys: bestIncPhys,
+    flatEle: bestFlatEle,
+    incAS,
+    S,
+    modCurves: weaponModCurves,
+  };
+  const tierSolved = solveCombinedCurvesTier([{ targetValue: targetFloor, curve: weaponCurve }]);
+  const rollQualityPct =
+    tierSolved.isAtOrBelowBase || rq.isAtOrBelowBase ? null : Math.round(rq.ratio * 100);
 
   return {
     isSupported: true,
@@ -1623,20 +1770,12 @@ function computeWeaponHolistic(params: {
         filterField,
         maxCeiling,
         targetFloor,
-        curveParams: {
-          kind: 'weapon',
-          mode: statKey,
-          basePhysAvg: bestBasePhysAvg,
-          baseAPS: bestBaseAPS,
-          flatPhys: bestFlatPhys,
-          incPhys: bestIncPhys,
-          flatEle: bestFlatEle,
-          incAS,
-          S,
-        },
+        curveParams: weaponCurve,
       },
     ],
-    rollQualityLabel,
+    rollQualityLabel: tierSolved.label,
+    rollQualityTier: tierSolved.tier,
+    rollQualityTooltip: tierSolved.tooltip,
     rollQualityPct,
     localModIds,
     overlappingSelectedModIds,
@@ -1724,8 +1863,29 @@ export interface HolisticItemBenchmark {
   stats: HolisticItemStatBenchmark[];
   overallCeilingPct: number;
   rollQualityLabel: string;
+  rollQualityTier?: number | null;
+  rollQualityTooltip?: string;
   rollQualityPct: number | null;
   passed: boolean;
+}
+
+function extractDefenceComboCurves(
+  combo: DefencePrefixContribution[],
+  stat: DefenseStatKey
+): HolisticDefenceCurveMod[] {
+  const curves: HolisticDefenceCurveMod[] = [];
+  for (const c of combo) {
+    for (const sc of c.statCurves) {
+      if (sc.stat === stat && sc.steps.length > 0) {
+        curves.push({
+          kind: sc.kind,
+          isHybrid: sc.isHybrid,
+          steps: sc.steps,
+        });
+      }
+    }
+  }
+  return curves;
 }
 
 function evalCurveAtScale(curve: HolisticStatCurveParams, scale: number): number {
@@ -1741,10 +1901,183 @@ function evalCurveAtScale(curve: HolisticStatCurveParams, scale: number): number
   return (physHit + eleHit) * effAPS;
 }
 
+function evalCurveAtTier(curve: HolisticStatCurveParams, t: number): number {
+  if (curve.kind === 'defence') {
+    let flat = 0;
+    let inc = 0;
+    for (const mc of curve.modCurves) {
+      const val = evalAffixTierCurve(mc.steps, t);
+      if (mc.kind === 'flat') flat += val;
+      else inc += val;
+    }
+    return Math.floor((curve.baseVal + flat) * (1 + inc / 100) * 1.2);
+  }
+
+  let flatPhys = 0;
+  let incPhys = 0;
+  let flatEle = 0;
+  let incAS = 0;
+  for (const mc of curve.modCurves) {
+    const val = evalAffixTierCurve(mc.steps, t);
+    if (mc.role === 'flatPhys') flatPhys += val;
+    else if (mc.role === 'incPhys' || mc.role === 'hybridPhys') incPhys += val;
+    else if (mc.role === 'flatFire' || mc.role === 'flatCold' || mc.role === 'flatLight') {
+      flatEle += val;
+    } else if (mc.role === 'incAS' && curve.S === 1) {
+      incAS += val;
+    }
+  }
+  const effAPS = curve.baseAPS * (1 + incAS / 100);
+  const physHit = (curve.basePhysAvg + flatPhys) * (1 + incPhys / 100) * 1.2;
+  const eleHit = flatEle;
+  if (curve.mode === 'pdps') return physHit * effAPS;
+  if (curve.mode === 'edps') return eleHit * effAPS;
+  return (physHit + eleHit) * effAPS;
+}
+
+function formatCurveModRollList(curve: HolisticStatCurveParams, t: number): string[] {
+  if (curve.kind === 'defence') {
+    const statTag = getDefenseStatShortLabel(curve.stat);
+    return curve.modCurves.map((mc) => {
+      const val = Math.round(evalAffixTierCurve(mc.steps, t));
+      if (mc.kind === 'flat') {
+        return `+${val} ${mc.isHybrid ? 'Hybrid ' : 'Flat '}${statTag}`;
+      }
+      return `+${val}% ${mc.isHybrid ? 'Hybrid ' : ''}${statTag}`;
+    });
+  }
+
+  const items: string[] = [];
+  for (const mc of curve.modCurves) {
+    const val = Math.round(evalAffixTierCurve(mc.steps, t));
+    switch (mc.role) {
+      case 'flatPhys':
+        items.push(`+${val} Avg Flat Phys`);
+        break;
+      case 'incPhys':
+        items.push(`+${val}% Phys`);
+        break;
+      case 'hybridPhys':
+        items.push(`+${val}% Hybrid Phys`);
+        break;
+      case 'flatFire':
+        items.push(`+${val} Avg Fire`);
+        break;
+      case 'flatCold':
+        items.push(`+${val} Avg Cold`);
+        break;
+      case 'flatLight':
+        items.push(`+${val} Avg Light`);
+        break;
+      case 'incAS':
+        if (curve.S === 1) items.push(`+${val}% AS`);
+        break;
+    }
+  }
+  return items;
+}
+
+function getCurveBaseZeroValue(curve: HolisticStatCurveParams): number {
+  if (curve.kind === 'defence') {
+    return Math.floor(curve.baseVal * 1.2);
+  }
+  if (curve.mode === 'edps') return 0;
+  return curve.basePhysAvg * 1.2 * curve.baseAPS;
+}
+
+function getCurveMaxTier(curve: HolisticStatCurveParams): number {
+  let maxT = 1;
+  for (const mc of curve.modCurves) {
+    if (mc.steps.length > maxT) maxT = mc.steps.length;
+  }
+  return maxT;
+}
+
+function solveCombinedCurvesTier(
+  entries: Array<{ targetValue: number; curve: HolisticStatCurveParams }>
+): {
+  isAtOrBelowBase: boolean;
+  tier: number | null;
+  label: string;
+  tooltip: string;
+} {
+  if (entries.length === 0) {
+    return { isAtOrBelowBase: true, tier: null, label: '', tooltip: '' };
+  }
+
+  const solvedList = entries.map(({ targetValue, curve }) => {
+    const maxTier = getCurveMaxTier(curve);
+    const baseZeroValue = getCurveBaseZeroValue(curve);
+    return {
+      curve,
+      solved: solveContinuousTier({
+        targetValue,
+        maxTier,
+        evalAtTier: (t) => evalCurveAtTier(curve, t),
+        baseZeroValue,
+      }),
+    };
+  });
+
+  if (solvedList.every((item) => item.solved.isAtOrBelowBase)) {
+    return {
+      isAtOrBelowBase: true,
+      tier: null,
+      label: '≤ white base',
+      tooltip: 'Target is at or below the 20% Quality white base (no local affixes required).',
+    };
+  }
+
+  const maxTierOverall = Math.max(...solvedList.map((item) => item.solved.maxTier));
+  const activeSolved = solvedList.filter((item) => !item.solved.isAtOrBelowBase && item.solved.tier !== null);
+  const allBelowLowest = activeSolved.length > 0 && activeSolved.every((item) => item.solved.belowLowestTier);
+  const avgTier =
+    activeSolved.length > 0
+      ? activeSolved.reduce((acc, item) => acc + (item.solved.tier ?? maxTierOverall + 0.5), 0) /
+        activeSolved.length
+      : maxTierOverall + 0.5;
+
+  const label = formatAverageTier(avgTier, maxTierOverall, {
+    belowLowestTier: allBelowLowest,
+  });
+
+  const tierHeading = allBelowLowest
+    ? `> T${maxTierOverall}`
+    : avgTier < 1.0 - 1e-6
+      ? `T1 (high, ${Math.min(100, Math.max(51, Math.round((1.5 - avgTier) * 100)))}%)`
+      : `T${Math.min(maxTierOverall, Math.max(1.0, avgTier)).toFixed(2)}`;
+
+  let tooltip = '';
+  if (solvedList.length === 1) {
+    const parts = formatCurveModRollList(solvedList[0].curve, avgTier);
+    tooltip = parts.length > 0 ? `At ${tierHeading}: ${parts.join(' · ')}` : `At ${tierHeading}`;
+  } else {
+    const lines = [`At ${tierHeading}:`];
+    for (const item of solvedList) {
+      const parts = formatCurveModRollList(item.curve, avgTier);
+      const prefix =
+        item.curve.kind === 'defence'
+          ? getDefenseStatShortLabel(item.curve.stat)
+          : getHolisticModeShortLabel(item.curve.mode);
+      if (parts.length > 0) {
+        lines.push(`${prefix}: ${parts.join(' · ')}`);
+      }
+    }
+    tooltip = lines.join('\n');
+  }
+
+  return {
+    isAtOrBelowBase: false,
+    tier: avgTier,
+    label,
+    tooltip,
+  };
+}
+
 /**
  * Benchmarks a pasted item's normalized 20%-Quality, 0-Rune stats against an active
- * `HolisticCalculationResult`, returning `% of Max Ceiling`, `≈ X% avg T1 rolls`,
- * and per-stat / overall Pass/Fail status.
+ * `HolisticCalculationResult`, returning `% of Max Ceiling`, continuous average tier
+ * (`≈ T2.16 rolls` / `≈ T1 (high, 78%)`), and per-stat / overall Pass/Fail status.
  */
 export function evaluateItemAgainstHolisticResult(params: {
   holisticResult: HolisticCalculationResult;
@@ -1762,6 +2095,7 @@ export function evaluateItemAgainstHolisticResult(params: {
 
   const statBenchmarks: HolisticItemStatBenchmark[] = [];
   const rollRatios: Array<{ isAtOrBelowBase: boolean; ratio: number }> = [];
+  const curveEntries: Array<{ targetValue: number; curve: HolisticStatCurveParams }> = [];
 
   for (const st of holisticResult.stats) {
     const rawVal = itemValues[st.key] ?? 0;
@@ -1783,6 +2117,7 @@ export function evaluateItemAgainstHolisticResult(params: {
     if (st.curveParams) {
       const rq = solveRollQualityRatio(itemVal, (r) => evalCurveAtScale(st.curveParams!, r));
       rollRatios.push(rq);
+      curveEntries.push({ targetValue: itemVal, curve: st.curveParams });
     }
   }
 
@@ -1795,16 +2130,20 @@ export function evaluateItemAgainstHolisticResult(params: {
 
   let rollQualityPct: number | null = null;
   let rollQualityLabel = '';
-  if (rollRatios.length > 0) {
-    const allBase = rollRatios.every((r) => r.isAtOrBelowBase);
-    if (allBase) {
-      rollQualityPct = null;
-      rollQualityLabel = '≤ white base (0% rolls)';
-    } else {
+  let rollQualityTier: number | null = null;
+  let rollQualityTooltip = '';
+
+  if (curveEntries.length > 0) {
+    const tierSolved = solveCombinedCurvesTier(curveEntries);
+    rollQualityLabel = tierSolved.label;
+    rollQualityTier = tierSolved.tier;
+    rollQualityTooltip = tierSolved.tooltip;
+
+    const allBase = tierSolved.isAtOrBelowBase || rollRatios.every((r) => r.isAtOrBelowBase);
+    if (!allBase && rollRatios.length > 0) {
       const avgRatio =
         rollRatios.reduce((acc, r) => acc + r.ratio, 0) / rollRatios.length;
       rollQualityPct = Math.round(avgRatio * 100);
-      rollQualityLabel = `≈ ${rollQualityPct}% avg T1 rolls`;
     }
   }
 
@@ -1818,6 +2157,8 @@ export function evaluateItemAgainstHolisticResult(params: {
     stats: statBenchmarks,
     overallCeilingPct,
     rollQualityLabel,
+    rollQualityTier,
+    rollQualityTooltip,
     rollQualityPct,
     passed,
   };

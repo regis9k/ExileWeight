@@ -2384,6 +2384,7 @@ export function buildItemLoadPlan(params: {
             perfectionPct: targetPerfectionPct,
             prefixOverride: 'auto',
             asOverride: 'auto',
+            excludeInflatingRunes: true,
           }
         : { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' },
       previewFloorsByOffset,

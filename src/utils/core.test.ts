@@ -10,6 +10,7 @@ import {
   buildTradePayload,
   buildTradeUrl,
   deriveMaxIlvlFromCharLevel,
+  parseNonNegativeIntFilter,
   parsePositiveIntFilter,
   replaceTradeUrlLeague,
 } from './tradeUrlBuilder';
@@ -20,6 +21,7 @@ import {
   cleanPoe2Markup,
   findMatchingTradeCandidates,
   formatAmbiguousAuditText,
+  getInflatingRuneStatsForHolisticMode,
   getOrBuildStatLookupIndex,
   getPrimaryRepoeStatKey,
   getRepoeManualMappingKey,
@@ -30,6 +32,13 @@ import {
   remapAllCategoryMods,
   resolveModTradeStat,
 } from './statMatcher';
+import {
+  TierStep,
+  estimateWeightedSumTier,
+  evalAffixTierCurve,
+  formatAverageTier,
+  solveContinuousTier,
+} from './tierEstimator';
 import {
   CURRENT_REPOE_SCHEMA_VERSION,
   applyIndexHandler,
@@ -4050,8 +4059,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.017 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.017');
+  // 3. APP_VERSION bumped to 1.018 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.018');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -7015,7 +7024,7 @@ test('v1.016 Holistic Defence ceiling math: 20% Q 0-rune formula, ignores Life/M
   assert.equal(strRes.stats[0].maxCeiling, 2116);
   assert.equal(strRes.stats[0].targetFloor, Math.round(2116 * 0.7)); // 1481
   assert.equal(strRes.equipmentOverrides.minArmour, '1481');
-  assert.ok(strRes.rollQualityLabel.startsWith('≈ '));
+  assert.match(strRes.rollQualityLabel, /^(?:≈ T|> T)/);
   assert.deepEqual(strRes.overlappingSelectedModIds, ['flat_ar']);
   assert.equal(strRes.localModIds.has('hybrid_ar_life'), true);
   assert.equal(strRes.localModIds.has('hybrid_ar_stun'), true);
@@ -7037,7 +7046,7 @@ test('v1.016 Holistic Defence ceiling math: 20% Q 0-rune formula, ignores Life/M
     targetMatchedMods: 4,
     state: { mode: 'ar', perfectionPct: 25, prefixOverride: 'auto', asOverride: 'auto' },
   });
-  assert.equal(lowPctRes.rollQualityLabel, '≤ white base (0% rolls)');
+  assert.equal(lowPctRes.rollQualityLabel, '≤ white base');
 
   // maxReqLvl = 40 restricts reference base to Low Plate (Lvl 20, 200 AR)
   const lvlRestricted = calculateHolisticTarget({
@@ -7447,6 +7456,7 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
     perfectionPct: 75,
     prefixOverride: 2 as const,
     asOverride: 'auto' as const,
+    excludeInflatingRunes: true,
   };
   const preset: SavedPreset = {
     id: 'p-holistic-1',
@@ -7947,7 +7957,7 @@ test('v1.017 Paste Item (Ctrl+C) Holistic 20% Q 0-Rune Normalization, Tab 1 Benc
   assert.equal(evalFail.passesThreshold, true); // Life passes weighted sum
   assert.equal(evalFail.holisticPassed, false); // 604 < 648 fails Holistic
   assert.equal(evalFail.overallPassed, false);
-  assert.ok(evalFail.holisticBenchmark!.rollQualityLabel.startsWith('≈ '));
+  assert.match(evalFail.holisticBenchmark!.rollQualityLabel, /^(?:≈ T|> T)/);
 
   // Holistic-only preset (0 Weighted Sum mods) at 70% (floor 504 <= 604) -> PASS!
   const activeHolisticPass = calculateHolisticTarget({
@@ -8025,4 +8035,367 @@ test('v1.017 Paste Item (Ctrl+C) Holistic 20% Q 0-Rune Normalization, Tab 1 Benc
     loadWithHolistic.holisticPlan.previewFloorsByOffset[5].pct
   );
 });
+
+test('v1.018 Continuous Average Tier Estimator curve math, formatting & Holistic tier tooltips', () => {
+  const steps: TierStep[] = [
+    { tierNumber: 1, min: 100, max: 120, mid: 110 },
+    { tierNumber: 2, min: 80, max: 98, mid: 89 },
+    { tierNumber: 3, min: 60, max: 78, mid: 69 },
+  ];
+
+  // Exact piecewise linear curve v_i(t)
+  assert.equal(evalAffixTierCurve(steps, 0.5), 120);
+  assert.equal(evalAffixTierCurve(steps, 0.72), 110 + (1 - 0.72) * (120 - 100)); // 115.6
+  assert.equal(evalAffixTierCurve(steps, 1.0), 110);
+  assert.equal(evalAffixTierCurve(steps, 1.5), (110 + 89) / 2); // 99.5
+  assert.equal(evalAffixTierCurve(steps, 2.0), 89);
+  assert.equal(evalAffixTierCurve(steps, 3.0), 69);
+  assert.equal(evalAffixTierCurve(steps, 3.5), 60);
+  assert.equal(evalAffixTierCurve(steps, 5.0), 60);
+
+  // Format rules
+  assert.equal(formatAverageTier(0.72, 3), '≈ T1 (high, 78%)');
+  assert.equal(formatAverageTier(0.5, 3), '≈ T1 (high, 100%)');
+  assert.equal(formatAverageTier(2.16, 6), '≈ T2.16 rolls');
+  assert.equal(formatAverageTier(3.5, 3), '> T3');
+  assert.equal(formatAverageTier(null, 3, { isAtOrBelowBase: true }), '≤ white base');
+
+  // Solver recovers exact tier within binary-search tolerance
+  const solvedMid = solveContinuousTier({
+    targetValue: 99.5,
+    maxTier: 3,
+    evalAtTier: (t) => evalAffixTierCurve(steps, t),
+  });
+  assert.ok(solvedMid.tier !== null && Math.abs(solvedMid.tier - 1.5) < 0.01);
+  assert.equal(solvedMid.label, '≈ T1.50 rolls');
+
+  const solvedLow = solveContinuousTier({
+    targetValue: 50,
+    maxTier: 3,
+    evalAtTier: (t) => evalAffixTierCurve(steps, t),
+  });
+  assert.equal(solvedLow.belowLowestTier, true);
+  assert.equal(solvedLow.label, '> T3');
+
+  // Holistic Defence & Weapon DPS emit continuous tier label & concrete rolled tooltip
+  const starterDb = createStarterDatabase();
+  const gloveMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const gloveBases = starterDb.basesByCategory?.['armour.gloves'] ?? [];
+  const gloveModMap = new Map(gloveMods.map((m) => [m.id, m]));
+
+  const holDef = calculateHolisticTarget({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: gloveBases,
+    categoryMods: gloveMods,
+    selectedMods: [],
+    modMap: gloveModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'ar', perfectionPct: 75, prefixOverride: 'auto', asOverride: 'auto', excludeInflatingRunes: true },
+  });
+  assert.ok(
+    holDef.rollQualityLabel.startsWith('≈ T') || holDef.rollQualityLabel.startsWith('> T'),
+    `Expected tier label, got: ${holDef.rollQualityLabel}`
+  );
+  assert.ok(holDef.rollQualityTooltip && holDef.rollQualityTooltip.includes('AR'));
+
+  const bowMods = starterDb.modsByCategory['weapon.bow'] ?? [];
+  const bowBases = starterDb.basesByCategory?.['weapon.bow'] ?? [];
+  const bowModMap = new Map(bowMods.map((m) => [m.id, m]));
+  const holBow = calculateHolisticTarget({
+    categoryId: 'weapon.bow',
+    defenseSubtype: 'all',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: bowBases,
+    categoryMods: bowMods,
+    selectedMods: [],
+    modMap: bowModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: { mode: 'pdps', perfectionPct: 75, prefixOverride: 'auto', asOverride: 'auto', excludeInflatingRunes: true },
+  });
+  assert.ok(
+    holBow.rollQualityLabel.startsWith('≈ T') || holBow.rollQualityLabel.startsWith('> T'),
+    `Expected bow tier label, got: ${holBow.rollQualityLabel}`
+  );
+  assert.ok(holBow.rollQualityTooltip && /Phys|AS/.test(holBow.rollQualityTooltip));
+});
+
+test('v1.018 Weighted Sum Continuous Tier Estimator supports regular & Pseudo mods', () => {
+  const starterDb = createStarterDatabase();
+  const gloveMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const lifeMod = gloveMods.find((m) => m.id === 'starter::armour.gloves::max_life')!;
+  const fireResMod = gloveMods.find((m) => /fire resistance/i.test(m.text))!;
+  assert.ok(lifeMod && fireResMod);
+
+  const pseudoMods = buildAllPseudoMods({
+    categoryId: 'armour.gloves',
+    categoryMods: gloveMods,
+    maxIlvl: 85,
+    tradeStats: starterDb.tradeStats,
+  });
+  const totalEleResPseudo = pseudoMods.find((p) => p.pseudoKind === 'total_ele_res')!;
+  assert.ok(totalEleResPseudo);
+
+  // At 80% of 300 max (= 240 pts), should solve to a valid tier between T1 and lowest tier
+  const est80 = estimateWeightedSumTier({
+    weightedEntries: [
+      { mod: lifeMod, multiplier: 1.0 },
+      { mod: totalEleResPseudo, multiplier: 1.0 },
+      { mod: fireResMod, multiplier: 1.0 },
+    ],
+    categoryMods: gloveMods,
+    maxIlvl: 85,
+    topNMax: 300,
+    targetScore: 240,
+    isMinCleared: false,
+  });
+  assert.ok(est80 !== null);
+  assert.ok(est80.label.startsWith('≈ T'), `Unexpected label: ${est80.label}`);
+  assert.ok(est80.tooltip.includes('maximum Life'));
+  assert.ok(est80.tooltip.includes('total Elemental Resistance'));
+
+  // At 95% of 300 max (= 285 pts), should solve inside high T1
+  const est95 = estimateWeightedSumTier({
+    weightedEntries: [{ mod: lifeMod, multiplier: 1.0 }],
+    categoryMods: gloveMods,
+    maxIlvl: 85,
+    topNMax: 100,
+    targetScore: 95,
+    isMinCleared: false,
+  });
+  assert.ok(est95 !== null);
+  assert.ok(est95.label.startsWith('≈ T1 (high,'), `Expected T1 high, got: ${est95.label}`);
+
+  // When Min is cleared, returns null
+  const estCleared = estimateWeightedSumTier({
+    weightedEntries: [{ mod: lifeMod, multiplier: 1.0 }],
+    categoryMods: gloveMods,
+    maxIlvl: 85,
+    topNMax: 100,
+    targetScore: 80,
+    isMinCleared: true,
+  });
+  assert.equal(estCleared, null);
+});
+
+test('v1.018 Sockets Min/Max (0..6) Trade payload emission & persistence across Presets, Backup & Share links', () => {
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+  const ringCat = POE2_CATEGORIES.find((c) => c.id === 'accessory.ring')!;
+
+  // parseNonNegativeIntFilter accepts 0..6 and rejects negative/overflow/decimal/blank
+  assert.equal(parseNonNegativeIntFilter('0', 6), 0);
+  assert.equal(parseNonNegativeIntFilter('6', 6), 6);
+  assert.equal(parseNonNegativeIntFilter('7', 6), null);
+  assert.equal(parseNonNegativeIntFilter('-1', 6), null);
+  assert.equal(parseNonNegativeIntFilter('1.5', 6), null);
+  assert.equal(parseNonNegativeIntFilter('', 6), null);
+
+  // Min=0, Max=0 (exact 0-socket items)
+  const zeroPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '0', maxSockets: '0' },
+  });
+  assert.deepEqual(zeroPayload.query.filters.equipment_filters?.filters.rune_sockets, {
+    min: 0,
+    max: 0,
+  });
+
+  // Max=1 only (omits min)
+  const maxOnlyPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '', maxSockets: '1' },
+  });
+  assert.deepEqual(maxOnlyPayload.query.filters.equipment_filters?.filters.rune_sockets, {
+    max: 1,
+  });
+
+  // Min=1, Max=2
+  const rangePayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '1', maxSockets: '2' },
+  });
+  assert.deepEqual(rangePayload.query.filters.equipment_filters?.filters.rune_sockets, {
+    min: 1,
+    max: 2,
+  });
+
+  // Non-socketable category (Ring) ignores both minSockets and maxSockets
+  const ringPayload = buildTradePayload({
+    category: ringCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '0', maxSockets: '2' },
+  });
+  assert.equal(ringPayload.query.filters.equipment_filters, undefined);
+
+  // Legacy preset normalization defaults maxSockets to ''
+  assert.equal(normalizeQuickTradeFilters({ league: 'Standard' }).maxSockets, '');
+
+  // Backup JSON & Share Setup (#s=...) round-trip preserves maxSockets
+  const preset: SavedPreset = {
+    ...createExampleBootsPreset('f-1', 'Standard'),
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '1', maxSockets: '2' },
+  };
+  const backup = createBackupPayload(
+    [{ id: 'f-1', name: 'Test', parentId: null, order: 0, isExpanded: true, createdAt: '' }],
+    [preset],
+    {}
+  );
+  const parsedBackup = parseBackupJson(JSON.stringify(backup));
+  assert.equal(parsedBackup.presets[0].filters.minSockets, '1');
+  assert.equal(parsedBackup.presets[0].filters.maxSockets, '2');
+
+  const hash = encodeSharedSetupToHash({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSockets: '0', maxSockets: '1' },
+  });
+  const decoded = decodeSharedSetupFromHash(hash);
+  assert.equal(decoded?.filters.minSockets, '0');
+  assert.equal(decoded?.filters.maxSockets, '1');
+});
+
+test('v1.018 Pre-indexed inflating rune.* buckets, Trade NOT merging & excludeInflatingRunes persistence', () => {
+  const tradeStats: TradeStatEntry[] = [
+    { id: 'rune.stat_3321629045', text: '#% increased Armour, Evasion and Energy Shield', type: 'rune' },
+    { id: 'rune.stat_1062208444', text: '#% increased Armour', type: 'rune' },
+    { id: 'rune.stat_124859000', text: '#% increased Evasion Rating', type: 'rune' },
+    { id: 'rune.stat_4015621042', text: '#% increased Energy Shield', type: 'rune' },
+    { id: 'rune.stat_1509134228', text: '#% increased Physical Damage', type: 'rune' },
+    { id: 'rune.stat_1940865751', text: 'Adds # to # Physical Damage', type: 'rune' },
+    { id: 'rune.stat_709508406', text: 'Adds # to # Fire Damage', type: 'rune' },
+    { id: 'rune.stat_210067635', text: '#% increased Attack Speed', type: 'rune' },
+    // Non-inflating or disqualified runes that MUST NEVER appear in any bucket:
+    { id: 'rune.stat_3372524247', text: '+#% to Fire Resistance', type: 'rune' },
+    { id: 'rune.stat_spell_fire', text: 'Adds # to # Fire Damage to Spells', type: 'rune' },
+    { id: 'rune.stat_minion_as', text: 'Minions have #% increased Attack Speed', type: 'rune' },
+    { id: 'rune.stat_global_phys', text: '#% increased Physical Damage', type: 'rune', ref: '#% increased Physical Damage (Global)' },
+    { id: 'explicit.stat_1062208444', text: '#% increased Armour (Local)', type: 'explicit' },
+  ];
+
+  const idx = buildStatLookupIndex(tradeStats);
+
+  // Armour mode excludes Iron Rune (All Def) + Armour rune, never EV/ES/Fire Res/explicit
+  const arRunes = getInflatingRuneStatsForHolisticMode(idx, 'ar', ['ar']);
+  assert.deepEqual(
+    arRunes.map((r) => r.id).sort(),
+    ['rune.stat_1062208444', 'rune.stat_3321629045']
+  );
+
+  // Hybrid Both (AR + ES) deduplicates Iron Rune across buckets
+  const arEsRunes = getInflatingRuneStatsForHolisticMode(idx, 'both', ['ar', 'es']);
+  assert.deepEqual(
+    arEsRunes.map((r) => r.id).sort(),
+    ['rune.stat_1062208444', 'rune.stat_3321629045', 'rune.stat_4015621042']
+  );
+
+  // Weapon pDPS excludes local Phys%, Flat Phys, AS — excludes Fire Flat, Spell, Minion, Global Phys
+  const pdpsRunes = getInflatingRuneStatsForHolisticMode(idx, 'pdps');
+  assert.deepEqual(
+    pdpsRunes.map((r) => r.id).sort(),
+    ['rune.stat_1509134228', 'rune.stat_1940865751', 'rune.stat_210067635']
+  );
+
+  // Weapon eDPS excludes Flat Fire + AS (not Phys)
+  const edpsRunes = getInflatingRuneStatsForHolisticMode(idx, 'edps');
+  assert.deepEqual(
+    edpsRunes.map((r) => r.id).sort(),
+    ['rune.stat_210067635', 'rune.stat_709508406']
+  );
+
+  // Trade payload merges inflating runes with user NOT mods cleanly and deduplicates
+  const bowCat = POE2_CATEGORIES.find((c) => c.id === 'weapon.bow')!;
+  const payload = buildTradePayload({
+    category: bowCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    notFilters: [
+      { statId: 'explicit.stat_803737631' }, // User NOT mod
+      ...pdpsRunes.map((r) => ({ statId: r.id })),
+      { statId: 'rune.stat_210067635' }, // Duplicate to verify dedupe
+    ],
+    minWeightSum: 80,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  const notGroup = payload.query.stats.find((g) => g.type === 'not');
+  assert.ok(notGroup);
+  assert.deepEqual(
+    notGroup.filters.map((f) => f.id).sort(),
+    ['explicit.stat_803737631', 'rune.stat_1509134228', 'rune.stat_1940865751', 'rune.stat_210067635']
+  );
+
+  // Persistence: older presets without excludeInflatingRunes default to true; explicit false persists across Share #s=...
+  assert.equal(
+    normalizeHolisticTarget({ mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' })
+      .excludeInflatingRunes,
+    true
+  );
+  assert.equal(
+    normalizeHolisticTarget({ mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto', excludeInflatingRunes: false })
+      .excludeInflatingRunes,
+    false
+  );
+
+  const hashFalse = encodeSharedSetupToHash({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: DEFAULT_QUICK_FILTERS,
+    holisticTarget: {
+      mode: 'ar',
+      perfectionPct: 75,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+      excludeInflatingRunes: false,
+    },
+  });
+  const decodedFalse = decodeSharedSetupFromHash(hashFalse);
+  assert.equal(decodedFalse?.holisticTarget.excludeInflatingRunes, false);
+
+  const hashTrue = encodeSharedSetupToHash({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: DEFAULT_QUICK_FILTERS,
+    holisticTarget: {
+      mode: 'ar',
+      perfectionPct: 75,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+      excludeInflatingRunes: true,
+    },
+  });
+  const decodedTrue = decodeSharedSetupFromHash(hashTrue);
+  assert.equal(decodedTrue?.holisticTarget.excludeInflatingRunes, true);
+});
+
 

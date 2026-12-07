@@ -124,6 +124,7 @@ import {
 } from './utils/shareSetup';
 import {
   ResolvedTradeStatResult,
+  getInflatingRuneStatsForHolisticMode,
   getOrBuildStatLookupIndex,
   getPreferredPoolTypesForMod,
   getPrimaryRepoeStatKey,
@@ -131,6 +132,7 @@ import {
   remapAllCategoryMods,
   resolveModTradeStat,
 } from './utils/statMatcher';
+import { estimateWeightedSumTier } from './utils/tierEstimator';
 import {
   filterBaseItemsForCategory,
   isNormalRareDroppableBase,
@@ -163,6 +165,7 @@ import {
   adaptSortOptionForContext,
   applyHolisticEquipmentOverrides,
   calculateHolisticTarget,
+  getEffectiveDefenseStats,
   normalizeHolisticTarget,
 } from './utils/holisticEngine';
 import { AddCustomModModal } from './components/AddCustomModModal';
@@ -1140,6 +1143,73 @@ export default function App() {
     [holisticResult.equipmentOverrides]
   );
 
+  // O(1) lookup of inflating `rune.stat_*` IDs for the active Holistic Defence / Weapon DPS target
+  const excludedHolisticRuneStats = useMemo(() => {
+    if (!holisticResult.isActive || holisticResult.mode === 'off') return [];
+    const activeDefenseStats =
+      holisticResult.kind === 'defence'
+        ? getEffectiveDefenseStats(activeCategory.id, defenseSubtype)
+        : [];
+    return getInflatingRuneStatsForHolisticMode(
+      statLookupIndex,
+      holisticResult.mode,
+      activeDefenseStats
+    );
+  }, [
+    holisticResult.isActive,
+    holisticResult.mode,
+    holisticResult.kind,
+    activeCategory.id,
+    defenseSubtype,
+    statLookupIndex,
+  ]);
+
+  // Merge inflating-rune NOT filters into Trade payload without altering user `notModCount` or Selected Mods
+  const effectiveNotFilters = useMemo(() => {
+    if (
+      !holisticResult.isActive ||
+      holisticTarget.excludeInflatingRunes === false ||
+      excludedHolisticRuneStats.length === 0
+    ) {
+      return constraintGroupData.notFilters;
+    }
+    return [
+      ...constraintGroupData.notFilters,
+      ...excludedHolisticRuneStats.map((r) => ({ statId: r.id })),
+    ];
+  }, [
+    constraintGroupData.notFilters,
+    holisticResult.isActive,
+    holisticTarget.excludeInflatingRunes,
+    excludedHolisticRuneStats,
+  ]);
+
+  // Continuous average roll tier estimate for the active Weighted Sum Min threshold
+  const weightedSumTierEstimate = useMemo(
+    () =>
+      estimateWeightedSumTier({
+        weightedEntries: mappedSelectedEntries.map((entry) => ({
+          mod: entry.item.mod,
+          multiplier: entry.item.multiplier,
+        })),
+        categoryMods,
+        maxIlvl,
+        vmaxOverrides,
+        topNMax: thresholdCalc.maxScoreN,
+        targetScore: thresholdCalc.effectiveMin,
+        isMinCleared: thresholdSettings.isMinCleared,
+      }),
+    [
+      mappedSelectedEntries,
+      categoryMods,
+      maxIlvl,
+      vmaxOverrides,
+      thresholdCalc.maxScoreN,
+      thresholdCalc.effectiveMin,
+      thresholdSettings.isMinCleared,
+    ]
+  );
+
   // PoE 2 Trade Payload & Direct URL
   const tradePayload = useMemo(() => {
     return buildTradePayload({
@@ -1148,7 +1218,7 @@ export default function App() {
       weightedFilters: deduplicatedTradeFilters,
       requiredFilters: constraintGroupData.requiredFilters,
       extraStatGroups: constraintGroupData.extraStatGroups,
-      notFilters: constraintGroupData.notFilters,
+      notFilters: effectiveNotFilters,
       countGroups: constraintGroupData.countGroups,
       minWeightSum: thresholdCalc.effectiveMin,
       filters: effectiveQuickFilters,
@@ -1159,7 +1229,10 @@ export default function App() {
     activeCategory,
     baseType,
     deduplicatedTradeFilters,
-    constraintGroupData,
+    constraintGroupData.requiredFilters,
+    constraintGroupData.extraStatGroups,
+    constraintGroupData.countGroups,
+    effectiveNotFilters,
     thresholdCalc.effectiveMin,
     effectiveQuickFilters,
     database.emptyPrefixStatId,
@@ -2513,6 +2586,7 @@ export default function App() {
               <HolisticTargetBar
                 state={holisticTarget}
                 result={holisticResult}
+                excludedRuneStats={excludedHolisticRuneStats}
                 onChange={(patch) =>
                   setHolisticTarget((prev) => ({ ...prev, ...patch }))
                 }
@@ -2585,6 +2659,7 @@ export default function App() {
             category={activeCategory}
             defenseSubtype={defenseSubtype}
             holisticAutoFields={holisticAutoFields}
+            weightedSumTierEstimate={weightedSumTierEstimate}
             maxIlvl={maxIlvl}
             mappedSelectedCount={activeMappedCount}
             weightedModCount={mappedSelectedEntries.length}

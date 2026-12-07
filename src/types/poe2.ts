@@ -271,6 +271,7 @@ export interface HolisticTargetState {
   perfectionPct: number; // 1..100, default 70
   prefixOverride: HolisticPrefixOverride;
   asOverride: HolisticAsOverride;
+  excludeInflatingRunes?: boolean; // default true: exclude inflating rune.stat_* via Trade NOT
 }
 
 export interface QuickTradeFilters {
@@ -290,6 +291,7 @@ export interface QuickTradeFilters {
   minEnergyShield: string;
   minSpirit: string;
   minSockets: string;
+  maxSockets: string;
   maxReqLvl: string;
   maxReqStr: string;
   maxReqDex: string;
@@ -461,7 +463,7 @@ export interface Poe2TradePayload {
           ev?: { min: number };
           es?: { min: number };
           spirit?: { min: number };
-          rune_sockets?: { min: number };
+          rune_sockets?: { min?: number; max?: number };
         };
       };
       req_filters?: {
