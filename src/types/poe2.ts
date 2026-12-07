@@ -268,7 +268,7 @@ export type HolisticAsOverride = 'auto' | 'on' | 'off';
 
 export interface HolisticTargetState {
   mode: HolisticTargetMode;
-  perfectionPct: number; // 1..100, default 70
+  perfectionPct: number; // 0..100, default 70
   prefixOverride: HolisticPrefixOverride;
   asOverride: HolisticAsOverride;
   excludeInflatingRunes?: boolean; // default true: exclude inflating rune.stat_* via Trade NOT

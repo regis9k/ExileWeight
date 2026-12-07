@@ -37,6 +37,7 @@ import {
   estimateWeightedSumTier,
   evalAffixTierCurve,
   formatAverageTier,
+  formatTierDescriptor,
   solveContinuousTier,
 } from './tierEstimator';
 import {
@@ -4059,8 +4060,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.018 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.018');
+  // 3. APP_VERSION bumped to 1.019 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.019');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -8036,52 +8037,70 @@ test('v1.017 Paste Item (Ctrl+C) Holistic 20% Q 0-Rune Normalization, Tab 1 Benc
   );
 });
 
-test('v1.018 Continuous Average Tier Estimator curve math, formatting & Holistic tier tooltips', () => {
+test('v1.018/v1.019 Continuous Per-Tier [0%..100%] Estimator curve math, formatting & Holistic tier tooltips', () => {
   const steps: TierStep[] = [
     { tierNumber: 1, min: 100, max: 120, mid: 110 },
     { tierNumber: 2, min: 80, max: 98, mid: 89 },
     { tierNumber: 3, min: 60, max: 78, mid: 69 },
   ];
+  // Boundaries: b0 = 120, b1 = (100+98)/2 = 99, b2 = (80+78)/2 = 79, b3 = 60
 
-  // Exact piecewise linear curve v_i(t)
-  assert.equal(evalAffixTierCurve(steps, 0.5), 120);
-  assert.equal(evalAffixTierCurve(steps, 0.72), 110 + (1 - 0.72) * (120 - 100)); // 115.6
-  assert.equal(evalAffixTierCurve(steps, 1.0), 110);
-  assert.equal(evalAffixTierCurve(steps, 1.5), (110 + 89) / 2); // 99.5
-  assert.equal(evalAffixTierCurve(steps, 2.0), 89);
-  assert.equal(evalAffixTierCurve(steps, 3.0), 69);
-  assert.equal(evalAffixTierCurve(steps, 3.5), 60);
+  // Exact piecewise linear per-tier curve v_i(u) for u in [0, M]
+  assert.equal(evalAffixTierCurve(steps, 0), 120);
+  assert.equal(evalAffixTierCurve(steps, 0.22), 99 + 0.78 * (120 - 99)); // 115.38
+  assert.equal(evalAffixTierCurve(steps, 0.5), (120 + 99) / 2); // 109.5
+  assert.equal(evalAffixTierCurve(steps, 1.0), 99);
+  assert.equal(evalAffixTierCurve(steps, 1.5), (99 + 79) / 2); // 89
+  assert.equal(evalAffixTierCurve(steps, 2.0), 79);
+  assert.equal(evalAffixTierCurve(steps, 2.5), (79 + 60) / 2); // 69.5
+  assert.equal(evalAffixTierCurve(steps, 3.0), 60);
   assert.equal(evalAffixTierCurve(steps, 5.0), 60);
 
-  // Format rules
-  assert.equal(formatAverageTier(0.72, 3), '≈ T1 (high, 78%)');
-  assert.equal(formatAverageTier(0.5, 3), '≈ T1 (high, 100%)');
-  assert.equal(formatAverageTier(2.16, 6), '≈ T2.16 rolls');
-  assert.equal(formatAverageTier(3.5, 3), '> T3');
+  // Unified format rules (never decimal tiers like T2.16 rolls)
+  assert.equal(formatAverageTier(0, 3), '≈ T1 (high, 100%)');
+  assert.equal(formatAverageTier(0.22, 3), '≈ T1 (high, 78%)');
+  assert.equal(formatAverageTier(0.5, 3), '≈ T1 (mid, 50%)');
+  assert.equal(formatAverageTier(0.8, 3), '≈ T1 (low, 20%)');
+  assert.equal(formatAverageTier(1.22, 6), '≈ T2 (high, 78%)');
+  assert.equal(formatAverageTier(1.5, 6), '≈ T2 (mid, 50%)');
+  assert.equal(formatAverageTier(2.8, 6), '≈ T3 (low, 20%)');
+  assert.equal(formatAverageTier(3.0, 3), '≈ T3 (low, 0%)');
+  assert.equal(formatAverageTier(3.0, 3, { belowLowestTier: true }), '> T3');
   assert.equal(formatAverageTier(null, 3, { isAtOrBelowBase: true }), '≤ white base');
 
-  // Solver recovers exact tier within binary-search tolerance
-  const solvedMid = solveContinuousTier({
-    targetValue: 99.5,
+  // Solver recovers exact tier within 18-step binary-search tolerance
+  const solvedMidT2 = solveContinuousTier({
+    targetValue: 89,
     maxTier: 3,
-    evalAtTier: (t) => evalAffixTierCurve(steps, t),
+    evalAtTier: (u) => evalAffixTierCurve(steps, u),
   });
-  assert.ok(solvedMid.tier !== null && Math.abs(solvedMid.tier - 1.5) < 0.01);
-  assert.equal(solvedMid.label, '≈ T1.50 rolls');
+  assert.ok(solvedMidT2.tier !== null && Math.abs(solvedMidT2.tier - 1.5) < 0.001);
+  assert.equal(solvedMidT2.label, '≈ T2 (mid, 50%)');
 
   const solvedLow = solveContinuousTier({
-    targetValue: 50,
+    targetValue: 59,
     maxTier: 3,
-    evalAtTier: (t) => evalAffixTierCurve(steps, t),
+    evalAtTier: (u) => evalAffixTierCurve(steps, u),
   });
   assert.equal(solvedLow.belowLowestTier, true);
   assert.equal(solvedLow.label, '> T3');
 
-  // Holistic Defence & Weapon DPS emit continuous tier label & concrete rolled tooltip
+  // Exact bottom of lowest tier (60) is T3 (low, 0%), NOT > T3
+  const solvedExactFloor = solveContinuousTier({
+    targetValue: 60,
+    maxTier: 3,
+    evalAtTier: (u) => evalAffixTierCurve(steps, u),
+  });
+  assert.equal(solvedExactFloor.belowLowestTier, false);
+  assert.equal(solvedExactFloor.label, '≈ T3 (low, 0%)');
+
+  // Holistic Defence & Weapon DPS emit unified tier label & concrete rolled tooltip
   const starterDb = createStarterDatabase();
   const gloveMods = starterDb.modsByCategory['armour.gloves'] ?? [];
   const gloveBases = starterDb.basesByCategory?.['armour.gloves'] ?? [];
   const gloveModMap = new Map(gloveMods.map((m) => [m.id, m]));
+
+  const unifiedTierRe = /^(?:≈ T\d+ \((?:low|mid|high), \d+%\)|> T\d+|≤ white base)$/;
 
   const holDef = calculateHolisticTarget({
     categoryId: 'armour.gloves',
@@ -8100,9 +8119,10 @@ test('v1.018 Continuous Average Tier Estimator curve math, formatting & Holistic
     state: { mode: 'ar', perfectionPct: 75, prefixOverride: 'auto', asOverride: 'auto', excludeInflatingRunes: true },
   });
   assert.ok(
-    holDef.rollQualityLabel.startsWith('≈ T') || holDef.rollQualityLabel.startsWith('> T'),
-    `Expected tier label, got: ${holDef.rollQualityLabel}`
+    unifiedTierRe.test(holDef.rollQualityLabel),
+    `Expected unified tier label, got: ${holDef.rollQualityLabel}`
   );
+  assert.ok(!holDef.rollQualityLabel.includes('rolls'));
   assert.ok(holDef.rollQualityTooltip && holDef.rollQualityTooltip.includes('AR'));
 
   const bowMods = starterDb.modsByCategory['weapon.bow'] ?? [];
@@ -8125,9 +8145,10 @@ test('v1.018 Continuous Average Tier Estimator curve math, formatting & Holistic
     state: { mode: 'pdps', perfectionPct: 75, prefixOverride: 'auto', asOverride: 'auto', excludeInflatingRunes: true },
   });
   assert.ok(
-    holBow.rollQualityLabel.startsWith('≈ T') || holBow.rollQualityLabel.startsWith('> T'),
-    `Expected bow tier label, got: ${holBow.rollQualityLabel}`
+    unifiedTierRe.test(holBow.rollQualityLabel),
+    `Expected unified bow tier label, got: ${holBow.rollQualityLabel}`
   );
+  assert.ok(!holBow.rollQualityLabel.includes('rolls'));
   assert.ok(holBow.rollQualityTooltip && /Phys|AS/.test(holBow.rollQualityTooltip));
 });
 
@@ -8397,5 +8418,111 @@ test('v1.018 Pre-indexed inflating rune.* buckets, Trade NOT merging & excludeIn
   const decodedTrue = decodeSharedSetupFromHash(hashTrue);
   assert.equal(decodedTrue?.holisticTarget.excludeInflatingRunes, true);
 });
+
+test('v1.019 Per-Tier [0%..100%] edge cases (1-tier, discrete tiers, band boundaries) & 0% slider handling', () => {
+  // 1. Single-tier affix (M = 1)
+  const singleTier: TierStep[] = [{ tierNumber: 1, min: 20, max: 30, mid: 25 }];
+  assert.equal(evalAffixTierCurve(singleTier, 0), 30);
+  assert.equal(evalAffixTierCurve(singleTier, 0.5), 25);
+  assert.equal(evalAffixTierCurve(singleTier, 1), 20);
+
+  // 2. Discrete multi-tier affix (e.g. +2 / +1 Skill Levels)
+  const discreteTiers: TierStep[] = [
+    { tierNumber: 1, min: 2, max: 2, mid: 2 },
+    { tierNumber: 2, min: 1, max: 1, mid: 1 },
+  ];
+  assert.equal(evalAffixTierCurve(discreteTiers, 0), 2);
+  assert.equal(evalAffixTierCurve(discreteTiers, 0.5), 1.75);
+  assert.equal(evalAffixTierCurve(discreteTiers, 1), 1.5);
+  assert.equal(evalAffixTierCurve(discreteTiers, 1.5), 1.25);
+  assert.equal(evalAffixTierCurve(discreteTiers, 2), 1);
+
+  // 3. Band threshold boundaries: high >= 67, mid 34..66, low <= 33
+  assert.equal(formatTierDescriptor(0.33, 5), 'T1 (high, 67%)');
+  assert.equal(formatTierDescriptor(0.34, 5), 'T1 (mid, 66%)');
+  assert.equal(formatTierDescriptor(0.66, 5), 'T1 (mid, 34%)');
+  assert.equal(formatTierDescriptor(0.67, 5), 'T1 (low, 33%)');
+
+  // 4. Holistic 0% edge handling: preserves 0 in normalizeHolisticTarget, emits 0 floor, ≤ white base, and empty equipmentOverrides
+  const normZero = normalizeHolisticTarget({
+    mode: 'ar',
+    perfectionPct: 0,
+    prefixOverride: 'auto',
+    asOverride: 'auto',
+  });
+  assert.equal(normZero.perfectionPct, 0);
+
+  const starterDb = createStarterDatabase();
+  const gloveMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const gloveBases = starterDb.basesByCategory?.['armour.gloves'] ?? [];
+  const gloveModMap = new Map(gloveMods.map((m) => [m.id, m]));
+
+  const holZero = calculateHolisticTarget({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: gloveBases,
+    categoryMods: gloveMods,
+    selectedMods: [],
+    modMap: gloveModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 4,
+    state: normZero,
+  });
+  assert.equal(holZero.stats[0]?.targetFloor, 0);
+  assert.equal(holZero.rollQualityLabel, '≤ white base');
+  assert.deepEqual(holZero.equipmentOverrides, {});
+
+  // 5. Weighted Sum 0% edge handling: calculatedMin = 0 (no NaN), payload omits value.min, tier estimate = null
+  const calcZero = calculateWeightedSumThreshold([100, 100, 100], {
+    targetMatchedMods: 3,
+    targetPerfectionPct: 0,
+    manualMinOverride: '',
+    isMinCleared: false,
+  });
+  assert.equal(calcZero.calculatedMin, 0);
+  assert.equal(calcZero.effectiveMin, 0);
+
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+  const zeroWeightPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: calcZero.effectiveMin,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  assert.equal(zeroWeightPayload.query.stats[0].type, 'weight');
+  assert.equal(zeroWeightPayload.query.stats[0].value, undefined);
+
+  const lifeMod = gloveMods.find((m) => m.id === 'starter::armour.gloves::max_life')!;
+  const estZero = estimateWeightedSumTier({
+    weightedEntries: [{ mod: lifeMod, multiplier: 1.0 }],
+    categoryMods: gloveMods,
+    maxIlvl: 85,
+    topNMax: 100,
+    targetScore: 0,
+    isMinCleared: false,
+  });
+  assert.equal(estZero, null);
+
+  // 6. Verify Weighted Sum tier readout never produces decimal tiers across 1..100%
+  const unifiedTierRe = /^(?:≈ T\d+ \((?:low|mid|high), \d+%\)|> T\d+)$/;
+  for (const pct of [100, 92, 80, 65, 50, 30, 10]) {
+    const est = estimateWeightedSumTier({
+      weightedEntries: [{ mod: lifeMod, multiplier: 1.0 }],
+      categoryMods: gloveMods,
+      maxIlvl: 85,
+      topNMax: 100,
+      targetScore: pct,
+      isMinCleared: false,
+    });
+    assert.ok(est !== null && unifiedTierRe.test(est.label), `Invalid label at ${pct}%: ${est?.label}`);
+    assert.ok(!est.tooltip.includes('rolls'), `Unexpected decimal rolls in tooltip: ${est.tooltip}`);
+  }
+});
+
 
 

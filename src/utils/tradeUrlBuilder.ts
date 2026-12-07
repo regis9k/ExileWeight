@@ -127,7 +127,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   if (hasWeightedFilters) {
     const weightGroup: TradeStatGroup = {
       type: 'weight',
-      ...(minWeightSum !== undefined && Number.isFinite(minWeightSum)
+      ...(minWeightSum !== undefined && Number.isFinite(minWeightSum) && minWeightSum > 0
         ? { value: { min: minWeightSum } }
         : {}),
       filters: Array.from(deduplicatedFilters.entries()).map(([statId, weight]) => ({

@@ -12,6 +12,7 @@ import {
   getHolisticModeShortLabel,
 } from '../utils/holisticEngine';
 import { InflatingRuneStat } from '../utils/statMatcher';
+import { PerfectionSlider } from './PerfectionSlider';
 
 interface HolisticTargetBarProps {
   state: HolisticTargetState;
@@ -20,8 +21,6 @@ interface HolisticTargetBarProps {
   onChange: (patch: Partial<HolisticTargetState>) => void;
   onExcludeLocalMods: (modIds: string[]) => void;
 }
-
-const QUICK_PERFECTION_PCTS = [50, 60, 70, 80];
 
 function formatInt(n: number): string {
   return Math.round(n).toLocaleString('en-US');
@@ -93,7 +92,7 @@ export const HolisticTargetBar: React.FC<HolisticTargetBarProps> = ({
   const commitDraftPct = (raw: string) => {
     const parsed = Number.parseInt(raw.trim(), 10);
     if (Number.isFinite(parsed)) {
-      const clamped = Math.max(1, Math.min(100, parsed));
+      const clamped = Math.max(0, Math.min(100, parsed));
       onChange({ perfectionPct: clamped });
       setDraftPct(String(clamped));
     } else {
@@ -248,35 +247,22 @@ export const HolisticTargetBar: React.FC<HolisticTargetBarProps> = ({
         </div>
       </div>
 
-      {/* Row 2: % Perfection quick buttons + input + output floor pill + avg T1 rolls + Exclude local safeguard */}
+      {/* Row 2: 0-100% slider + numeric input + output floor pill + tier readout + Rune/Exclude controls */}
       <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 pt-1 border-t border-[#22222c]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <div className="inline-flex items-center gap-1">
+          <div className="inline-flex items-center gap-2">
             <span className="text-[10.5px] text-[#9c9990] whitespace-nowrap">Target %</span>
-            <div className="inline-flex items-center gap-0.5">
-              {QUICK_PERFECTION_PCTS.map((pct) => {
-                const active = state.perfectionPct === pct;
-                return (
-                  <button
-                    key={pct}
-                    type="button"
-                    data-testid={`holistic-pct-${pct}`}
-                    onClick={() => onChange({ perfectionPct: pct })}
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#c89b3c]/25 text-[#f7dca0] border border-[#c89b3c]/60'
-                        : 'bg-[#0e0e13] text-[#9c9990] hover:text-[#ecebe6] border border-[#262632]'
-                    }`}
-                  >
-                    {pct}%
-                  </button>
-                );
-              })}
-            </div>
+            <PerfectionSlider
+              value={state.perfectionPct}
+              onChange={(next) => onChange({ perfectionPct: next })}
+              ariaLabel="Holistic target perfection slider"
+              testId="holistic-perfection-slider"
+              title="Drag 0–100% to dial in your Holistic ceiling target"
+            />
             <div className="inline-flex items-center relative">
               <input
                 type="number"
-                min={1}
+                min={0}
                 max={100}
                 step={1}
                 aria-label="Holistic target perfection percent"
@@ -286,7 +272,7 @@ export const HolisticTargetBar: React.FC<HolisticTargetBarProps> = ({
                   const val = e.target.value;
                   setDraftPct(val);
                   const parsed = Number.parseInt(val, 10);
-                  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
+                  if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) {
                     onChange({ perfectionPct: parsed });
                   }
                 }}

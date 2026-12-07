@@ -20,6 +20,7 @@ import {
   evalAffixTierCurve,
   extractStatIndexTierSteps,
   formatAverageTier,
+  formatTierDescriptor,
   solveContinuousTier,
 } from './tierEstimator';
 
@@ -68,7 +69,7 @@ export function normalizeHolisticTarget(
   const pctNum = typeof raw.perfectionPct === 'number' && Number.isFinite(raw.perfectionPct)
     ? Math.round(raw.perfectionPct)
     : DEFAULT_HOLISTIC_TARGET.perfectionPct;
-  const perfectionPct = Math.max(1, Math.min(100, pctNum));
+  const perfectionPct = Math.max(0, Math.min(100, pctNum));
   const prefixOverride: HolisticPrefixOverride = VALID_PREFIX_OVERRIDES.has(
     raw.prefixOverride as HolisticPrefixOverride
   )
@@ -1054,7 +1055,7 @@ export interface HolisticCalculationResult {
   isExplicitBase: boolean;
   budget: LocalSlotBudgetResult;
   stats: HolisticStatResult[];
-  rollQualityLabel: string; // e.g. "≈ T2.16 rolls", "≈ T1 (high, 78%)", "> T6", or "≤ white base"
+  rollQualityLabel: string; // e.g. "≈ T2 (high, 78%)", "≈ T1 (high, 100%)", "> T6", or "≤ white base"
   rollQualityTier?: number | null;
   rollQualityTooltip?: string;
   rollQualityPct: number | null; // null if ≤ white base
@@ -1192,7 +1193,7 @@ export function calculateHolisticTarget(
     .filter((cfg) => resolveModConstraintMode(cfg).mode !== 'not' && localModIds.has(cfg.modId))
     .map((cfg) => cfg.modId);
 
-  const pct = Math.max(1, Math.min(100, state.perfectionPct));
+  const pct = Math.max(0, Math.min(100, state.perfectionPct));
   const P = budget.effectivePrefixBudget;
 
   if (kind === 'defence') {
@@ -2031,30 +2032,28 @@ function solveCombinedCurvesTier(
   const maxTierOverall = Math.max(...solvedList.map((item) => item.solved.maxTier));
   const activeSolved = solvedList.filter((item) => !item.solved.isAtOrBelowBase && item.solved.tier !== null);
   const allBelowLowest = activeSolved.length > 0 && activeSolved.every((item) => item.solved.belowLowestTier);
-  const avgTier =
+  const avgU =
     activeSolved.length > 0
-      ? activeSolved.reduce((acc, item) => acc + (item.solved.tier ?? maxTierOverall + 0.5), 0) /
+      ? activeSolved.reduce((acc, item) => acc + (item.solved.tier ?? maxTierOverall), 0) /
         activeSolved.length
-      : maxTierOverall + 0.5;
+      : maxTierOverall;
 
-  const label = formatAverageTier(avgTier, maxTierOverall, {
+  const label = formatAverageTier(avgU, maxTierOverall, {
     belowLowestTier: allBelowLowest,
   });
 
   const tierHeading = allBelowLowest
     ? `> T${maxTierOverall}`
-    : avgTier < 1.0 - 1e-6
-      ? `T1 (high, ${Math.min(100, Math.max(51, Math.round((1.5 - avgTier) * 100)))}%)`
-      : `T${Math.min(maxTierOverall, Math.max(1.0, avgTier)).toFixed(2)}`;
+    : formatTierDescriptor(avgU, maxTierOverall);
 
   let tooltip = '';
   if (solvedList.length === 1) {
-    const parts = formatCurveModRollList(solvedList[0].curve, avgTier);
+    const parts = formatCurveModRollList(solvedList[0].curve, avgU);
     tooltip = parts.length > 0 ? `At ${tierHeading}: ${parts.join(' · ')}` : `At ${tierHeading}`;
   } else {
     const lines = [`At ${tierHeading}:`];
     for (const item of solvedList) {
-      const parts = formatCurveModRollList(item.curve, avgTier);
+      const parts = formatCurveModRollList(item.curve, avgU);
       const prefix =
         item.curve.kind === 'defence'
           ? getDefenseStatShortLabel(item.curve.stat)
@@ -2068,7 +2067,7 @@ function solveCombinedCurvesTier(
 
   return {
     isAtOrBelowBase: false,
-    tier: avgTier,
+    tier: avgU,
     label,
     tooltip,
   };
@@ -2077,7 +2076,7 @@ function solveCombinedCurvesTier(
 /**
  * Benchmarks a pasted item's normalized 20%-Quality, 0-Rune stats against an active
  * `HolisticCalculationResult`, returning `% of Max Ceiling`, continuous average tier
- * (`≈ T2.16 rolls` / `≈ T1 (high, 78%)`), and per-stat / overall Pass/Fail status.
+ * (`≈ T2 (high, 78%)` / `≈ T1 (high, 100%)`), and per-stat / overall Pass/Fail status.
  */
 export function evaluateItemAgainstHolisticResult(params: {
   holisticResult: HolisticCalculationResult;

@@ -54,3 +54,54 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* Shared 0-100% Gold Perfection Slider thumb styling */
+.perfection-range-input::-webkit-slider-runnable-track {
+  height: 6px;
+  background: transparent;
+  border-radius: 9999px;
+}
+
+.perfection-range-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  border-radius: 9999px;
+  background: #c89b3c;
+  border: 2px solid #0e0e13;
+  box-shadow: 0 0 0 1px rgba(200, 155, 60, 0.55);
+  transition: background-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+}
+
+.perfection-range-input:hover::-webkit-slider-thumb,
+.perfection-range-input:focus-visible::-webkit-slider-thumb {
+  background: #e0b455;
+  transform: scale(1.08);
+  box-shadow: 0 0 0 2px rgba(224, 180, 85, 0.45);
+}
+
+.perfection-range-input::-moz-range-track {
+  height: 6px;
+  background: transparent;
+  border-radius: 9999px;
+}
+
+.perfection-range-input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #c89b3c;
+  border: 2px solid #0e0e13;
+  box-shadow: 0 0 0 1px rgba(200, 155, 60, 0.55);
+  transition: background-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+}
+
+.perfection-range-input:hover::-moz-range-thumb,
+.perfection-range-input:focus-visible::-moz-range-thumb {
+  background: #e0b455;
+  transform: scale(1.08);
+  box-shadow: 0 0 0 2px rgba(224, 180, 85, 0.45);
+}
+

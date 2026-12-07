@@ -106,52 +106,63 @@ export function extractStatIndexTierSteps(
 }
 
 /**
- * Evaluates an affix's exact continuous tier curve `v_i(t)` for real tier `t >= 0.50`:
- * - `t <= 0.50`: `max_1` (100% perfect T1)
- * - `t in (0.50, 1.00)`: `m_1 + (1 - t) * (max_1 - min_1)` (top half of T1, from `max_1` to `m_1`)
- * - `t in [k, k+1]` (`1 <= k < M`): linear interpolation between tier midpoints `m_k` and `m_{k+1}`
- * - `t in (M, M + 0.5]`: linear interpolation from lowest tier midpoint `m_M` down to `min_M`
- * - `t > M + 0.5`: clamped at `min_M`
+ * Evaluates an affix's exact continuous per-tier curve `v_i(u)` for `u in [0, M]`,
+ * where each integer interval `[k - 1, k]` maps strictly to Tier `k` (`1 <= k <= M`,
+ * best-to-worst at the active `Max ilvl`):
+ * - `u = k - 1`: 100% (top) of Tier `k`
+ * - `u = k - 0.5`: 50% (middle) of Tier `k`
+ * - `u = k`: 0% (bottom) of Tier `k`
+ *
+ * Seamless boundary values:
+ * - `b_0 = max_1`
+ * - `b_k = (min_k + max_{k+1}) / 2` for `1 <= k < M`
+ * - `b_M = min_M`
  */
-export function evalAffixTierCurve(steps: TierStep[], t: number): number {
+export function evalAffixTierCurve(steps: TierStep[], u: number): number {
   const M = steps.length;
   if (M === 0) return 0;
 
-  const first = steps[0];
-  if (t <= 0.5) return first.max;
-  if (t < 1.0) {
-    const span = first.max - first.min;
-    if (span <= 0) return first.max;
-    return first.mid + (1 - t) * span;
-  }
+  if (u <= 0) return steps[0].max;
+  if (u >= M) return steps[M - 1].min;
 
-  if (t <= M) {
-    const k = Math.floor(t);
-    if (k >= M) return steps[M - 1].mid;
-    const frac = t - k;
-    const mK = steps[k - 1].mid;
-    const mNext = steps[k].mid;
-    return mK - frac * (mK - mNext);
-  }
+  const k = Math.floor(u) + 1; // 1..M
+  const pos = k - u; // in (0, 1]
+  const bUpper = k === 1 ? steps[0].max : (steps[k - 2].min + steps[k - 1].max) / 2;
+  const bLower = k === M ? steps[M - 1].min : (steps[k - 1].min + steps[k].max) / 2;
 
-  const last = steps[M - 1];
-  if (t <= M + 0.5) {
-    const frac = (t - M) / 0.5;
-    return last.mid - frac * (last.mid - last.min);
-  }
-
-  return last.min;
+  return bLower + pos * (bUpper - bLower);
 }
 
 /**
- * Formats a solved continuous tier `t` into a compact, human-readable label:
+ * Formats a continuous tier position `u in [0, maxTier]` into a discrete tier + roll-band
+ * descriptor without any `≈` prefix (e.g. `T1 (high, 100%)`, `T2 (mid, 50%)`, `T3 (low, 12%)`).
+ */
+export function formatTierDescriptor(u: number, maxTier: number): string {
+  const safeMax = Math.max(1, Math.round(maxTier));
+  const clamped = Math.max(0, Math.min(safeMax, u));
+
+  let k: number;
+  let pct: number;
+  if (clamped >= safeMax - 1e-9) {
+    k = safeMax;
+    pct = 0;
+  } else {
+    k = Math.floor(clamped) + 1;
+    pct = Math.min(100, Math.max(0, Math.round((k - clamped) * 100)));
+  }
+
+  const band = pct >= 67 ? 'high' : pct >= 34 ? 'mid' : 'low';
+  return `T${k} (${band}, ${pct}%)`;
+}
+
+/**
+ * Formats a solved continuous tier position `u in [0, maxTier]` into the unified label:
  * - At/below 20% Q white base (Holistic): `≤ white base`
- * - Below lowest tier (`min_M`): `> T${maxTier}`
- * - Top half of T1 (`t < 1.00`): `≈ T1 (high, ${pct}%)` where `pct = round((1.5 - t) * 100)`
- * - Mid T1 down through T_M: `≈ T${t.toFixed(2)} rolls`
+ * - Strictly below lowest tier minimum (`target < valueAt(maxTier)`): `> T${maxTier}`
+ * - Otherwise: `≈ T{k} (low | mid | high, XX%)` (never prints decimal tiers like `T2.16 rolls`)
  */
 export function formatAverageTier(
-  t: number | null,
+  u: number | null,
   maxTier: number,
   options?: { isAtOrBelowBase?: boolean; belowLowestTier?: boolean }
 ): string {
@@ -159,25 +170,20 @@ export function formatAverageTier(
     return '≤ white base';
   }
   const safeMax = Math.max(1, Math.round(maxTier));
-  if (options?.belowLowestTier || t === null || t >= safeMax + 0.5 - 1e-6) {
+  if (options?.belowLowestTier || u === null || !Number.isFinite(u) || u > safeMax + 1e-6) {
     return `> T${safeMax}`;
   }
-  if (t < 1.0 - 1e-6) {
-    const pct = Math.min(100, Math.max(51, Math.round((1.5 - t) * 100)));
-    return `≈ T1 (high, ${pct}%)`;
-  }
-  const displayTier = Math.min(safeMax, Math.max(1.0, t));
-  return `≈ T${displayTier.toFixed(2)} rolls`;
+  return `≈ ${formatTierDescriptor(u, safeMax)}`;
 }
 
 /**
- * Solves `evalAtTier(t) = targetValue` via a fast 16-step binary search on `[0.50, maxTier + 0.5]`,
- * assuming `evalAtTier(t)` is monotonically non-increasing as `t` increases (worse tiers -> lower values).
+ * Solves `evalAtTier(u) = targetValue` via a fast 18-step binary search on `[0, maxTier]`,
+ * assuming `evalAtTier(u)` is monotonically non-increasing as `u` increases (worse tiers -> lower values).
  */
 export function solveContinuousTier(params: {
   targetValue: number;
   maxTier: number;
-  evalAtTier: (t: number) => number;
+  evalAtTier: (u: number) => number;
   baseZeroValue?: number;
 }): ContinuousTierSolveResult {
   const { targetValue, evalAtTier, baseZeroValue } = params;
@@ -193,8 +199,8 @@ export function solveContinuousTier(params: {
     };
   }
 
-  const valAtBest = evalAtTier(0.5);
-  const valAtWorst = evalAtTier(maxTier + 0.5);
+  const valAtBest = evalAtTier(0);
+  const valAtWorst = evalAtTier(maxTier);
 
   if (baseZeroValue !== undefined && valAtBest <= baseZeroValue) {
     return {
@@ -210,25 +216,25 @@ export function solveContinuousTier(params: {
     return {
       isAtOrBelowBase: false,
       belowLowestTier: false,
-      tier: 0.5,
+      tier: 0,
       maxTier,
-      label: formatAverageTier(0.5, maxTier),
+      label: formatAverageTier(0, maxTier),
     };
   }
 
-  if (targetValue <= valAtWorst) {
+  if (targetValue < valAtWorst) {
     return {
       isAtOrBelowBase: false,
       belowLowestTier: true,
-      tier: maxTier + 0.5,
+      tier: maxTier,
       maxTier,
-      label: formatAverageTier(maxTier + 0.5, maxTier, { belowLowestTier: true }),
+      label: formatAverageTier(maxTier, maxTier, { belowLowestTier: true }),
     };
   }
 
-  let lo = 0.5;
-  let hi = maxTier + 0.5;
-  for (let i = 0; i < 16; i += 1) {
+  let lo = 0;
+  let hi = maxTier;
+  for (let i = 0; i < 18; i += 1) {
     const mid = (lo + hi) / 2;
     const val = evalAtTier(mid);
     if (val >= targetValue) {
@@ -419,12 +425,10 @@ export function estimateWeightedSumTier(params: {
     evalAtTier: evalScoreAtTier,
   });
 
-  const evalT = solved.tier ?? maxTier + 0.5;
+  const evalU = solved.tier ?? maxTier;
   const headerTier = solved.belowLowestTier
-    ? `below T${maxTier}`
-    : solved.tier !== null && solved.tier < 1.0 - 1e-6
-      ? `T1 (high, ${Math.min(100, Math.max(51, Math.round((1.5 - solved.tier) * 100)))}%)`
-      : `T${Math.min(maxTier, Math.max(1, evalT)).toFixed(2)}`;
+    ? `> T${maxTier}`
+    : formatTierDescriptor(evalU, maxTier);
 
   const previewLimit = 6;
   const lines: string[] = [
@@ -432,7 +436,7 @@ export function estimateWeightedSumTier(params: {
   ];
 
   for (const item of curves.slice(0, previewLimit)) {
-    const val = evalAffixTierCurve(item.steps, evalT);
+    const val = evalAffixTierCurve(item.steps, evalU);
     const rounded = val >= 10 ? Math.round(val) : Math.round(val * 10) / 10;
     const unit = item.isPercent ? '%' : '';
     const maxDisplay = formatNumberCompact(item.vMax);

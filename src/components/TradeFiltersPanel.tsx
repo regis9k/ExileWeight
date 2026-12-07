@@ -34,6 +34,7 @@ import { ActiveCountGroupInfo, getCountGroupStyle } from '../utils/modConstraint
 import { WeightedSumTierEstimate } from '../utils/tierEstimator';
 import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
+import { PerfectionSlider } from './PerfectionSlider';
 
 interface TradeFiltersPanelProps {
   category: ItemCategoryMeta;
@@ -93,8 +94,6 @@ const RARITY_OPTIONS: Array<{ value: ItemRarityOption; label: string }> = [
   { value: 'normal', label: 'Normal' },
   { value: 'unique', label: 'Unique' },
 ];
-
-const QUICK_PERFECTION_PCTS = [75, 80, 85, 90, 95];
 
 const COMPACT_NUM_INPUT =
   'w-full px-1.5 py-1 h-7 text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none';
@@ -281,7 +280,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               <input
                 id="perfection-pct-input"
                 type="number"
-                min="10"
+                min="0"
                 max="100"
                 step="1"
                 value={thresholdSettings.targetPerfectionPct}
@@ -299,29 +298,20 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
-            {QUICK_PERFECTION_PCTS.map((pct) => (
-              <button
-                key={pct}
-                type="button"
-                onClick={() =>
-                  onThresholdChange({
-                    targetPerfectionPct: pct,
-                    manualMinOverride: '',
-                    isMinCleared: false,
-                  })
-                }
-                className={`flex-1 py-0.5 text-[11px] font-mono tabular-nums rounded border transition-colors cursor-pointer ${
-                  thresholdSettings.targetPerfectionPct === pct &&
-                  !thresholdSettings.isMinCleared &&
-                  thresholdSettings.manualMinOverride === ''
-                    ? 'border-[#c89b3c] bg-[#c89b3c]/15 text-[#e5d8b8]'
-                    : 'border-[#252530] bg-[#0e0e13] text-[#9c9990] hover:text-[#ecebe6]'
-                }`}
-              >
-                {pct}%
-              </button>
-            ))}
+          <div className="flex items-center">
+            <PerfectionSlider
+              value={thresholdSettings.targetPerfectionPct}
+              onChange={(pct) =>
+                onThresholdChange({
+                  targetPerfectionPct: pct,
+                  manualMinOverride: '',
+                  isMinCleared: false,
+                })
+              }
+              ariaLabel="Weighted sum target perfection slider"
+              testId="weighted-sum-perfection-slider"
+              title="Drag 0–100% to dial in your Weighted Sum Min target"
+            />
           </div>
         </div>
 
@@ -392,6 +382,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                     </>
                   )}
                 </>
+              ) : thresholdCalc.calculatedMin === 0 && weightedModCount > 0 ? (
+                <span>Min omitted at 0%</span>
               ) : (
                 <span>Auto from top N</span>
               )}

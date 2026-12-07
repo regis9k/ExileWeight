@@ -2347,7 +2347,7 @@ export function buildItemLoadPlan(params: {
     });
 
     const basePct = baselineBenchmark ? baselineBenchmark.overallCeilingPct : 70;
-    const clampPct = (v: number) => Math.max(1, Math.min(100, Math.round(v)));
+    const clampPct = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
 
     const formatFloorSummary = (res: HolisticCalculationResult) =>
       res.stats.map((s) => `${s.targetFloor} ${s.shortLabel}`).join(' · ');
