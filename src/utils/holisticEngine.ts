@@ -14,6 +14,7 @@ import {
   SortOption,
 } from '../types/poe2';
 import { resolveModConstraintMode } from './modConstraintMode';
+import { isNormalRareDroppableBase } from './repoeParser';
 
 const CATEGORY_BY_ID = new Map(POE2_CATEGORIES.map((c) => [c.id, c]));
 
@@ -256,6 +257,7 @@ export interface DefencePrefixContribution {
   touchesAr: boolean;
   touchesEv: boolean;
   touchesEs: boolean;
+  hasNonDefenceCompanion: boolean;
 }
 
 export type WeaponLocalRole =
@@ -309,8 +311,11 @@ function countPlaceholders(line: string): number {
   return matches ? matches.length : 1;
 }
 
-const DISQUALIFYING_DEFENCE_LINE_RE =
-  /\b(life|mana|stun|thorns|block|rarity|light radius|spirit|accuracy|damage|attacks|spells|minions|from equipped|while|if you|recently|attribute|strength|dexterity|intelligence|resistance|movement)\b/i;
+const NON_LOCAL_DEFENCE_LINE_RE =
+  /\b(thorns|rarity|light radius|spirit|accuracy|damage|attacks|spells|minions|from equipped|while|if you|recently|attribute|strength|dexterity|intelligence|resistance|movement|leech|regeneration|flask|charm|ailment|chill|freeze|shock|ignite)\b/i;
+
+const COMPANION_HYBRID_DEFENCE_LINE_RE =
+  /^(?:\+?#\s+to\s+maximum\s+(?:life|mana)|\+?#\s+to\s+stun\s+threshold|#%\s+increased\s+stun(?:\s+and\s+block)?\s+(?:threshold|recovery)|#%\s+increased\s+block\s+recovery)$/i;
 
 const FLAT_AR_RE = /^\+?#\s+to\s+armour$/i;
 const FLAT_EV_RE = /^\+?#\s+to\s+evasion(?:\s+rating)?$/i;
@@ -330,7 +335,8 @@ const INC_ALL_DEF_RE =
 
 /**
  * Classifies a BASE MODS prefix on a defence item into its local Armour / Evasion / ES
- * contribution at `maxIlvl`. Explicitly ignores Life, Mana, and Stun hybrid mods.
+ * contribution at `maxIlvl`. Includes local defence hybrid prefixes with Life, Mana, or
+ * Stun/Block companion lines (extracting ONLY their local defence flat / % increased values).
  */
 export function classifyDefenceLocalPrefix(
   mod: ModDefinition,
@@ -350,10 +356,11 @@ export function classifyDefenceLocalPrefix(
   let incAr = 0;
   let incEv = 0;
   let incEs = 0;
+  let hasNonDefenceCompanion = false;
   let valueIdx = 0;
 
   for (const line of lines) {
-    if (DISQUALIFYING_DEFENCE_LINE_RE.test(line)) {
+    if (NON_LOCAL_DEFENCE_LINE_RE.test(line)) {
       return null;
     }
     const placeholders = countPlaceholders(line);
@@ -395,8 +402,11 @@ export function classifyDefenceLocalPrefix(
       incAr += val;
       incEv += val;
       incEs += val;
+    } else if (COMPANION_HYBRID_DEFENCE_LINE_RE.test(line)) {
+      // Valid local defence hybrid companion (e.g. +# to maximum Life / Mana / Stun Threshold)
+      hasNonDefenceCompanion = true;
     } else {
-      // Any unknown secondary stat (e.g. light radius, life, mana, stun) disqualifies pure-defence ceiling
+      // Any other unknown secondary stat disqualifies local defence classification
       return null;
     }
   }
@@ -418,6 +428,7 @@ export function classifyDefenceLocalPrefix(
     touchesAr,
     touchesEv,
     touchesEs,
+    hasNonDefenceCompanion,
   };
 }
 
@@ -757,13 +768,14 @@ function getEligibleDefenceBasePool(
   selectedBaseType: string,
   maxReqLvl: string
 ): { candidates: BaseItemEntry[]; isExplicitBase: boolean } {
+  const droppableBases = categoryBases.filter((b) => isNormalRareDroppableBase(b));
   if (selectedBaseType) {
-    const found = categoryBases.find((b) => b.name === selectedBaseType);
+    const found = droppableBases.find((b) => b.name === selectedBaseType);
     if (found) return { candidates: [found], isExplicitBase: true };
   }
-  if (categoryBases.length === 0) return { candidates: [], isExplicitBase: false };
+  if (droppableBases.length === 0) return { candidates: [], isExplicitBase: false };
 
-  let pool = categoryBases;
+  let pool = droppableBases;
   if (categoryId === 'armour.focus') {
     const esBases = pool.filter((b) => getBaseDefenceValue(b, 'es') > 0);
     if (esBases.length > 0) pool = esBases;
@@ -792,15 +804,38 @@ function getEligibleWeaponBasePool(
   selectedBaseType: string,
   maxReqLvl: string
 ): { candidates: BaseItemEntry[]; isExplicitBase: boolean } {
+  const droppableBases = categoryBases.filter((b) => isNormalRareDroppableBase(b));
   if (selectedBaseType) {
-    const found = categoryBases.find((b) => b.name === selectedBaseType);
+    const found = droppableBases.find((b) => b.name === selectedBaseType);
     if (found) return { candidates: [found], isExplicitBase: true };
   }
-  const weaponBases = categoryBases.filter(
+  const weaponBases = droppableBases.filter(
     (b) => (b.weapon?.physMax ?? 0) > 0 && (b.weapon?.attacksPerSecond ?? 0) > 0
   );
-  const pool = weaponBases.length > 0 ? weaponBases : categoryBases;
+  const pool = weaponBases.length > 0 ? weaponBases : droppableBases;
   return { candidates: filterBasesByLevel(pool, maxReqLvl), isExplicitBase: false };
+}
+
+function generateValidDefenceCombos(
+  prefixPool: DefencePrefixContribution[],
+  maxSize: number
+): DefencePrefixContribution[][] {
+  const cap = Math.min(maxSize, prefixPool.length);
+  if (cap <= 0) return [[]];
+  for (let size = cap; size >= 1; size--) {
+    const valid = generateCombinations(prefixPool, size).filter((combo) => {
+      let companionCount = 0;
+      for (const c of combo) {
+        if (c.hasNonDefenceCompanion) {
+          companionCount += 1;
+          if (companionCount > 1) return false;
+        }
+      }
+      return true;
+    });
+    if (valid.length > 0) return valid;
+  }
+  return [[]];
 }
 
 function generateCombinations<T>(items: T[], maxSize: number): T[][] {
@@ -880,12 +915,32 @@ export interface HolisticCalculationInput {
   state: HolisticTargetState;
 }
 
+export type HolisticStatCurveParams =
+  | {
+      kind: 'defence';
+      baseVal: number;
+      flatVal: number;
+      incVal: number;
+    }
+  | {
+      kind: 'weapon';
+      mode: 'pdps' | 'edps' | 'dps';
+      basePhysAvg: number;
+      baseAPS: number;
+      flatPhys: number;
+      incPhys: number;
+      flatEle: number;
+      incAS: number;
+      S: 0 | 1;
+    };
+
 export interface HolisticStatResult {
   key: 'ar' | 'ev' | 'es' | 'pdps' | 'edps' | 'dps';
   shortLabel: string;
   filterField: EquipmentFilterField;
   maxCeiling: number;
   targetFloor: number;
+  curveParams?: HolisticStatCurveParams;
 }
 
 export interface HolisticCalculationResult {
@@ -1150,7 +1205,7 @@ function computeDefenceHolistic(params: {
   }
 
   const prefixPool = Array.from(groupBest.values());
-  const combos = generateCombinations(prefixPool, P);
+  const combos = generateValidDefenceCombos(prefixPool, P);
 
   if (basePool.length === 0) {
     return {
@@ -1263,6 +1318,12 @@ function computeDefenceHolistic(params: {
         filterField: getFieldForStatKey(stat1),
         maxCeiling: bestCeil1,
         targetFloor: floor1,
+        curveParams: {
+          kind: 'defence',
+          baseVal: base1,
+          flatVal: s1.flat,
+          incVal: s1.inc,
+        },
       },
       {
         key: stat2,
@@ -1270,6 +1331,12 @@ function computeDefenceHolistic(params: {
         filterField: getFieldForStatKey(stat2),
         maxCeiling: bestCeil2,
         targetFloor: floor2,
+        curveParams: {
+          kind: 'defence',
+          baseVal: base2,
+          flatVal: s2.flat,
+          incVal: s2.inc,
+        },
       },
     ];
 
@@ -1363,6 +1430,12 @@ function computeDefenceHolistic(params: {
         filterField,
         maxCeiling,
         targetFloor,
+        curveParams: {
+          kind: 'defence',
+          baseVal: bestBaseVal,
+          flatVal: bestFlat,
+          incVal: bestInc,
+        },
       },
     ],
     rollQualityLabel,
@@ -1523,6 +1596,17 @@ function computeWeaponHolistic(params: {
   const equipmentOverrides: Partial<Record<EquipmentFilterField, string>> =
     targetFloor > 0 ? { [filterField]: String(targetFloor) } : {};
 
+  let bestFlatPhys = 0;
+  let bestIncPhys = 0;
+  let bestFlatEle = 0;
+  for (const c of bestCombo) {
+    if (c.role === 'flatPhys') bestFlatPhys += c.value;
+    else if (c.role === 'incPhys' || c.role === 'hybridPhys') bestIncPhys += c.value;
+    else if (c.role === 'flatFire' || c.role === 'flatCold' || c.role === 'flatLight') {
+      bestFlatEle += c.value;
+    }
+  }
+
   return {
     isSupported: true,
     kind: 'weapon',
@@ -1539,6 +1623,17 @@ function computeWeaponHolistic(params: {
         filterField,
         maxCeiling,
         targetFloor,
+        curveParams: {
+          kind: 'weapon',
+          mode: statKey,
+          basePhysAvg: bestBasePhysAvg,
+          baseAPS: bestBaseAPS,
+          flatPhys: bestFlatPhys,
+          incPhys: bestIncPhys,
+          flatEle: bestFlatEle,
+          incAS,
+          S,
+        },
       },
     ],
     rollQualityLabel,
@@ -1567,4 +1662,163 @@ export function applyHolisticEquipmentOverrides(
     }
   }
   return next;
+}
+
+// ============================================================================
+// Paste Item (Ctrl+C) Holistic Helpers
+// ============================================================================
+
+export function autoDetectHolisticModeForItem(params: {
+  categoryId: string;
+  defenseSubtype: DefenseSubtype;
+  armour: number;
+  evasion: number;
+  energyShield: number;
+  pdps: number;
+  edps: number;
+  totalDps: number;
+}): Exclude<HolisticTargetMode, 'off'> | null {
+  const { categoryId, defenseSubtype, armour, evasion, energyShield, pdps, edps, totalDps } = params;
+  const kind = getHolisticKind(categoryId);
+  if (!kind) return null;
+
+  if (kind === 'defence') {
+    const available = getAvailableHolisticModes(categoryId, defenseSubtype);
+    if (available.length === 0) return null;
+    if (defenseSubtype !== 'all') {
+      return available[0]; // 'both' for hybrid, 'ar'|'ev'|'es' for pure/Focus/Buckler
+    }
+    const present: DefenseStatKey[] = [];
+    if (armour > 0) present.push('ar');
+    if (evasion > 0) present.push('ev');
+    if (energyShield > 0) present.push('es');
+    if (present.length >= 2) return 'both';
+    if (present.length === 1) return present[0];
+    return available[0];
+  }
+
+  // Weapon: compare normalized pDPS vs eDPS
+  if (totalDps > 0) {
+    if (pdps >= totalDps * 0.7) return 'pdps';
+    if (edps >= totalDps * 0.7) return 'edps';
+    return 'dps';
+  }
+  return 'dps';
+}
+
+export interface HolisticItemStatBenchmark {
+  key: 'ar' | 'ev' | 'es' | 'pdps' | 'edps' | 'dps';
+  shortLabel: string;
+  itemNormalizedValue: number;
+  maxCeiling: number;
+  targetFloor: number;
+  ceilingPct: number;
+  passed: boolean;
+}
+
+export interface HolisticItemBenchmark {
+  kind: Exclude<HolisticKind, null>;
+  mode: Exclude<HolisticTargetMode, 'off'>;
+  modeLabel: string;
+  referenceBaseName: string | null;
+  stats: HolisticItemStatBenchmark[];
+  overallCeilingPct: number;
+  rollQualityLabel: string;
+  rollQualityPct: number | null;
+  passed: boolean;
+}
+
+function evalCurveAtScale(curve: HolisticStatCurveParams, scale: number): number {
+  if (curve.kind === 'defence') {
+    return evalSingleDefenceAtScale(curve.baseVal, curve.flatVal, curve.incVal, scale);
+  }
+  const effAPS = curve.baseAPS * (1 + (curve.S * curve.incAS * scale) / 100);
+  const physHit =
+    (curve.basePhysAvg + curve.flatPhys * scale) * (1 + (curve.incPhys * scale) / 100) * 1.2;
+  const eleHit = curve.flatEle * scale;
+  if (curve.mode === 'pdps') return physHit * effAPS;
+  if (curve.mode === 'edps') return eleHit * effAPS;
+  return (physHit + eleHit) * effAPS;
+}
+
+/**
+ * Benchmarks a pasted item's normalized 20%-Quality, 0-Rune stats against an active
+ * `HolisticCalculationResult`, returning `% of Max Ceiling`, `≈ X% avg T1 rolls`,
+ * and per-stat / overall Pass/Fail status.
+ */
+export function evaluateItemAgainstHolisticResult(params: {
+  holisticResult: HolisticCalculationResult;
+  itemValues: Partial<Record<'ar' | 'ev' | 'es' | 'pdps' | 'edps' | 'dps', number>>;
+}): HolisticItemBenchmark | null {
+  const { holisticResult, itemValues } = params;
+  if (
+    !holisticResult.isActive ||
+    !holisticResult.kind ||
+    holisticResult.mode === 'off' ||
+    holisticResult.stats.length === 0
+  ) {
+    return null;
+  }
+
+  const statBenchmarks: HolisticItemStatBenchmark[] = [];
+  const rollRatios: Array<{ isAtOrBelowBase: boolean; ratio: number }> = [];
+
+  for (const st of holisticResult.stats) {
+    const rawVal = itemValues[st.key] ?? 0;
+    const itemVal = Math.max(0, Math.round(rawVal));
+    const ceilingPct =
+      st.maxCeiling > 0 ? Math.round((itemVal / st.maxCeiling) * 1000) / 10 : 0;
+    const passed = st.targetFloor <= 0 ? true : itemVal >= st.targetFloor;
+
+    statBenchmarks.push({
+      key: st.key,
+      shortLabel: st.shortLabel,
+      itemNormalizedValue: itemVal,
+      maxCeiling: st.maxCeiling,
+      targetFloor: st.targetFloor,
+      ceilingPct,
+      passed,
+    });
+
+    if (st.curveParams) {
+      const rq = solveRollQualityRatio(itemVal, (r) => evalCurveAtScale(st.curveParams!, r));
+      rollRatios.push(rq);
+    }
+  }
+
+  const overallCeilingPct =
+    statBenchmarks.length > 0
+      ? Math.round(
+          (statBenchmarks.reduce((acc, s) => acc + s.ceilingPct, 0) / statBenchmarks.length) * 10
+        ) / 10
+      : 0;
+
+  let rollQualityPct: number | null = null;
+  let rollQualityLabel = '';
+  if (rollRatios.length > 0) {
+    const allBase = rollRatios.every((r) => r.isAtOrBelowBase);
+    if (allBase) {
+      rollQualityPct = null;
+      rollQualityLabel = '≤ white base (0% rolls)';
+    } else {
+      const avgRatio =
+        rollRatios.reduce((acc, r) => acc + r.ratio, 0) / rollRatios.length;
+      rollQualityPct = Math.round(avgRatio * 100);
+      rollQualityLabel = `≈ ${rollQualityPct}% avg T1 rolls`;
+    }
+  }
+
+  const passed = statBenchmarks.every((s) => s.passed);
+
+  return {
+    kind: holisticResult.kind,
+    mode: holisticResult.mode,
+    modeLabel: getHolisticModeLabel(holisticResult.mode),
+    referenceBaseName: holisticResult.referenceBaseName,
+    stats: statBenchmarks,
+    overallCeilingPct,
+    rollQualityLabel,
+    rollQualityPct,
+    passed,
+  };
 }

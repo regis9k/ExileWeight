@@ -34,12 +34,14 @@ import {
   CURRENT_REPOE_SCHEMA_VERSION,
   applyIndexHandler,
   canModSpawnOnBaseItem,
+  checkNormalRareDroppableRepoeBase,
   collectCasterBaseDebugSamples,
   detectExactDefenseSubtypeFromTags,
   extractCategoryBaseItems,
   filterBaseItemsForCategory,
   formatBaseTypeOptionLabel,
   humanizeGrantedEffectId,
+  isNormalRareDroppableBase,
   parseRepoeToDatabase,
   resolveCategoryFromEssenceClass,
   scaleStatRange,
@@ -173,7 +175,7 @@ import {
   encodeSharedSetupToHash,
   resolveSelectedModsForCategory,
 } from './shareSetup';
-import type { PresetFolder, SavedPreset, TradeStatEntry } from '../types/poe2';
+import type { ModDatabase, PresetFolder, SavedPreset, TradeStatEntry } from '../types/poe2';
 import { CustomEssenceMod, ModDefinition } from '../types/poe2';
 
 test('single-value mod V_max and normalized weight calculation', () => {
@@ -4048,8 +4050,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.016 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.016');
+  // 3. APP_VERSION bumped to 1.017 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.017');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5545,7 +5547,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 4);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 5);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -6050,11 +6052,15 @@ test('v1.010 Full Base Item Properties: requirements, defences (AR/EV/ES/Block/M
     'Grants Skill: Purity of Ice',
   ]);
 
-  // 5. Schema v3 cache triggers one-time automatic migration to v4
-  const oldV3Db = { ...createStarterDatabase(), source: 'repoe' as const, version: 3 };
-  assert.equal(databaseNeedsBaseTypesMigration(oldV3Db), true);
-  const freshV4Db = { ...createStarterDatabase(), source: 'repoe' as const, version: 4 };
-  assert.equal(databaseNeedsBaseTypesMigration(freshV4Db), false);
+  // 5. Older schema caches (v3/v4) trigger one-time automatic migration to CURRENT_REPOE_SCHEMA_VERSION (v5)
+  const oldV4Db = { ...createStarterDatabase(), source: 'repoe' as const, version: 4 };
+  assert.equal(databaseNeedsBaseTypesMigration(oldV4Db), true);
+  const freshV5Db = {
+    ...createStarterDatabase(),
+    source: 'repoe' as const,
+    version: CURRENT_REPOE_SCHEMA_VERSION,
+  };
+  assert.equal(databaseNeedsBaseTypesMigration(freshV5Db), false);
 });
 
 test('v1.011 Usability: ModRow click-isolation guard and SavedPreset note persistence (backup, merge, duplicate, folder export)', () => {
@@ -6987,7 +6993,8 @@ test('v1.016 Holistic Defence ceiling math: 20% Q 0-rune formula, ignores Life/M
   ];
   const modMap = new Map(mods.map((m) => [m.id, m]));
 
-  // Pure STR: floor((500 + 200) * (1 + 110/100) * 1.2) = floor(700 * 2.1 * 1.2) = 1764 (Life/Stun hybrids ignored!)
+  // Pure STR: includes single best local defence hybrid (+42% AR / +Life or +Stun) with mutual exclusivity:
+  // floor((500 + 200) * (1 + (110 + 42)/100) * 1.2) = floor(700 * 2.52 * 1.2) = 2116 (never stacks both hybrids!)
   const strRes = calculateHolisticTarget({
     categoryId: 'armour.chest',
     defenseSubtype: 'str',
@@ -7005,13 +7012,13 @@ test('v1.016 Holistic Defence ceiling math: 20% Q 0-rune formula, ignores Life/M
     state: { mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' },
   });
   assert.equal(strRes.referenceBaseName, 'Expert Steel Plate');
-  assert.equal(strRes.stats[0].maxCeiling, 1764);
-  assert.equal(strRes.stats[0].targetFloor, Math.round(1764 * 0.7)); // 1235
-  assert.equal(strRes.equipmentOverrides.minArmour, '1235');
+  assert.equal(strRes.stats[0].maxCeiling, 2116);
+  assert.equal(strRes.stats[0].targetFloor, Math.round(2116 * 0.7)); // 1481
+  assert.equal(strRes.equipmentOverrides.minArmour, '1481');
   assert.ok(strRes.rollQualityLabel.startsWith('≈ '));
   assert.deepEqual(strRes.overlappingSelectedModIds, ['flat_ar']);
-  assert.equal(strRes.localModIds.has('hybrid_ar_life'), false);
-  assert.equal(strRes.localModIds.has('hybrid_ar_stun'), false);
+  assert.equal(strRes.localModIds.has('hybrid_ar_life'), true);
+  assert.equal(strRes.localModIds.has('hybrid_ar_stun'), true);
 
   // Target <= white base at 20% Q (floor(500 * 1.2) = 600) -> "≤ white base (0% rolls)"
   const lowPctRes = calculateHolisticTarget({
@@ -7050,7 +7057,7 @@ test('v1.016 Holistic Defence ceiling math: 20% Q 0-rune formula, ignores Life/M
     state: { mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' },
   });
   assert.equal(lvlRestricted.referenceBaseName, 'Low Plate');
-  assert.equal(lvlRestricted.stats[0].maxCeiling, Math.floor((200 + 200) * 2.1 * 1.2));
+  assert.equal(lvlRestricted.stats[0].maxCeiling, Math.floor((200 + 200) * 2.52 * 1.2));
 
   // Hybrid STR/INT in 'both' mode evaluates BOTH AR & ES on Expert Hybrid Vest
   const bothRes = calculateHolisticTarget({
@@ -7490,3 +7497,532 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
   assert.deepEqual(decoded!.holisticTarget, holisticState);
   assert.equal(decoded!.filters.sort, 'ar_desc');
 });
+
+test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v5', () => {
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 5);
+  assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
+  assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
+  assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
+
+  const rawBases: Record<string, any> = {
+    'Metadata/Items/Armours/BodyArmours/BodyStrEndgame': {
+      name: 'Conqueror Plate',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 78,
+      tags: ['body_armour', 'str_armour', 'armour'],
+      properties: { armour: 520 },
+    },
+    'Metadata/Items/Armours/BodyArmours/BodyStrRuneforged': {
+      name: 'Runeforged Conqueror Plate',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 78,
+      tags: ['body_armour', 'str_armour', 'armour'],
+      properties: { armour: 950 },
+    },
+    'Metadata/Items/Armours/Gloves/GlovesStrRunemastered': {
+      name: 'Runemastered Stocky Mitts',
+      item_class: 'Gloves',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 75,
+      tags: ['gloves', 'str_armour', 'armour'],
+      properties: { armour: 380 },
+    },
+    'Metadata/Items/Armours/Gloves/GlovesStrEndgame': {
+      name: 'Stocky Mitts',
+      item_class: 'Gloves',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 75,
+      tags: ['gloves', 'str_armour', 'armour'],
+      properties: { armour: 190 },
+    },
+    'Metadata/Items/Armours/BodyArmours/BodyUniqueOnly': {
+      name: 'Astral Garb',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'unique_only',
+      drop_level: 75,
+      tags: ['body_armour', 'str_armour'],
+      properties: { armour: 800 },
+    },
+    'Metadata/Items/Armours/BodyArmours/BodyNoDrop': {
+      name: 'Forbidden Plate',
+      item_class: 'Body Armour',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 75,
+      tags: ['body_armour', 'str_armour', 'no_drop'],
+      properties: { armour: 700 },
+    },
+  };
+
+  assert.equal(
+    checkNormalRareDroppableRepoeBase(
+      'Metadata/Items/Armours/BodyArmours/BodyStrRuneforged',
+      rawBases['Metadata/Items/Armours/BodyArmours/BodyStrRuneforged']
+    ).ok,
+    false
+  );
+
+  const db = parseRepoeToDatabase({
+    baseItems: rawBases,
+    mods: {},
+    statTranslations: [],
+    tradeStats: [],
+    manualMappings: {},
+    repoeBaseUrl: 'https://test.local/',
+    tradeStatsSource: 'live',
+  });
+
+  assert.equal(db.version, 5);
+  assert.deepEqual(
+    (db.basesByCategory?.['armour.chest'] ?? []).map((b) => b.name),
+    ['Conqueror Plate']
+  );
+  assert.deepEqual(
+    (db.basesByCategory?.['armour.gloves'] ?? []).map((b) => b.name),
+    ['Stocky Mitts']
+  );
+
+  // Diagnostics captures count and prioritizes Runeforged / Runemastered examples
+  const strippedDiag = db.repoeDiagnostics?.strippedNonRareBases;
+  assert.ok(strippedDiag);
+  assert.equal(strippedDiag!.count, 4);
+  assert.equal(strippedDiag!.samples.length, 3);
+  assert.equal(strippedDiag!.samples[0].name, 'Runeforged Conqueror Plate');
+  assert.equal(strippedDiag!.samples[1].name, 'Runemastered Stocky Mitts');
+
+  // Defensive filter in filterBaseItemsForCategory strips legacy cached Runeforged bases too
+  const chestMeta = POE2_CATEGORIES.find((c) => c.id === 'armour.chest')!;
+  const filtered = filterBaseItemsForCategory(
+    [
+      { name: 'Conqueror Plate', dropLevel: 78, defenseSubtype: 'str', sortPower: 520, summary: 'Lvl 78 · 520 AR' },
+      { name: 'Runeforged Conqueror Plate', dropLevel: 78, defenseSubtype: 'str', sortPower: 950, summary: 'Lvl 78 · 950 AR' },
+    ],
+    chestMeta,
+    'str'
+  );
+  assert.deepEqual(filtered.map((b) => b.name), ['Conqueror Plate']);
+});
+
+test('v1.017 Holistic Defence hybrid prefix pool (Gloves 3-prefix with %AR/+Life, Body Armour pure hybrid preference, REQ +Life still reserves slot)', () => {
+  const gloveBases = [
+    {
+      name: 'Stocky Mitts',
+      dropLevel: 75,
+      defenseSubtype: 'str' as const,
+      sortPower: 200,
+      summary: 'Lvl 75 · 200 AR',
+      requirements: { level: 75 },
+      defences: { armour: { min: 200, max: 200 } },
+    },
+    // Even if injected into bases array, Runeforged must be ignored by Holistic engine
+    {
+      name: 'Runeforged Stocky Mitts',
+      dropLevel: 75,
+      defenseSubtype: 'str' as const,
+      sortPower: 999,
+      summary: 'Lvl 75 · 999 AR',
+      requirements: { level: 75 },
+      defences: { armour: { min: 999, max: 999 } },
+    },
+  ];
+
+  const gloveMods: ModDefinition[] = [
+    {
+      id: 'glv_flat_ar',
+      group: 'BaseLocalDefences',
+      categoryId: 'armour.gloves',
+      text: '+# to Armour (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      defenseSubtypes: ['str'],
+      tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 80, max: 100 }] }],
+    },
+    {
+      id: 'glv_inc_ar',
+      group: 'DefencesPercent',
+      categoryId: 'armour.gloves',
+      text: '#% increased Armour (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      defenseSubtypes: ['str'],
+      tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 80, max: 100 }] }],
+    },
+    {
+      id: 'glv_hybrid_ar_life',
+      group: 'DefencesPercentAndLife',
+      categoryId: 'armour.gloves',
+      text: '#% increased Armour / +# to maximum Life',
+      statTexts: ['#% increased Armour', '+# to maximum Life'],
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isHybrid: true,
+      isLocal: true,
+      defenseSubtypes: ['str'],
+      tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 36, max: 42 }, { min: 25, max: 35 }] }],
+    },
+    {
+      id: 'glv_life',
+      group: 'IncreasedLife',
+      categoryId: 'armour.gloves',
+      text: '+# to maximum Life',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: false,
+      tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 60, max: 79 }] }],
+    },
+  ];
+  const modMap = new Map(gloveMods.map((m) => [m.id, m]));
+
+  // 3 Pre: Flat AR (+100) + % AR (+100%) + Hybrid % AR/+Life (+42%) on Stocky Mitts (200 base AR)
+  // floor((200 + 100) * (1 + 142/100) * 1.2) = floor(300 * 2.42 * 1.2) = 871
+  const res3Pre = calculateHolisticTarget({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 82,
+    maxReqLvl: '',
+    categoryBases: gloveBases,
+    categoryMods: gloveMods,
+    selectedMods: [],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 3,
+    state: { mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' },
+  });
+  assert.equal(res3Pre.referenceBaseName, 'Stocky Mitts');
+  assert.equal(res3Pre.budget.effectivePrefixBudget, 3);
+  assert.equal(res3Pre.stats[0].maxCeiling, 871);
+  assert.equal(res3Pre.localModIds.has('glv_hybrid_ar_life'), true);
+  assert.equal(res3Pre.localModIds.has('glv_life'), false);
+
+  // REQ +# to maximum Life STILL reserves 1 non-local prefix slot -> budget drops from 3 Pre to 2 Pre!
+  // 2 Pre picks Flat AR (+100) + % AR (+100%) -> floor(300 * 2.0 * 1.2) = 720
+  const resReqLife = calculateHolisticTarget({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 82,
+    maxReqLvl: '',
+    categoryBases: gloveBases,
+    categoryMods: gloveMods,
+    selectedMods: [{ modId: 'glv_life', multiplier: 1.0, mode: 'req', required: true, reqMin: '60' }],
+    modMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 3,
+    state: { mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' },
+  });
+  assert.equal(resReqLife.budget.effectivePrefixBudget, 2);
+  assert.equal(resReqLife.stats[0].maxCeiling, 720);
+});
+
+test('v1.017 Paste Item (Ctrl+C) Holistic 20% Q 0-Rune Normalization, Tab 1 Benchmark & Tab 2 Auto-Uncheck Local Mods', () => {
+  const starterDb = createStarterDatabase();
+  const testDb: ModDatabase = {
+    ...starterDb,
+    basesByCategory: {
+      ...starterDb.basesByCategory,
+      'armour.gloves': [
+        {
+          name: 'Stocky Mitts',
+          dropLevel: 75,
+          defenseSubtype: 'str',
+          sortPower: 200,
+          summary: 'Lvl 75 · 200 AR',
+          requirements: { level: 75 },
+          defences: { armour: { min: 200, max: 200 } },
+        },
+      ],
+      'weapon.bow': [
+        {
+          name: 'Expert Dualstring Bow',
+          dropLevel: 78,
+          sortPower: 150,
+          summary: 'Lvl 78 · 50-100 dmg · 1.2 APS',
+          weapon: { physMin: 50, physMax: 100, attacksPerSecond: 1.2, critChance: 5 },
+        },
+      ],
+    },
+    modsByCategory: {
+      ...starterDb.modsByCategory,
+      'armour.gloves': [
+        {
+          id: 'glv_flat_ar',
+          group: 'BaseLocalDefences',
+          categoryId: 'armour.gloves',
+          text: '+# to Armour (Local)',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          defenseSubtypes: ['str'],
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 80, max: 100 }] }],
+        },
+        {
+          id: 'glv_inc_ar',
+          group: 'DefencesPercent',
+          categoryId: 'armour.gloves',
+          text: '#% increased Armour (Local)',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          defenseSubtypes: ['str'],
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 80, max: 100 }] }],
+        },
+        {
+          id: 'glv_life',
+          group: 'IncreasedLife',
+          categoryId: 'armour.gloves',
+          text: '+# to maximum Life',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 60, max: 80 }] }],
+        },
+        {
+          id: 'glv_fire_res',
+          group: 'FireResistance',
+          categoryId: 'armour.gloves',
+          text: '+#% to Fire Resistance',
+          affixType: 'suffix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 75, values: [{ min: 36, max: 45 }] }],
+        },
+      ],
+      'weapon.bow': [
+        {
+          id: 'bow_inc_phys',
+          group: 'LocalPhysicalDamagePercent',
+          categoryId: 'weapon.bow',
+          text: '#% increased Physical Damage (Local)',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 82, values: [{ min: 155, max: 179 }] }],
+        },
+        {
+          id: 'bow_flat_fire',
+          group: 'AddedFireDamage',
+          categoryId: 'weapon.bow',
+          text: 'Adds # to # Fire Damage (Local)',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: true,
+          isLocal: true,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 82, values: [{ min: 40, max: 50 }, { min: 90, max: 110 }] }],
+        },
+        {
+          id: 'bow_as',
+          group: 'IncreasedAttackSpeed',
+          categoryId: 'weapon.bow',
+          text: '#% increased Attack Speed (Local)',
+          affixType: 'suffix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 82, values: [{ min: 23, max: 25 }] }],
+        },
+      ],
+    },
+  };
+
+  // 1. Defence item with 13% Quality + Iron Rune (20% increased Armour (rune))
+  const pastedGloves = [
+    'Item Class: Gloves',
+    'Rarity: Rare',
+    'Titan Grasp',
+    'Stocky Mitts',
+    '--------',
+    'Quality: +13% (augmented)',
+    'Armour: 660 (augmented)',
+    '--------',
+    'Item Level: 80',
+    '--------',
+    '20% increased Armour, Evasion and Energy Shield (rune)',
+    '--------',
+    '+80 to Armour',
+    '80% increased Armour',
+    '+70 to maximum Life',
+    '+40% to Fire Resistance',
+  ].join('\n');
+
+  const parsedGloves = parsePoe2ItemText(pastedGloves, testDb);
+  // Exact 20% Quality, 0 Runes: floor((200 + 80) * (1 + 80/100) * 1.2) = floor(280 * 1.8 * 1.2) = 604
+  assert.equal(parsedGloves.holisticStats.quality, 13);
+  assert.equal(parsedGloves.holisticStats.rawArmour, 660);
+  assert.equal(parsedGloves.holisticStats.hasRuneLocalMods, true);
+  assert.equal(parsedGloves.holisticStats.normalizedArmour, 604);
+  assert.ok(parsedGloves.holisticStats.diffNote?.includes('13% Q'));
+  assert.ok(parsedGloves.holisticStats.diffNote?.includes('runes excluded'));
+
+  // 2. Weapon normalization: 20% Quality multiplies ONLY Physical Damage (NEVER Elemental!)
+  const pastedBow = [
+    'Item Class: Bows',
+    'Rarity: Rare',
+    'Doom Fletcher',
+    'Expert Dualstring Bow',
+    '--------',
+    'Quality: +0%',
+    'Physical Damage: 100-200 (augmented)',
+    'Elemental Damage: 40-100 (augmented)',
+    'Attacks per Second: 1.44 (augmented)',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '100% increased Physical Damage',
+    'Adds 40 to 100 Fire Damage',
+    '20% increased Attack Speed',
+  ].join('\n');
+
+  const parsedBow = parsePoe2ItemText(pastedBow, testDb);
+  // Base phys avg = 75, +100% phys, 20% Q -> physHit20 = 75 * 2 * 1.2 = 180
+  // Ele hit = (40+100)/2 = 70 (NOT multiplied by 1.2!)
+  // effAPS = 1.2 * 1.2 = 1.44
+  // normPdps = round(180 * 1.44) = 259, normEdps = round(70 * 1.44) = 101, normTotalDps = round(250 * 1.44) = 360
+  assert.equal(parsedBow.holisticStats.normalizedPdps, 259);
+  assert.equal(parsedBow.holisticStats.normalizedEdps, 101);
+  assert.equal(parsedBow.holisticStats.normalizedTotalDps, 360);
+
+  // 3. Tab 1 Benchmark: Holistic floor pass/fail factored into overallPassed
+  const gloveMods = testDb.modsByCategory['armour.gloves'];
+  const gloveModMap = new Map(gloveMods.map((m) => [m.id, m]));
+  const activeHolisticHigh = calculateHolisticTarget({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 82,
+    maxReqLvl: '',
+    categoryBases: testDb.basesByCategory!['armour.gloves'],
+    categoryMods: gloveMods,
+    selectedMods: [{ modId: 'glv_life', multiplier: 1.0 }],
+    modMap: gloveModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 1,
+    state: { mode: 'ar', perfectionPct: 90, prefixOverride: 'auto', asOverride: 'auto' },
+  });
+  // 2 Pre maxCeiling = floor((200+100)*2.0*1.2) = 720, 90% floor = 648 > 604 -> FAIL
+  const evalFail = evaluateItemInPreset({
+    parsed: parsedGloves,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: gloveMods[2], multiplier: 1.0, mode: 'weighted', required: false, reqMin: '' },
+    ],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold([1.0], {
+      targetMatchedMods: 1,
+      targetPerfectionPct: 50,
+      manualMinOverride: '',
+      isMinCleared: false,
+    }),
+    activeHolisticResult: activeHolisticHigh,
+    database: testDb,
+    manualMappings: {},
+  });
+  assert.ok(evalFail.holisticBenchmark);
+  assert.equal(evalFail.passesThreshold, true); // Life passes weighted sum
+  assert.equal(evalFail.holisticPassed, false); // 604 < 648 fails Holistic
+  assert.equal(evalFail.overallPassed, false);
+  assert.ok(evalFail.holisticBenchmark!.rollQualityLabel.startsWith('≈ '));
+
+  // Holistic-only preset (0 Weighted Sum mods) at 70% (floor 504 <= 604) -> PASS!
+  const activeHolisticPass = calculateHolisticTarget({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 82,
+    maxReqLvl: '',
+    categoryBases: testDb.basesByCategory!['armour.gloves'],
+    categoryMods: gloveMods,
+    selectedMods: [],
+    modMap: gloveModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 1,
+    state: { mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' },
+  });
+  const evalHolisticOnly = evaluateItemInPreset({
+    parsed: parsedGloves,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold([], DEFAULT_THRESHOLD_SETTINGS),
+    activeHolisticResult: activeHolisticPass,
+    database: testDb,
+    manualMappings: {},
+  });
+  assert.equal(evalHolisticOnly.holisticPassed, true);
+  assert.equal(evalHolisticOnly.overallPassed, true);
+
+  // 4. Tab 2 Load Plan with `useHolisticTarget: true`: auto-unchecks local AR mods, tags inHolistic, sets +5% upgrade
+  const loadWithHolistic = buildItemLoadPlan({
+    parsed: parsedGloves,
+    fallbackCategoryId: 'armour.gloves',
+    fallbackDefenseSubtype: 'str',
+    database: testDb,
+    customMods: [],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    currentThresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    options: {
+      groupResistancesIntoPseudo: false,
+      setBaseType: true,
+      includeMinSockets: false,
+      upgradeMode: 'auto',
+      useHolisticTarget: true,
+      holisticUpgradeOffset: 5,
+    },
+  });
+  assert.equal(loadWithHolistic.holisticPlan.supported, true);
+  assert.equal(loadWithHolistic.holisticPlan.enabled, true);
+  assert.equal(loadWithHolistic.holisticPlan.mode, 'ar');
+
+  const flatArRow = loadWithHolistic.rows.find((r) => r.mod.id === 'glv_flat_ar');
+  const incArRow = loadWithHolistic.rows.find((r) => r.mod.id === 'glv_inc_ar');
+  const lifeRow = loadWithHolistic.rows.find((r) => r.mod.id === 'glv_life');
+  assert.equal(flatArRow?.inHolistic, true);
+  assert.equal(flatArRow?.checked, false);
+  assert.equal(incArRow?.inHolistic, true);
+  assert.equal(incArRow?.checked, false);
+  assert.equal(lifeRow?.inHolistic, false);
+  assert.equal(lifeRow?.checked, true);
+  assert.equal(loadWithHolistic.selectedMods.some((s) => s.modId === 'glv_flat_ar'), false);
+  assert.equal(loadWithHolistic.selectedMods.some((s) => s.modId === 'glv_life'), true);
+  // Upgrade (+5%) increases targetPerfectionPct over Match (+0%)
+  assert.equal(
+    loadWithHolistic.holisticPlan.previewFloorsByOffset[5].pct,
+    Math.min(100, loadWithHolistic.holisticPlan.previewFloorsByOffset[0].pct + 5)
+  );
+  assert.equal(
+    loadWithHolistic.holisticPlan.targetState.perfectionPct,
+    loadWithHolistic.holisticPlan.previewFloorsByOffset[5].pct
+  );
+});
+

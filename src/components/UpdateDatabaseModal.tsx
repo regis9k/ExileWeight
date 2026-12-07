@@ -723,6 +723,35 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                         </div>
                       )}
 
+                      {diag?.strippedNonRareBases && diag.strippedNonRareBases.count > 0 && (
+                        <div
+                          data-testid="stripped-nonrare-bases-debug"
+                          className="pt-2 border-t border-[#1c1c26] space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-medium text-[#b7b4aa]">
+                            <span>Non-Rare / Unique-Only Bases Stripped:</span>
+                            <span className="font-mono text-[#e0b455]">
+                              {diag.strippedNonRareBases.count.toLocaleString()} excluded
+                            </span>
+                          </div>
+                          {diag.strippedNonRareBases.samples.length > 0 && (
+                            <div className="font-mono text-[10px] text-[#9c9990] bg-[#121219] border border-[#242432] rounded px-2 py-1.5 space-y-0.5">
+                              {diag.strippedNonRareBases.samples.map((sample) => (
+                                <div key={sample.id} className="leading-snug break-words">
+                                  <span className="text-[#ecebe6]">{sample.name}</span>
+                                  <span className="text-[#6e6b63]"> · id: </span>
+                                  <span className="text-[#d4d1c8]">{sample.id}</span>
+                                  <span className="text-[#6e6b63]"> · state: </span>
+                                  <span className="text-[#fbbf24]">{sample.releaseState}</span>
+                                  <span className="text-[#6e6b63]"> · tags: </span>
+                                  <span>[{sample.tags.join(', ')}]</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {diag?.casterBaseSamples && diag.casterBaseSamples.length > 0 && (
                         <div
                           data-testid="caster-base-samples-debug"

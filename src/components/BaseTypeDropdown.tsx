@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { BaseItemEntry, BaseStatRange, DefenseSubtype } from '../types/poe2';
+import { isNormalRareDroppableBase } from '../utils/repoeParser';
 
 interface BaseTypeDropdownProps {
   id?: string;
@@ -297,11 +298,16 @@ export const BaseTypeDropdown: React.FC<BaseTypeDropdownProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const showSearch = items.length > 12;
+  const droppableItems = useMemo(
+    () => items.filter((b) => isNormalRareDroppableBase(b)),
+    [items]
+  );
+
+  const showSearch = droppableItems.length > 12;
 
   const selectedEntry = useMemo(
-    () => (value ? items.find((b) => b.name === value) ?? null : null),
-    [items, value]
+    () => (value ? droppableItems.find((b) => b.name === value) ?? null : null),
+    [droppableItems, value]
   );
 
   const options = useMemo<DropdownOption[]>(() => {
@@ -312,13 +318,17 @@ export const BaseTypeDropdown: React.FC<BaseTypeDropdownProps> = ({
       list.push({ value: '', label: 'Any Base', entry: null });
     }
 
-    if (value && !items.some((b) => b.name === value)) {
+    if (
+      value &&
+      isNormalRareDroppableBase({ name: value }) &&
+      !droppableItems.some((b) => b.name === value)
+    ) {
       if (!q || value.toLowerCase().includes(q)) {
         list.push({ value, label: value, entry: null, isCustomFallback: true });
       }
     }
 
-    for (const entry of items) {
+    for (const entry of droppableItems) {
       if (q) {
         const haystack = [
           entry.name,
@@ -338,7 +348,7 @@ export const BaseTypeDropdown: React.FC<BaseTypeDropdownProps> = ({
     }
 
     return list;
-  }, [items, value, filterText]);
+  }, [droppableItems, value, filterText]);
 
   const computeMenuPosition = useCallback(() => {
     const triggerEl = triggerRef.current;
@@ -632,7 +642,7 @@ export const BaseTypeDropdown: React.FC<BaseTypeDropdownProps> = ({
                     type="text"
                     data-testid="base-type-search"
                     aria-label="Search base types"
-                    placeholder={`Filter ${items.length} bases...`}
+                    placeholder={`Filter ${droppableItems.length} bases...`}
                     value={filterText}
                     onChange={(e) => setFilterText(e.target.value)}
                     className="w-full pl-8 pr-7 py-1.5 text-xs rounded bg-[#14141c] border border-[#2d2d3c] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"

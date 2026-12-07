@@ -18,14 +18,17 @@ import {
   CountGroupMins,
   CustomEssenceMod,
   DefenseSubtype,
+  HolisticTargetState,
   ItemCategoryMeta,
   ManualStatMappings,
   ModDatabase,
   ThresholdSettings,
   VmaxOverrides,
 } from '../types/poe2';
+import { HolisticCalculationResult } from '../utils/holisticEngine';
 import { getCountGroupStyle } from '../utils/modConstraintMode';
 import {
+  HolisticUpgradeOffset,
   IgnoredLineReason,
   ItemLoadPlan,
   ParsedPoe2Item,
@@ -51,6 +54,8 @@ interface PasteItemModalProps {
   countGroupMins?: CountGroupMins;
   thresholdSettings: ThresholdSettings;
   thresholdCalc: ThresholdCalculationResult;
+  activeHolisticTarget?: HolisticTargetState;
+  activeHolisticResult?: HolisticCalculationResult | null;
   onClose: () => void;
   onApplyLoadPlan: (plan: ItemLoadPlan, parsed: ParsedPoe2Item) => void;
 }
@@ -88,6 +93,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   countGroupMins = {},
   thresholdSettings,
   thresholdCalc,
+  activeHolisticTarget,
+  activeHolisticResult = null,
   onClose,
   onApplyLoadPlan,
 }) => {
@@ -101,6 +108,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   const [groupResistancesIntoPseudo, setGroupResistancesIntoPseudo] = useState(true);
   const [includeMinSockets, setIncludeMinSockets] = useState(false);
   const [upgradeMode, setUpgradeMode] = useState<UpgradeThresholdMode>('auto');
+  const [useHolisticTarget, setUseHolisticTarget] = useState(false);
+  const [holisticUpgradeOffset, setHolisticUpgradeOffset] = useState<HolisticUpgradeOffset>(0);
 
   // Interactive per-mod checkbox & Mult overrides (local to modal)
   const [evalRowOverrides, setEvalRowOverrides] = useState<
@@ -123,6 +132,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     setGroupResistancesIntoPseudo(true);
     setIncludeMinSockets(false);
     setUpgradeMode('auto');
+    setUseHolisticTarget(Boolean(activeHolisticTarget && activeHolisticTarget.mode !== 'off'));
+    setHolisticUpgradeOffset(0);
     setEvalRowOverrides({});
     setLoadRowOverrides({});
     if (!initialText) {
@@ -130,6 +141,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
         textareaRef.current?.focus();
       }, 30);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialText]);
 
   // Escape key closes modal
@@ -162,6 +174,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
       vmaxOverrides,
       thresholdCalc,
       thresholdSettings,
+      activeHolisticResult,
       database,
       manualMappings,
       rowOverrides: evalRowOverrides,
@@ -176,6 +189,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     vmaxOverrides,
     thresholdCalc,
     thresholdSettings,
+    activeHolisticResult,
     database,
     manualMappings,
     evalRowOverrides,
@@ -197,6 +211,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
         setBaseType,
         includeMinSockets,
         upgradeMode,
+        useHolisticTarget,
+        holisticUpgradeOffset,
         rowOverrides: loadRowOverrides,
       },
     });
@@ -213,6 +229,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     setBaseType,
     includeMinSockets,
     upgradeMode,
+    useHolisticTarget,
+    holisticUpgradeOffset,
     loadRowOverrides,
   ]);
 
@@ -499,10 +517,10 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                     </div>
                   )}
 
-                  {resolvedSelectedMods.length === 0 ? (
+                  {resolvedSelectedMods.length === 0 && !evaluation.holisticBenchmark ? (
                     <div className="rounded-md border border-[#272733] bg-[#101016] p-5 text-center space-y-2.5">
                       <p className="text-xs text-[#b7b4aa]">
-                        No mods are currently selected in the editor to benchmark against.
+                        No mods or Holistic target are currently active in the editor to benchmark against.
                       </p>
                       <button
                         type="button"
@@ -515,7 +533,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                     </div>
                   ) : (
                     <>
-                      {/* Prominent Score & Perfection Summary */}
+                      {/* Prominent Score, Perfection & Holistic Summary */}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div className="rounded-md border border-[#2a2a36] bg-[#101016] px-3.5 py-2.5">
                           <div className="text-[11px] text-[#8f8c84]">Item Score</div>
@@ -575,6 +593,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                               ? 'Meets Min Threshold & all active rules'
                               : (() => {
                                   const reasons: string[] = [];
+                                  if (!evaluation.holisticPassed) reasons.push('Failed Holistic floor');
                                   if (!evaluation.allNotsPassed) reasons.push('Excluded (NOT) mod present');
                                   if (!evaluation.allCountsPassed) reasons.push('Failed COUNT group');
                                   if (!evaluation.allReqsPassed) reasons.push('Failed REQ check');
@@ -590,6 +609,68 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                           </div>
                         </div>
                       </div>
+
+                      {/* Holistic Benchmark Card (20% Quality, 0 Runes) */}
+                      {evaluation.holisticBenchmark && (
+                        <div
+                          data-testid="eval-holistic-card"
+                          className={`rounded-md border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 ${
+                            evaluation.holisticBenchmark.passed
+                              ? 'border-[#1f4d3b] bg-[#0e1c17]'
+                              : 'border-[#5e272d] bg-[#1d1114]'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#9ee6cf]">
+                                Holistic {evaluation.holisticBenchmark.modeLabel} (20% Q, 0 Runes)
+                              </span>
+                              <span
+                                data-testid="eval-holistic-badge"
+                                className={`px-1.5 py-0.2 rounded border text-[10px] font-mono font-semibold ${
+                                  evaluation.holisticBenchmark.passed
+                                    ? 'bg-[#113125] border-[#26634b] text-[#6ee7b7]'
+                                    : 'bg-[#361419] border-[#7a2932] text-[#fda4af]'
+                                }`}
+                              >
+                                {evaluation.holisticBenchmark.passed ? 'PASS' : 'FAIL'}
+                              </span>
+                            </div>
+                            <div
+                              data-testid="eval-holistic-value"
+                              className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono tabular-nums"
+                            >
+                              {evaluation.holisticBenchmark.stats.map((st) => (
+                                <span key={st.key} className="text-sm font-bold text-[#f0e6cc]">
+                                  {st.itemNormalizedValue.toLocaleString()} {st.shortLabel}
+                                  <span className="text-[11px] font-normal text-[#9c9990] ml-1.5">
+                                    ({st.ceilingPct.toFixed(1)}% of {st.maxCeiling.toLocaleString()} max · Min{' '}
+                                    <span className={st.passed ? 'text-[#6ee7b7]' : 'text-[#fca5a5]'}>
+                                      {st.targetFloor.toLocaleString()}
+                                    </span>
+                                    )
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]">
+                              {evaluation.holisticBenchmark.rollQualityLabel && (
+                                <span className="font-mono text-[#e0b455]">
+                                  {evaluation.holisticBenchmark.rollQualityLabel}
+                                </span>
+                              )}
+                              {parsed.holisticStats.diffNote && (
+                                <span
+                                  data-testid="eval-holistic-diff-note"
+                                  className="text-[10.5px] font-mono text-[#8f8c84]"
+                                >
+                                  ({parsed.holisticStats.diffNote})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
 
                       {/* COUNT Group Evaluation Badges (shown only when preset has active COUNT groups) */}
                       {evaluation.countGroupResults.length > 0 && (
@@ -622,6 +703,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                       )}
 
                       {/* Per-Mod Breakdown Table (Interactive What-If) */}
+                      {evaluation.rows.length > 0 && (
                       <div className="rounded-md border border-[#272733] bg-[#0f0f15] overflow-hidden">
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
@@ -792,11 +874,14 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                           </tbody>
                         </table>
                       </div>
+                      )}
 
                       <p className="text-[11px] text-[#7f7d75]">
-                        {evaluation.hasLocalTweaks
-                          ? `What-if preview at Max ilvl ${maxIlvl}. Local tweaks stay inside this modal and never overwrite your active preset.`
-                          : `Read-only benchmark at Max ilvl ${maxIlvl}. Uncheck mods or tweak Mult for a non-destructive what-if preview.`}
+                        {evaluation.rows.length === 0
+                          ? `Holistic-only preset benchmark at Max ilvl ${maxIlvl}.`
+                          : evaluation.hasLocalTweaks
+                            ? `What-if preview at Max ilvl ${maxIlvl}. Local tweaks stay inside this modal and never overwrite your active preset.`
+                            : `Read-only benchmark at Max ilvl ${maxIlvl}. Uncheck mods or tweak Mult for a non-destructive what-if preview.`}
                       </p>
                     </>
                   )}
@@ -844,6 +929,27 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                         <span>Group resistances into PSEUDO Total Resistance</span>
                       </label>
 
+                      {loadPlan.holisticPlan.supported && (
+                        <label className="inline-flex items-center gap-2 text-[#ecebe6] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            data-testid="load-use-holistic-checkbox"
+                            checked={useHolisticTarget}
+                            onChange={(e) => {
+                              setUseHolisticTarget(e.target.checked);
+                              setLoadRowOverrides({});
+                            }}
+                            className="rounded border-[#3a3a4a] bg-[#0c0c10] accent-[#10b981]"
+                          />
+                          <span>
+                            Use Holistic Target{' '}
+                            <strong className="text-[#6ee7b7]">
+                              ({loadPlan.holisticPlan.modeLabel})
+                            </strong>
+                          </span>
+                        </label>
+                      )}
+
                       <label
                         className={`inline-flex items-center gap-2 ${
                           loadPlan.canApplyMinSockets
@@ -862,6 +968,74 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                       </label>
                     </div>
                   </div>
+
+                  {/* Compact Holistic Item Summary & Quick Threshold Pills (Tab 2 when enabled) */}
+                  {loadPlan.holisticPlan.enabled && loadPlan.holisticPlan.benchmark && (
+                    <div
+                      data-testid="load-holistic-summary"
+                      className="rounded-md border border-[#1f4d3b] bg-[#0e1c17] px-3.5 py-2.5 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-[#9ee6cf]">
+                            Holistic {loadPlan.holisticPlan.modeLabel} @ 20% Q (0 Runes)
+                          </div>
+                          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono tabular-nums">
+                            {loadPlan.holisticPlan.benchmark.stats.map((st) => (
+                              <span key={st.key} className="text-sm font-bold text-[#f0e6cc]">
+                                {st.itemNormalizedValue.toLocaleString()} {st.shortLabel}
+                                <span className="text-[11px] font-normal text-[#9c9990] ml-1.5">
+                                  ({st.ceilingPct.toFixed(1)}% of {st.maxCeiling.toLocaleString()} max)
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="text-right text-[11px] font-mono">
+                          {loadPlan.holisticPlan.benchmark.rollQualityLabel && (
+                            <div className="text-[#e0b455]">
+                              {loadPlan.holisticPlan.benchmark.rollQualityLabel}
+                            </div>
+                          )}
+                          {loadPlan.holisticPlan.diffNote && (
+                            <div className="text-[10px] text-[#8f8c84]">
+                              ({loadPlan.holisticPlan.diffNote})
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {([
+                          { offset: 0 as const, label: 'Match (+0%)' },
+                          { offset: 5 as const, label: 'Upgrade (+5%)' },
+                          { offset: 10 as const, label: 'Upgrade (+10%)' },
+                        ]).map(({ offset, label }) => {
+                          const preview = loadPlan.holisticPlan.previewFloorsByOffset[offset];
+                          const active = holisticUpgradeOffset === offset;
+                          return (
+                            <button
+                              key={offset}
+                              type="button"
+                              data-testid={`holistic-offset-${offset}`}
+                              aria-pressed={active}
+                              onClick={() => setHolisticUpgradeOffset(offset)}
+                              className={`px-2 py-1.5 rounded border text-left transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[#113326] border-[#34d399] text-[#d1fae5]'
+                                  : 'bg-[#0c1412] border-[#1f3b30] text-[#9c9990] hover:border-[#2e5a49] hover:text-[#ecebe6]'
+                              }`}
+                            >
+                              <div className="text-[11px] font-semibold leading-tight">{label}</div>
+                              <div className="text-[10px] font-mono text-[#9ee6cf] mt-0.5 truncate">
+                                {preview.pct}%{preview.summary ? ` · Min ${preview.summary}` : ''}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Loaded Item Score & Perfection */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -973,6 +1147,14 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                     {row.mod.pool === 'corrupted' && (
                                       <span className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#2b1417] text-[#fca5a5] border border-[#6b262d]">
                                         Vaal
+                                      </span>
+                                    )}
+                                    {row.inHolistic && (
+                                      <span
+                                        data-testid={`load-in-holistic-${row.mod.id}`}
+                                        className="px-1 py-0.2 rounded text-[10px] font-mono bg-[#0f2920] text-[#6ee7b7] border border-[#1f5c45]"
+                                      >
+                                        In Holistic
                                       </span>
                                     )}
                                     <span

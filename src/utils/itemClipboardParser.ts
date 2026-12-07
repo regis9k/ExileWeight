@@ -4,6 +4,8 @@ import {
   CountGroupMins,
   CustomEssenceMod,
   DefenseSubtype,
+  HolisticTargetMode,
+  HolisticTargetState,
   ItemCategoryMeta,
   ManualStatMappings,
   ModConstraintMode,
@@ -13,10 +15,21 @@ import {
   ThresholdSettings,
   VmaxOverrides,
 } from '../types/poe2';
+import {
+  DEFAULT_HOLISTIC_TARGET,
+  HolisticCalculationResult,
+  HolisticItemBenchmark,
+  autoDetectHolisticModeForItem,
+  calculateHolisticTarget,
+  evaluateItemAgainstHolisticResult,
+  getActiveHolisticLocalModIds,
+  getHolisticKind,
+  getHolisticModeLabel,
+} from './holisticEngine';
 import { resolveModConstraintMode } from './modConstraintMode';
 import { mergeCategoryModsWithCustom } from './presetsStorage';
 import { buildAllPseudoMods } from './pseudoResistances';
-import { resolveCategoryFromEssenceClass } from './repoeParser';
+import { isNormalRareDroppableBase, resolveCategoryFromEssenceClass } from './repoeParser';
 import {
   getOrBuildStatLookupIndex,
   normalizeStatTemplate,
@@ -91,6 +104,26 @@ export interface ParsedPseudoTotals {
   totalExtraEleDmg: number;
 }
 
+export interface ParsedItemHolisticStats {
+  quality: number;
+  rawArmour: number;
+  rawEvasion: number;
+  rawEnergyShield: number;
+  rawPdps: number;
+  rawEdps: number;
+  rawTotalDps: number;
+  rawAps: number;
+  normalizedArmour: number;
+  normalizedEvasion: number;
+  normalizedEnergyShield: number;
+  normalizedPdps: number;
+  normalizedEdps: number;
+  normalizedTotalDps: number;
+  hasRuneLocalMods: boolean;
+  usedBaseFormula: boolean;
+  diffNote: string | null;
+}
+
 export interface ParsedPoe2Item {
   rawText: string;
   isValid: boolean;
@@ -108,6 +141,7 @@ export interface ParsedPoe2Item {
   matchedMods: MatchedItemMod[];
   resistances: ParsedResistanceTotals;
   pseudoTotals: ParsedPseudoTotals;
+  holisticStats: ParsedItemHolisticStats;
   ignoredLines: IgnoredItemLine[];
 }
 
@@ -157,12 +191,15 @@ export interface PresetEvaluationResult {
   allNotsPassed: boolean;
   allCountsPassed: boolean;
   countGroupResults: PresetEvaluationCountGroupResult[];
+  holisticBenchmark: HolisticItemBenchmark | null;
+  holisticPassed: boolean;
   overallPassed: boolean;
   hasLocalTweaks: boolean;
   rows: PresetEvaluationRow[];
 }
 
 export type UpgradeThresholdMode = 'auto' | 'match' | 'plus10' | 'plus20';
+export type HolisticUpgradeOffset = 0 | 5 | 10;
 
 export interface ItemLoadPlanRow {
   mod: ModDefinition;
@@ -173,7 +210,21 @@ export interface ItemLoadPlanRow {
   weight: number;
   points: number;
   isPseudo: boolean;
+  inHolistic: boolean;
   sourceTag: ItemLineTag | 'pseudo';
+}
+
+export interface ItemLoadPlanHolistic {
+  supported: boolean;
+  enabled: boolean;
+  mode: Exclude<HolisticTargetMode, 'off'> | null;
+  modeLabel: string;
+  benchmark: HolisticItemBenchmark | null;
+  upgradeOffset: HolisticUpgradeOffset;
+  targetPerfectionPct: number;
+  targetState: HolisticTargetState;
+  previewFloorsByOffset: Record<HolisticUpgradeOffset, { pct: number; summary: string }>;
+  diffNote: string | null;
 }
 
 export interface ItemLoadPlan {
@@ -196,6 +247,7 @@ export interface ItemLoadPlan {
   canGroupResistances: boolean;
   groupedPseudoKind: 'total_ele_res' | 'total_all_res' | null;
   canApplyMinSockets: boolean;
+  holisticPlan: ItemLoadPlanHolistic;
 }
 
 const EXTRA_ITEM_CLASS_ALIASES: Record<string, string> = {
@@ -755,6 +807,26 @@ export function parsePoe2ItemText(
     totalExtraEleDmg: 0,
   };
 
+  const emptyHolisticStats: ParsedItemHolisticStats = {
+    quality: 0,
+    rawArmour: 0,
+    rawEvasion: 0,
+    rawEnergyShield: 0,
+    rawPdps: 0,
+    rawEdps: 0,
+    rawTotalDps: 0,
+    rawAps: 0,
+    normalizedArmour: 0,
+    normalizedEvasion: 0,
+    normalizedEnergyShield: 0,
+    normalizedPdps: 0,
+    normalizedEdps: 0,
+    normalizedTotalDps: 0,
+    hasRuneLocalMods: false,
+    usedBaseFormula: false,
+    diffNote: null,
+  };
+
   if (!rawText || !rawText.trim()) {
     return {
       rawText: rawText ?? '',
@@ -773,6 +845,7 @@ export function parsePoe2ItemText(
       matchedMods: [],
       resistances: emptyResistances,
       pseudoTotals: emptyPseudoTotals,
+      holisticStats: emptyHolisticStats,
       ignoredLines: [],
     };
   }
@@ -806,6 +879,7 @@ export function parsePoe2ItemText(
       matchedMods: [],
       resistances: emptyResistances,
       pseudoTotals: emptyPseudoTotals,
+      holisticStats: emptyHolisticStats,
       ignoredLines: [],
     };
   }
@@ -833,23 +907,48 @@ export function parsePoe2ItemText(
       POE2_CATEGORIES.find((c) => c.id === categoryId)
     : undefined;
 
-  const categoryBases = categoryId ? database.basesByCategory?.[categoryId] ?? [] : [];
+  const categoryBases = categoryId
+    ? (database.basesByCategory?.[categoryId] ?? []).filter((b) => isNormalRareDroppableBase(b))
+    : [];
   const { itemName, baseType, matchedBaseEntry } = detectBaseItemFromHeader(
     headerLines,
     rarity,
     categoryBases
   );
 
-  // 2. Scan remaining sections for item metadata (ilvl, sockets, corrupted, defences) + candidate mod lines
+  // 2. Scan remaining sections for item metadata (ilvl, sockets, corrupted, quality, defences, weapon DPS) + candidate mod lines
   let itemLevel: number | null = null;
   let sockets = 0;
   let isCorrupted = false;
+  let headerQuality = 0;
+  let headerArmour = 0;
+  let headerEvasion = 0;
+  let headerEnergyShield = 0;
+  let headerPhysMin = 0;
+  let headerPhysMax = 0;
+  let headerEleAvg = 0;
+  let headerAps = 0;
   let headerHasArmour = false;
   let headerHasEvasion = false;
   let headerHasEnergyShield = false;
 
   const candidateModLines: Array<{ raw: string; cleaned: string; tag: ItemLineTag }> = [];
+  const runeLines: string[] = [];
   const ignoredLines: IgnoredItemLine[] = [];
+
+  const parseDamageRangesAvg = (rawVal: string): number => {
+    let totalAvg = 0;
+    const regex = /(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(rawVal)) !== null) {
+      const lo = Number(m[1]);
+      const hi = Number(m[2]);
+      if (Number.isFinite(lo) && Number.isFinite(hi)) {
+        totalAvg += (lo + hi) / 2;
+      }
+    }
+    return totalAvg;
+  };
 
   for (let secIdx = 1; secIdx < rawSections.length; secIdx += 1) {
     const lines = rawSections[secIdx];
@@ -861,6 +960,14 @@ export function parsePoe2ItemText(
       // Detect standalone Corrupted flag
       if (/^corrupted$/i.test(cleanedNoAug)) {
         isCorrupted = true;
+        continue;
+      }
+
+      // Quality: +20%
+      const qualityMatch = cleanedNoAug.match(/^Quality:\s*\+?(\d+(?:\.\d+)?)%/i);
+      if (qualityMatch) {
+        const qVal = Number(qualityMatch[1]);
+        if (Number.isFinite(qVal) && qVal >= 0) headerQuality = qVal;
         continue;
       }
 
@@ -882,17 +989,42 @@ export function parsePoe2ItemText(
         continue;
       }
 
-      // Base defense header detection
-      if (/^Armour:\s*\d+/i.test(cleanedNoAug)) {
+      // Base defense header detection + numeric values
+      const arMatch = cleanedNoAug.match(/^Armour:\s*(\d+(?:\.\d+)?)/i);
+      if (arMatch) {
         headerHasArmour = true;
+        headerArmour = Math.max(0, Math.round(Number(arMatch[1]) || 0));
         continue;
       }
-      if (/^Evasion Rating:\s*\d+/i.test(cleanedNoAug)) {
+      const evMatch = cleanedNoAug.match(/^Evasion Rating:\s*(\d+(?:\.\d+)?)/i);
+      if (evMatch) {
         headerHasEvasion = true;
+        headerEvasion = Math.max(0, Math.round(Number(evMatch[1]) || 0));
         continue;
       }
-      if (/^Energy Shield:\s*\d+/i.test(cleanedNoAug)) {
+      const esMatch = cleanedNoAug.match(/^Energy Shield:\s*(\d+(?:\.\d+)?)/i);
+      if (esMatch) {
         headerHasEnergyShield = true;
+        headerEnergyShield = Math.max(0, Math.round(Number(esMatch[1]) || 0));
+        continue;
+      }
+
+      // Weapon header damage & APS detection
+      const physDmgMatch = cleanedNoAug.match(/^Physical Damage:\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/i);
+      if (physDmgMatch) {
+        headerPhysMin = Number(physDmgMatch[1]) || 0;
+        headerPhysMax = Number(physDmgMatch[2]) || 0;
+        continue;
+      }
+      const eleDmgMatch = cleanedNoAug.match(/^(?:Elemental|Fire|Cold|Lightning) Damage:\s*(.+)$/i);
+      if (eleDmgMatch) {
+        headerEleAvg += parseDamageRangesAvg(eleDmgMatch[1]);
+        continue;
+      }
+      const apsMatch = cleanedNoAug.match(/^Attacks per Second:\s*(\d+(?:\.\d+)?)/i);
+      if (apsMatch) {
+        const apsVal = Number(apsMatch[1]);
+        if (Number.isFinite(apsVal) && apsVal > 0) headerAps = apsVal;
         continue;
       }
 
@@ -907,11 +1039,12 @@ export function parsePoe2ItemText(
 
       // Exclude runes & enchants strictly from explicit matching & pseudo resistance totals
       if (tag === 'rune') {
+        runeLines.push(cleaned);
         ignoredLines.push({
           rawText: rawLine,
           cleanedText: cleaned,
           reason: 'rune',
-          note: 'Socketed rune (excluded from explicit & pseudo weights)',
+          note: 'Socketed rune (excluded from explicit, pseudo & holistic weights)',
         });
         continue;
       }
@@ -1096,6 +1229,22 @@ export function parsePoe2ItemText(
   pseudoTotals.globalEleAttackDmgAvg = round1(pseudoTotals.globalEleAttackDmgAvg);
   pseudoTotals.totalExtraEleDmg = round1(pseudoTotals.totalExtraEleDmg);
 
+  // 5. Compute Holistic Defence & Weapon DPS normalized strictly to 20% Quality, 0 Runes
+  const holisticStats = computeNormalizedItemHolisticStats({
+    categoryId,
+    matchedBaseEntry,
+    headerQuality,
+    headerArmour,
+    headerEvasion,
+    headerEnergyShield,
+    headerPhysMin,
+    headerPhysMax,
+    headerEleAvg,
+    headerAps,
+    nonRuneModLines: candidateModLines.map((c) => c.cleaned),
+    runeLines,
+  });
+
   return {
     rawText,
     isValid: Boolean(itemClassRaw || rarity || matchedByModId.size > 0),
@@ -1113,14 +1262,336 @@ export function parsePoe2ItemText(
     matchedMods: Array.from(matchedByModId.values()),
     resistances,
     pseudoTotals,
+    holisticStats,
     ignoredLines,
+  };
+}
+
+interface LocalParsedAffixSums {
+  flatAr: number;
+  flatEv: number;
+  flatEs: number;
+  incAr: number;
+  incEv: number;
+  incEs: number;
+  flatPhysAvg: number;
+  flatEleAvg: number;
+  incPhys: number;
+  incAs: number;
+  matchedAny: boolean;
+}
+
+const CLIPBOARD_GLOBAL_REJECT_RE =
+  /\b(from equipped|to attacks|to spells|minions|while|if you|recently|as extra|with bows|with maces|with swords|with axes|with spears|with crossbows|with quarterstaves)\b/i;
+
+function sumLocalHolisticLines(lines: string[], isWeapon: boolean): LocalParsedAffixSums {
+  const sums: LocalParsedAffixSums = {
+    flatAr: 0,
+    flatEv: 0,
+    flatEs: 0,
+    incAr: 0,
+    incEv: 0,
+    incEs: 0,
+    flatPhysAvg: 0,
+    flatEleAvg: 0,
+    incPhys: 0,
+    incAs: 0,
+    matchedAny: false,
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || CLIPBOARD_GLOBAL_REJECT_RE.test(line)) continue;
+
+    if (!isWeapon) {
+      let m: RegExpMatchArray | null;
+      if ((m = line.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+armour$/i))) {
+        sums.flatAr += Number(m[1]);
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+evasion(?:\s+rating)?$/i))) {
+        sums.flatEv += Number(m[1]);
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+(?:maximum\s+)?energy\s+shield$/i))) {
+        sums.flatEs += Number(m[1]);
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+armour\s+and\s+evasion(?:\s+rating)?$/i))) {
+        const v = Number(m[1]);
+        sums.flatAr += v;
+        sums.flatEv += v;
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+armour\s+and\s+(?:maximum\s+)?energy\s+shield$/i))) {
+        const v = Number(m[1]);
+        sums.flatAr += v;
+        sums.flatEs += v;
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)\s+to\s+evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i))) {
+        const v = Number(m[1]);
+        sums.flatEv += v;
+        sums.flatEs += v;
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+armour$/i))) {
+        sums.incAr += Number(m[1]);
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+evasion(?:\s+rating)?$/i))) {
+        sums.incEv += Number(m[1]);
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+(?:maximum\s+)?energy\s+shield$/i))) {
+        sums.incEs += Number(m[1]);
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+armour\s+and\s+evasion(?:\s+rating)?$/i))) {
+        const v = Number(m[1]);
+        sums.incAr += v;
+        sums.incEv += v;
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+armour\s+and\s+(?:maximum\s+)?energy\s+shield$/i))) {
+        const v = Number(m[1]);
+        sums.incAr += v;
+        sums.incEs += v;
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i))) {
+        const v = Number(m[1]);
+        sums.incEv += v;
+        sums.incEs += v;
+        sums.matchedAny = true;
+      } else if (
+        (m = line.match(
+          /^\+?(\d+(?:\.\d+)?)%\s+increased\s+armour,\s*evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i
+        ))
+      ) {
+        const v = Number(m[1]);
+        sums.incAr += v;
+        sums.incEv += v;
+        sums.incEs += v;
+        sums.matchedAny = true;
+      }
+    } else {
+      let m: RegExpMatchArray | null;
+      if ((m = line.match(/^adds\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+physical\s+damage$/i))) {
+        sums.flatPhysAvg += (Number(m[1]) + Number(m[2])) / 2;
+        sums.matchedAny = true;
+      } else if (
+        (m = line.match(/^adds\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+(?:fire|cold|lightning)\s+damage$/i))
+      ) {
+        sums.flatEleAvg += (Number(m[1]) + Number(m[2])) / 2;
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+physical\s+damage$/i))) {
+        sums.incPhys += Number(m[1]);
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+attack\s+speed$/i))) {
+        sums.incAs += Number(m[1]);
+        sums.matchedAny = true;
+      }
+    }
+  }
+
+  return sums;
+}
+
+function computeNormalizedItemHolisticStats(params: {
+  categoryId: string | null;
+  matchedBaseEntry: BaseItemEntry | null;
+  headerQuality: number;
+  headerArmour: number;
+  headerEvasion: number;
+  headerEnergyShield: number;
+  headerPhysMin: number;
+  headerPhysMax: number;
+  headerEleAvg: number;
+  headerAps: number;
+  nonRuneModLines: string[];
+  runeLines: string[];
+}): ParsedItemHolisticStats {
+  const {
+    categoryId,
+    matchedBaseEntry,
+    headerQuality,
+    headerArmour,
+    headerEvasion,
+    headerEnergyShield,
+    headerPhysMin,
+    headerPhysMax,
+    headerEleAvg,
+    headerAps,
+    nonRuneModLines,
+    runeLines,
+  } = params;
+
+  const holisticKind = categoryId ? getHolisticKind(categoryId) : null;
+  const isWeapon = holisticKind === 'weapon';
+  const localSums = sumLocalHolisticLines(nonRuneModLines, isWeapon);
+  const runeSums = sumLocalHolisticLines(runeLines, isWeapon);
+  const hasRuneLocalMods = runeSums.matchedAny;
+
+  const rawPhysAvg = (headerPhysMin + headerPhysMax) / 2;
+  const rawPdps = headerAps > 0 && rawPhysAvg > 0 ? Math.round(rawPhysAvg * headerAps) : 0;
+  const rawEdps = headerAps > 0 && headerEleAvg > 0 ? Math.round(headerEleAvg * headerAps) : 0;
+  const rawTotalDps =
+    headerAps > 0 && (rawPhysAvg > 0 || headerEleAvg > 0)
+      ? Math.round((rawPhysAvg + headerEleAvg) * headerAps)
+      : 0;
+
+  let normalizedArmour = 0;
+  let normalizedEvasion = 0;
+  let normalizedEnergyShield = 0;
+  let normalizedPdps = 0;
+  let normalizedEdps = 0;
+  let normalizedTotalDps = 0;
+  let usedBaseFormula = false;
+
+  const qScale = 1.2 / (1 + Math.max(0, headerQuality) / 100);
+
+  if (holisticKind === 'defence') {
+    const baseAr = matchedBaseEntry?.defences?.armour?.max ?? 0;
+    const baseEv = matchedBaseEntry?.defences?.evasion?.max ?? 0;
+    const baseEs = matchedBaseEntry?.defences?.energyShield?.max ?? 0;
+    const hasBaseDef = baseAr > 0 || baseEv > 0 || baseEs > 0;
+
+    if (hasBaseDef) {
+      usedBaseFormula = true;
+      if (baseAr > 0 || localSums.flatAr > 0) {
+        normalizedArmour = Math.floor((baseAr + localSums.flatAr) * (1 + localSums.incAr / 100) * 1.2);
+      }
+      if (baseEv > 0 || localSums.flatEv > 0) {
+        normalizedEvasion = Math.floor((baseEv + localSums.flatEv) * (1 + localSums.incEv / 100) * 1.2);
+      }
+      if (baseEs > 0 || localSums.flatEs > 0) {
+        normalizedEnergyShield = Math.floor(
+          (baseEs + localSums.flatEs) * (1 + localSums.incEs / 100) * 1.2
+        );
+      }
+    } else {
+      const normalizeFallbackDef = (rawVal: number, localInc: number, runeInc: number, runeFlat: number) => {
+        if (rawVal <= 0) return 0;
+        const runeFactor =
+          runeInc > 0 ? (1 + localInc / 100) / (1 + (localInc + runeInc) / 100) : 1;
+        const withoutFlatRune = Math.max(
+          0,
+          rawVal - runeFlat * (1 + (localInc + runeInc) / 100) * (1 + headerQuality / 100)
+        );
+        return Math.round(withoutFlatRune * runeFactor * qScale);
+      };
+      normalizedArmour = normalizeFallbackDef(headerArmour, localSums.incAr, runeSums.incAr, runeSums.flatAr);
+      normalizedEvasion = normalizeFallbackDef(headerEvasion, localSums.incEv, runeSums.incEv, runeSums.flatEv);
+      normalizedEnergyShield = normalizeFallbackDef(
+        headerEnergyShield,
+        localSums.incEs,
+        runeSums.incEs,
+        runeSums.flatEs
+      );
+    }
+  } else if (holisticKind === 'weapon') {
+    const basePhysMin = matchedBaseEntry?.weapon?.physMin ?? 0;
+    const basePhysMax = matchedBaseEntry?.weapon?.physMax ?? 0;
+    const baseAps = matchedBaseEntry?.weapon?.attacksPerSecond ?? 0;
+
+    if (basePhysMax > 0 && baseAps > 0) {
+      usedBaseFormula = true;
+      const basePhysAvg = (basePhysMin + basePhysMax) / 2;
+      const effAps = baseAps * (1 + localSums.incAs / 100);
+      // CRITICAL: 20% Quality (* 1.2) multiplies ONLY Physical Damage — NEVER Elemental Damage!
+      const physHit20 =
+        (basePhysAvg + localSums.flatPhysAvg) * (1 + localSums.incPhys / 100) * 1.2;
+      const eleHit = localSums.flatEleAvg;
+      normalizedPdps = Math.round(physHit20 * effAps);
+      normalizedEdps = Math.round(eleHit * effAps);
+      normalizedTotalDps = Math.round((physHit20 + eleHit) * effAps);
+    } else if (headerAps > 0) {
+      const asRuneFactor =
+        runeSums.incAs > 0
+          ? (1 + localSums.incAs / 100) / (1 + (localSums.incAs + runeSums.incAs) / 100)
+          : 1;
+      const effAps = headerAps * asRuneFactor;
+      const physRuneFactor =
+        runeSums.incPhys > 0
+          ? (1 + localSums.incPhys / 100) / (1 + (localSums.incPhys + runeSums.incPhys) / 100)
+          : 1;
+      const physHit20 = Math.max(0, rawPhysAvg - runeSums.flatPhysAvg) * physRuneFactor * qScale;
+      // NEVER multiply elemental damage by quality!
+      const eleHit = Math.max(0, headerEleAvg - runeSums.flatEleAvg);
+      normalizedPdps = Math.round(physHit20 * effAps);
+      normalizedEdps = Math.round(eleHit * effAps);
+      normalizedTotalDps = Math.round((physHit20 + eleHit) * effAps);
+    }
+  }
+
+  let diffNote: string | null = null;
+  if (holisticKind === 'defence') {
+    const differs =
+      headerQuality !== 20 ||
+      hasRuneLocalMods ||
+      normalizedArmour !== headerArmour ||
+      normalizedEvasion !== headerEvasion ||
+      normalizedEnergyShield !== headerEnergyShield;
+    if (differs) {
+      const rawParts: string[] = [];
+      if (headerArmour > 0) rawParts.push(`${headerArmour} AR`);
+      if (headerEvasion > 0) rawParts.push(`${headerEvasion} EV`);
+      if (headerEnergyShield > 0) rawParts.push(`${headerEnergyShield} ES`);
+      const parts: string[] = [];
+      if (rawParts.length > 0) {
+        parts.push(`raw: ${rawParts.join(' / ')} @ ${headerQuality}% Q`);
+      }
+      if (hasRuneLocalMods) {
+        parts.push('runes excluded');
+      }
+      if (parts.length > 0) diffNote = parts.join(' · ');
+    }
+  } else if (holisticKind === 'weapon') {
+    const differs =
+      headerQuality !== 20 ||
+      hasRuneLocalMods ||
+      normalizedTotalDps !== rawTotalDps ||
+      normalizedPdps !== rawPdps;
+    if (differs) {
+      const parts: string[] = [];
+      if (rawTotalDps > 0) {
+        parts.push(`raw: ${rawTotalDps} DPS @ ${headerQuality}% Q`);
+      }
+      if (hasRuneLocalMods) {
+        parts.push('runes excluded');
+      }
+      if (parts.length > 0) diffNote = parts.join(' · ');
+    }
+  }
+
+  return {
+    quality: headerQuality,
+    rawArmour: headerArmour,
+    rawEvasion: headerEvasion,
+    rawEnergyShield: headerEnergyShield,
+    rawPdps,
+    rawEdps,
+    rawTotalDps,
+    rawAps: headerAps,
+    normalizedArmour,
+    normalizedEvasion,
+    normalizedEnergyShield,
+    normalizedPdps,
+    normalizedEdps,
+    normalizedTotalDps,
+    hasRuneLocalMods,
+    usedBaseFormula,
+    diffNote,
+  };
+}
+
+function buildItemHolisticValueMap(
+  stats: ParsedItemHolisticStats
+): Partial<Record<'ar' | 'ev' | 'es' | 'pdps' | 'edps' | 'dps', number>> {
+  return {
+    ar: stats.normalizedArmour,
+    ev: stats.normalizedEvasion,
+    es: stats.normalizedEnergyShield,
+    pdps: stats.normalizedPdps,
+    edps: stats.normalizedEdps,
+    dps: stats.normalizedTotalDps,
   };
 }
 
 /**
  * Tab 1: Read-only benchmark of a parsed PoE 2 item against the currently active editor preset,
- * with optional non-destructive local what-if checkboxes & multiplier overrides.
- * Evaluates exact Weighted Sum score, Perfection %, Min Threshold pass/fail, and REQ checks.
+ * with optional non-destructive local what-if checkboxes & multiplier overrides and active Holistic Target.
+ * Evaluates exact Weighted Sum score, Perfection %, Min Threshold pass/fail, REQ/NOT/COUNT checks, and Holistic floor.
  */
 export function evaluateItemInPreset(params: {
   parsed: ParsedPoe2Item;
@@ -1140,6 +1611,7 @@ export function evaluateItemInPreset(params: {
   vmaxOverrides: VmaxOverrides;
   thresholdCalc: ThresholdCalculationResult;
   thresholdSettings?: ThresholdSettings;
+  activeHolisticResult?: HolisticCalculationResult | null;
   database: ModDatabase;
   manualMappings: ManualStatMappings;
   rowOverrides?: Record<string, PasteModalRowOverride>;
@@ -1154,6 +1626,7 @@ export function evaluateItemInPreset(params: {
     vmaxOverrides,
     thresholdCalc,
     thresholdSettings,
+    activeHolisticResult = null,
     database,
     manualMappings,
     rowOverrides,
@@ -1485,11 +1958,22 @@ export function evaluateItemInPreset(params: {
   const topNMax = effectiveCalc.maxScoreN;
   const effectiveN = effectiveCalc.effectiveN;
   const perfectionPct = topNMax > 0 ? round1((itemScore / topNMax) * 100) : 0;
-  const minThreshold = effectiveCalc.effectiveMin;
-  const passesThreshold = minThreshold === undefined ? true : itemScore >= minThreshold;
+  const hasCheckedWeightedRows = rows.some((r) => r.checked && r.mode !== 'not');
+  const minThreshold = hasCheckedWeightedRows ? effectiveCalc.effectiveMin : undefined;
+  const passesThreshold =
+    !hasCheckedWeightedRows || minThreshold === undefined ? true : itemScore >= minThreshold;
   const allReqsPassed = rows.every((r) => (!r.checked ? true : r.reqPassed !== false));
   const allNotsPassed = rows.every((r) => (!r.checked ? true : !r.notViolated));
   const allCountsPassed = countGroupResults.every((g) => g.passed);
+
+  const holisticBenchmark =
+    !categoryMismatch && activeHolisticResult?.isActive
+      ? evaluateItemAgainstHolisticResult({
+          holisticResult: activeHolisticResult,
+          itemValues: buildItemHolisticValueMap(parsed.holisticStats),
+        })
+      : null;
+  const holisticPassed = holisticBenchmark ? holisticBenchmark.passed : true;
 
   return {
     categoryMismatch,
@@ -1504,7 +1988,10 @@ export function evaluateItemInPreset(params: {
     allNotsPassed,
     allCountsPassed,
     countGroupResults,
-    overallPassed: passesThreshold && allReqsPassed && allNotsPassed && allCountsPassed,
+    holisticBenchmark,
+    holisticPassed,
+    overallPassed:
+      passesThreshold && allReqsPassed && allNotsPassed && allCountsPassed && holisticPassed,
     hasLocalTweaks,
     rows,
   };
@@ -1512,6 +1999,7 @@ export function evaluateItemInPreset(params: {
 
 /**
  * Tab 2: Prepares the full load plan (category, defense base, base type, grouped or raw mods,
+ * optional Holistic Target auto-detection with overlapping local-mod auto-unchecking,
  * per-mod checkbox & multiplier overrides, min sockets, and upgrade threshold override)
  * for applying a pasted item into the editor.
  */
@@ -1529,6 +2017,8 @@ export function buildItemLoadPlan(params: {
     setBaseType: boolean;
     includeMinSockets: boolean;
     upgradeMode: UpgradeThresholdMode;
+    useHolisticTarget?: boolean;
+    holisticUpgradeOffset?: HolisticUpgradeOffset;
     rowOverrides?: Record<string, PasteModalRowOverride>;
   };
 }): ItemLoadPlan {
@@ -1566,10 +2056,41 @@ export function buildItemLoadPlan(params: {
     ? rawDbMods.filter((m) => isModEligibleForDefense(m, targetDefenseSubtype))
     : rawDbMods;
 
+  const targetCategoryBases = (database.basesByCategory?.[targetCategoryId] ?? []).filter((b) =>
+    isNormalRareDroppableBase(b)
+  );
+
+  // Detect Holistic mode support for Defence & Attack Weapon categories
+  const detectedHolisticMode = autoDetectHolisticModeForItem({
+    categoryId: targetCategoryId,
+    defenseSubtype: targetDefenseSubtype,
+    armour: parsed.holisticStats.normalizedArmour,
+    evasion: parsed.holisticStats.normalizedEvasion,
+    energyShield: parsed.holisticStats.normalizedEnergyShield,
+    pdps: parsed.holisticStats.normalizedPdps,
+    edps: parsed.holisticStats.normalizedEdps,
+    totalDps: parsed.holisticStats.normalizedTotalDps,
+  });
+  const holisticSupported = detectedHolisticMode !== null;
+  const useHolistic = Boolean(options.useHolisticTarget && holisticSupported && detectedHolisticMode);
+  const holisticUpgradeOffset: HolisticUpgradeOffset = options.holisticUpgradeOffset ?? 0;
+
+  const holisticLocalModIds =
+    holisticSupported && detectedHolisticMode
+      ? getActiveHolisticLocalModIds(
+          filteredDbMods,
+          targetCategoryId,
+          targetDefenseSubtype,
+          detectedHolisticMode,
+          maxIlvl,
+          true
+        )
+      : new Set<string>();
+
   const pseudoMods = buildAllPseudoMods({
     categoryId: targetCategoryId,
     categoryMods: filteredDbMods,
-    categoryBaseItems: database.basesByCategory?.[targetCategoryId],
+    categoryBaseItems: targetCategoryBases,
     maxIlvl,
     tradeStats: database.tradeStats,
     statIndex: getOrBuildStatLookupIndex(database.tradeStats),
@@ -1597,14 +2118,14 @@ export function buildItemLoadPlan(params: {
   const addedModIds = new Set<string>();
   let hasWeightTweaks = false;
 
-  const resolveRowOverride = (modId: string) => {
+  const resolveRowOverride = (modId: string, defaultChecked: boolean) => {
     const ov = options.rowOverrides?.[modId];
-    const checked = ov?.checked ?? true;
+    const checked = ov?.checked ?? defaultChecked;
     const multiplier =
       ov?.multiplier !== undefined && Number.isFinite(ov.multiplier) && ov.multiplier >= 0
         ? ov.multiplier
         : 1.0;
-    if (!checked || Math.abs(multiplier - 1.0) > 1e-6) {
+    if (checked !== defaultChecked || Math.abs(multiplier - 1.0) > 1e-6) {
       hasWeightTweaks = true;
     }
     return { checked, multiplier };
@@ -1612,7 +2133,7 @@ export function buildItemLoadPlan(params: {
 
   // Add grouped Pseudo Resistance first when enabled
   if (shouldGroupRes && candidatePseudoMod && candidatePseudoMod.pseudoMeta) {
-    const { checked, multiplier } = resolveRowOverride(candidatePseudoMod.id);
+    const { checked, multiplier } = resolveRowOverride(candidatePseudoMod.id, true);
     const isAll = candidatePseudoMod.pseudoKind === 'total_all_res';
     const wEle = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxEle, multiplier);
     const wChaos = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxChaos ?? 0, multiplier);
@@ -1650,6 +2171,7 @@ export function buildItemLoadPlan(params: {
       weight: wEle,
       points,
       isPseudo: true,
+      inHolistic: false,
       sourceTag: 'pseudo',
     });
   }
@@ -1677,7 +2199,9 @@ export function buildItemLoadPlan(params: {
       continue;
     }
 
-    const { checked, multiplier } = resolveRowOverride(m.mod.id);
+    const inHolistic = useHolistic && holisticLocalModIds.has(m.mod.id);
+    const defaultChecked = !inHolistic;
+    const { checked, multiplier } = resolveRowOverride(m.mod.id, defaultChecked);
     const summary = computeModRollSummary(m.mod, maxIlvl, vmaxOverrides[m.mod.id]);
     const weight = calculateFinalWeight(summary.vMax, multiplier);
     const points = checked && weight > 0 ? round1(m.rolledValue * weight) : 0;
@@ -1700,6 +2224,7 @@ export function buildItemLoadPlan(params: {
       weight,
       points,
       isPseudo: false,
+      inHolistic,
       sourceTag: m.tag,
     });
   }
@@ -1763,6 +2288,109 @@ export function buildItemLoadPlan(params: {
     resolvedMin = val;
   }
 
+  const targetBaseType =
+    options.setBaseType && parsed.baseType && isNormalRareDroppableBase({ name: parsed.baseType })
+      ? parsed.baseType
+      : '';
+
+  // Compute Holistic Load Plan summary & Match (+0%) / Upgrade (+5%) / Upgrade (+10%) targets
+  let holisticPlan: ItemLoadPlanHolistic = {
+    supported: holisticSupported,
+    enabled: false,
+    mode: detectedHolisticMode,
+    modeLabel: detectedHolisticMode ? getHolisticModeLabel(detectedHolisticMode) : 'Off',
+    benchmark: null,
+    upgradeOffset: holisticUpgradeOffset,
+    targetPerfectionPct: DEFAULT_HOLISTIC_TARGET.perfectionPct,
+    targetState: { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' },
+    previewFloorsByOffset: {
+      0: { pct: 70, summary: '' },
+      5: { pct: 75, summary: '' },
+      10: { pct: 80, summary: '' },
+    },
+    diffNote: parsed.holisticStats.diffNote,
+  };
+
+  if (holisticSupported && detectedHolisticMode) {
+    const modMap = new Map<string, ModDefinition>();
+    for (const m of filteredDbMods) modMap.set(m.id, m);
+    for (const pm of pseudoMods) modMap.set(pm.id, pm);
+    for (const r of rows) modMap.set(r.mod.id, r.mod);
+
+    const calcForPct = (pctVal: number) =>
+      calculateHolisticTarget({
+        categoryId: targetCategoryId,
+        defenseSubtype: targetDefenseSubtype,
+        selectedBaseType: targetBaseType,
+        maxIlvl,
+        maxReqLvl: '',
+        categoryBases: targetCategoryBases,
+        categoryMods: filteredDbMods,
+        selectedMods,
+        modMap,
+        countGroupMins: {},
+        openPrefix: false,
+        openSuffix: false,
+        targetMatchedMods: targetN,
+        state: {
+          mode: detectedHolisticMode,
+          perfectionPct: pctVal,
+          prefixOverride: 'auto',
+          asOverride: 'auto',
+        },
+      });
+
+    const baselineCalc = calcForPct(100);
+    const baselineBenchmark = evaluateItemAgainstHolisticResult({
+      holisticResult: baselineCalc,
+      itemValues: buildItemHolisticValueMap(parsed.holisticStats),
+    });
+
+    const basePct = baselineBenchmark ? baselineBenchmark.overallCeilingPct : 70;
+    const clampPct = (v: number) => Math.max(1, Math.min(100, Math.round(v)));
+
+    const formatFloorSummary = (res: HolisticCalculationResult) =>
+      res.stats.map((s) => `${s.targetFloor} ${s.shortLabel}`).join(' · ');
+
+    const offsets: HolisticUpgradeOffset[] = [0, 5, 10];
+    const previewFloorsByOffset = {} as Record<HolisticUpgradeOffset, { pct: number; summary: string }>;
+    for (const off of offsets) {
+      const p = clampPct(basePct + off);
+      const calcRes = calcForPct(p);
+      previewFloorsByOffset[off] = {
+        pct: p,
+        summary: formatFloorSummary(calcRes),
+      };
+    }
+
+    const targetPerfectionPct = previewFloorsByOffset[holisticUpgradeOffset].pct;
+    const activeCalc = calcForPct(targetPerfectionPct);
+    const benchmark = evaluateItemAgainstHolisticResult({
+      holisticResult: activeCalc,
+      itemValues: buildItemHolisticValueMap(parsed.holisticStats),
+    });
+
+    holisticPlan = {
+      supported: true,
+      enabled: useHolistic,
+      mode: detectedHolisticMode,
+      modeLabel: getHolisticModeLabel(detectedHolisticMode),
+      benchmark,
+      upgradeOffset: holisticUpgradeOffset,
+      targetPerfectionPct,
+      targetState: useHolistic
+        ? {
+            mode: detectedHolisticMode,
+            perfectionPct: targetPerfectionPct,
+            prefixOverride: 'auto',
+            asOverride: 'auto',
+          }
+        : { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' },
+      previewFloorsByOffset,
+      diffNote: parsed.holisticStats.diffNote,
+    };
+  }
+
   const canApplyMinSockets =
     parsed.sockets > 0 && targetCategoryMeta.group !== 'jewellery' && targetCategoryMeta.id !== 'armour.quiver';
 
@@ -1770,7 +2398,7 @@ export function buildItemLoadPlan(params: {
     targetCategoryId,
     targetCategoryMeta,
     targetDefenseSubtype,
-    targetBaseType: options.setBaseType && parsed.baseType ? parsed.baseType : '',
+    targetBaseType,
     targetMinSockets: options.includeMinSockets && canApplyMinSockets ? String(parsed.sockets) : '',
     selectedMods,
     rows,
@@ -1791,5 +2419,6 @@ export function buildItemLoadPlan(params: {
         ? candidatePseudoMod.pseudoKind
         : null,
     canApplyMinSockets,
+    holisticPlan,
   };
 }

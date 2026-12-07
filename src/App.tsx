@@ -133,6 +133,7 @@ import {
 } from './utils/statMatcher';
 import {
   filterBaseItemsForCategory,
+  isNormalRareDroppableBase,
 } from './utils/repoeParser';
 import {
   CountFilterEntry,
@@ -578,9 +579,13 @@ export default function App() {
       manualMappingsRef.current
     );
 
+    const safeSharedBase =
+      pendingSharedSetup.baseType && isNormalRareDroppableBase({ name: pendingSharedSetup.baseType })
+        ? pendingSharedSetup.baseType
+        : '';
     setCategoryId(targetCategory);
     setDefenseSubtype(pendingSharedSetup.defenseSubtype);
-    setBaseType(pendingSharedSetup.baseType ?? '');
+    setBaseType(safeSharedBase);
     setMaxIlvl(pendingSharedSetup.maxIlvl);
     setSelectedMods(resolvedSelections);
     setCountGroupMins(normalizeCountGroupMins(pendingSharedSetup.countGroupMins));
@@ -1220,7 +1225,11 @@ export default function App() {
     setBaseType(plan.targetBaseType);
     setSelectedMods(plan.selectedMods);
     setCountGroupMins({});
-    setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
+    setHolisticTarget(
+      plan.holisticPlan.enabled
+        ? { ...plan.holisticPlan.targetState }
+        : { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' }
+    );
     setQuickFilters((prev) => ({
       ...prev,
       minSockets: plan.targetMinSockets,
@@ -1240,9 +1249,12 @@ export default function App() {
     setSharedSetupBannerVisible(false);
     setPasteItemModalOpen(false);
 
+    const holisticSuffix = plan.holisticPlan.enabled
+      ? ` + Holistic ${plan.holisticPlan.modeLabel} (${plan.holisticPlan.targetPerfectionPct}%)`
+      : '';
     const toastMsg = `Loaded ${parsed.baseType ?? parsed.itemName} (${plan.selectedMods.length} ${
       plan.selectedMods.length === 1 ? 'mod' : 'mods'
-    }) into ${plan.targetCategoryMeta.label}.`;
+    }${holisticSuffix}) into ${plan.targetCategoryMeta.label}.`;
     setShareToastMessage(toastMsg);
     window.setTimeout(() => {
       setShareToastMessage((curr) => (curr === toastMsg ? null : curr));
@@ -1675,9 +1687,14 @@ export default function App() {
     const restoredHolistic = normalizeHolisticTarget(preset.holisticTarget);
     const normalizedFilters = normalizeQuickTradeFilters(preset.filters);
 
+    const safePresetBase =
+      preset.baseType && isNormalRareDroppableBase({ name: preset.baseType })
+        ? preset.baseType
+        : '';
+
     setCategoryId(preset.categoryId);
     setDefenseSubtype(preset.defenseSubtype);
-    setBaseType(preset.baseType ?? '');
+    setBaseType(safePresetBase);
     setMaxIlvl(preset.maxIlvl);
     setSelectedMods(resolvedSelections);
     setCountGroupMins(normalizeCountGroupMins(preset.countGroupMins));
@@ -2720,6 +2737,8 @@ export default function App() {
         countGroupMins={countGroupMins}
         thresholdSettings={thresholdSettings}
         thresholdCalc={thresholdCalc}
+        activeHolisticTarget={holisticTarget}
+        activeHolisticResult={holisticResult}
         onClose={() => setPasteItemModalOpen(false)}
         onApplyLoadPlan={handleApplyPastedItem}
       />

@@ -153,6 +153,19 @@ export interface BaseTypeDebugSample {
   resolvedSummary: string;
 }
 
+export interface StrippedBaseDebugSample {
+  id: string;
+  name: string;
+  releaseState: string;
+  tags: string[];
+  reason: string;
+}
+
+export interface StrippedBasesDiagnostics {
+  count: number;
+  samples: StrippedBaseDebugSample[];
+}
+
 export interface RepoeFilesDiagnostics {
   rootFilesChecked: boolean;
   totalRootFiles: number;
@@ -160,6 +173,7 @@ export interface RepoeFilesDiagnostics {
   essenceMappingFileUsed: string | null;
   pob2Essence?: Pob2EssenceDiagnostics;
   casterBaseSamples?: BaseTypeDebugSample[];
+  strippedNonRareBases?: StrippedBasesDiagnostics;
 }
 
 export interface BaseStatRange {

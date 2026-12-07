@@ -18,6 +18,8 @@ import {
   Pob2SkippedModEntry,
   Pob2UnresolvedModEntry,
   RepoeFilesDiagnostics,
+  StrippedBaseDebugSample,
+  StrippedBasesDiagnostics,
   TradeStatEntry,
 } from '../types/poe2';
 import { RepoeEssenceEntry, RepoeTranslationEntry } from './repoeFetcher';
@@ -29,7 +31,7 @@ import {
   stripLocalSuffix,
 } from './statMatcher';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 4;
+export const CURRENT_REPOE_SCHEMA_VERSION = 5;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -40,6 +42,8 @@ export interface RepoeBaseItem {
   domain?: string;
   release_state?: string;
   drop_level?: number;
+  drop_weight?: number;
+  is_unique_only?: boolean;
   inherits_from?: string;
   implicits?: string[];
   skills_granted?: string[];
@@ -671,7 +675,93 @@ const EXCLUDED_BASE_ITEM_TAGS = new Set([
   'hidden',
   'unique_only',
   'unobtainable',
+  'not_for_sale',
+  'no_drop',
+  'cannot_drop',
+  'runeforged',
+  'runemastered',
+  'foulborn',
+  'sanctified_unique',
+  'demigods',
+  'expedition_logbook',
+  'ezomyte_basetype_unique',
+  'maraketh_basetype_unique',
+  'vaal_basetype_unique',
 ]);
+
+const EXCLUDED_BASE_TAG_SUBSTRING_RE =
+  /(?:unique_only|no_drop|cannot_drop|unobtainable|runeforged|runemastered|foulborn|sanctified_unique|demigod)/i;
+
+const NON_RARE_BASE_NAME_PREFIX_RE =
+  /^(?:runeforged|runemastered|foulborn|sanctified|demigod'?s?)\s+/i;
+
+const NON_RARE_BASE_NAME_MARKER_RE = /\[(dnt|unused|wip)\]|\(unused\)/i;
+
+const NON_RARE_BASE_ID_RE =
+  /(?:^|\/|_)(?:unique|unique_only|runeforged|runemastered|foulborn|sanctified|demigod|no_?drop|cannot_?drop|unobtainable)(?:$|\/|_|[0-9])/i;
+
+/**
+ * Defensive UI/engine predicate that rejects unique-only and non-droppable special
+ * variant base names (e.g. `Runeforged Conqueror Plate`, `Runemastered Stocky Mitts`).
+ */
+export function isNormalRareDroppableBase(
+  base: { name?: string | null } | BaseItemEntry | null | undefined
+): boolean {
+  const name = typeof base?.name === 'string' ? base.name.trim() : '';
+  if (!name) return false;
+  if (NON_RARE_BASE_NAME_MARKER_RE.test(name)) return false;
+  if (NON_RARE_BASE_NAME_PREFIX_RE.test(name)) return false;
+  return true;
+}
+
+/**
+ * Strict RePoE `base_items.min.json` droppability filter for normal/magic/rare base items.
+ * Returns `{ ok: true }` only for released `domain === 'item'` droppable non-unique bases.
+ */
+export function checkNormalRareDroppableRepoeBase(
+  id: string,
+  item: RepoeBaseItem | null | undefined
+): { ok: boolean; reason?: string } {
+  if (!item || typeof item.item_class !== 'string') {
+    return { ok: false, reason: 'missing_item_class' };
+  }
+  if (item.release_state !== 'released') {
+    return { ok: false, reason: `release_state=${item.release_state ?? 'unknown'}` };
+  }
+  if (item.domain !== undefined && item.domain !== 'item') {
+    return { ok: false, reason: `domain=${item.domain}` };
+  }
+  const name = typeof item.name === 'string' ? item.name.trim() : '';
+  if (!name) {
+    return { ok: false, reason: 'empty_name' };
+  }
+  if (NON_RARE_BASE_NAME_MARKER_RE.test(name)) {
+    return { ok: false, reason: 'unused_marker' };
+  }
+  if (NON_RARE_BASE_NAME_PREFIX_RE.test(name)) {
+    return { ok: false, reason: 'non_rare_variant_prefix' };
+  }
+  const tags = Array.isArray(item.tags) ? item.tags : [];
+  for (const tag of tags) {
+    const lower = tag.toLowerCase();
+    if (EXCLUDED_BASE_ITEM_TAGS.has(lower) || EXCLUDED_BASE_TAG_SUBSTRING_RE.test(lower)) {
+      return { ok: false, reason: `excluded_tag:${tag}` };
+    }
+  }
+  if (typeof id === 'string' && NON_RARE_BASE_ID_RE.test(id)) {
+    return { ok: false, reason: 'non_rare_metadata_id' };
+  }
+  if (typeof item.inherits_from === 'string' && NON_RARE_BASE_ID_RE.test(item.inherits_from)) {
+    return { ok: false, reason: 'non_rare_inherits_from' };
+  }
+  if (item.is_unique_only === true) {
+    return { ok: false, reason: 'is_unique_only' };
+  }
+  if (typeof item.drop_weight === 'number' && Number.isFinite(item.drop_weight) && item.drop_weight <= 0) {
+    return { ok: false, reason: 'zero_drop_weight' };
+  }
+  return { ok: true };
+}
 
 function readRepoePropRange(val: unknown): BaseStatRange | undefined {
   if (typeof val === 'number' && Number.isFinite(val)) {
@@ -1139,11 +1229,13 @@ export interface ExtractBaseItemsOptions {
     bySingle: Map<string, CompiledEnglishVariant[]>;
   };
   skillDisplayNames?: Record<string, string>;
+  onStrippedNonRareBase?: (sample: StrippedBaseDebugSample) => void;
 }
 
 /**
- * Extracts all released equippable base items per equipment category from RePoE `base_items.min.json`,
- * deduplicated by exact `name` and sorted strictly ascending by progression:
+ * Extracts all released equippable normal/magic/rare base items per equipment category
+ * from RePoE `base_items.min.json`, strictly excluding unique-only / special non-droppable
+ * variants, deduplicated by exact `name`, and sorted strictly ascending by progression:
  *   1. `dropLevel` asc
  *   2. `sortPower` asc (armour/evasion/ES sum, weapon damage/DPS, or sceptre spirit)
  *   3. `name` asc
@@ -1173,21 +1265,28 @@ export function extractCategoryBaseItems(
     dedupByCategory.set(cat.id, new Map());
   }
 
-  for (const item of Object.values(baseItems)) {
+  for (const [baseId, item] of Object.entries(baseItems)) {
     if (!item || typeof item.item_class !== 'string') continue;
-    // Strictly require released equippable item bases
-    if (item.release_state !== 'released') continue;
-    if (item.domain && item.domain !== 'item') continue;
-
-    const name = typeof item.name === 'string' ? item.name.trim() : '';
-    if (!name) continue;
-    if (/\[(dnt|unused|wip)\]|\(unused\)/i.test(name)) continue;
-
-    const tags = Array.isArray(item.tags) ? item.tags : [];
-    if (tags.some((t) => EXCLUDED_BASE_ITEM_TAGS.has(t.toLowerCase()))) continue;
-
     const catId = ITEM_CLASS_TO_CATEGORY[item.item_class];
     if (!catId) continue;
+
+    const droppableCheck = checkNormalRareDroppableRepoeBase(baseId, item);
+    if (!droppableCheck.ok) {
+      const rawName = typeof item.name === 'string' ? item.name.trim() : '';
+      if (rawName && options?.onStrippedNonRareBase) {
+        options.onStrippedNonRareBase({
+          id: baseId,
+          name: rawName,
+          releaseState: String(item.release_state ?? 'unknown'),
+          tags: Array.isArray(item.tags) ? item.tags.slice(0, 8) : [],
+          reason: droppableCheck.reason ?? 'excluded',
+        });
+      }
+      continue;
+    }
+
+    const name = item.name!.trim();
+    const tags = Array.isArray(item.tags) ? item.tags : [];
 
     const catMeta = categoryById.get(catId);
     if (!catMeta) continue;
@@ -1454,15 +1553,9 @@ export function collectCasterBaseDebugSamples(
   ];
 
   const samples: BaseTypeDebugSample[] = [];
-  const allItems = Object.values(baseItems).filter(
-    (item): item is RepoeBaseItem =>
-      Boolean(item) &&
-      item.release_state === 'released' &&
-      (!item.domain || item.domain === 'item') &&
-      typeof item.name === 'string' &&
-      item.name.trim().length > 0 &&
-      !/\[(dnt|unused|wip)\]/i.test(item.name)
-  );
+  const allItems = Object.entries(baseItems)
+    .filter(([id, item]) => checkNormalRareDroppableRepoeBase(id, item).ok)
+    .map(([, item]) => item);
 
   for (const target of targets) {
     const matching = allItems.filter(
@@ -1500,8 +1593,8 @@ export function collectCasterBaseDebugSamples(
 }
 
 /**
- * Filters a category's sorted base item list by the active `Defense Base` subtype.
- * When `defenseSubtype === 'all'` or the category has no defense subtypes, returns all bases.
+ * Filters a category's sorted base item list by the active `Defense Base` subtype,
+ * while defensively stripping any non-rare/unique-only variant bases.
  */
 export function filterBaseItemsForCategory(
   bases: BaseItemEntry[] | undefined,
@@ -1509,10 +1602,11 @@ export function filterBaseItemsForCategory(
   defenseSubtype: DefenseSubtype
 ): BaseItemEntry[] {
   if (!Array.isArray(bases) || bases.length === 0) return [];
+  const droppable = bases.filter((b) => isNormalRareDroppableBase(b));
   if (!category.hasDefenseSubtypes || defenseSubtype === 'all') {
-    return bases;
+    return droppable;
   }
-  return bases.filter((b) => b.defenseSubtype === defenseSubtype);
+  return droppable.filter((b) => b.defenseSubtype === defenseSubtype);
 }
 
 /**
@@ -2049,11 +2143,44 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
   const translations = buildTranslationMap(statTranslations);
   const baseProfiles = buildCategoryBaseProfiles(baseItems);
+  const allStrippedNonRare: StrippedBaseDebugSample[] = [];
   const basesByCategory = extractCategoryBaseItems(baseItems, {
     mods,
     compiledTranslations: translations,
     skillDisplayNames,
+    onStrippedNonRareBase: (sample) => {
+      allStrippedNonRare.push(sample);
+    },
   });
+  const strippedNonRareBases: StrippedBasesDiagnostics | undefined =
+    allStrippedNonRare.length > 0
+      ? (() => {
+          const priorityScore = (s: StrippedBaseDebugSample): number => {
+            const lower = s.name.toLowerCase();
+            if (lower === 'runeforged conqueror plate') return 100;
+            if (lower === 'runemastered stocky mitts') return 95;
+            if (lower.startsWith('runeforged ')) return 80;
+            if (lower.startsWith('runemastered ')) return 75;
+            if (s.releaseState === 'unique_only') return 60;
+            return 20;
+          };
+          const sortedSamples = [...allStrippedNonRare].sort(
+            (a, b) => priorityScore(b) - priorityScore(a) || a.name.localeCompare(b.name)
+          );
+          const dedupSamples: StrippedBaseDebugSample[] = [];
+          const seenIds = new Set<string>();
+          for (const s of sortedSamples) {
+            if (seenIds.has(s.id)) continue;
+            seenIds.add(s.id);
+            dedupSamples.push(s);
+            if (dedupSamples.length >= 3) break;
+          }
+          return {
+            count: allStrippedNonRare.length,
+            samples: dedupSamples,
+          };
+        })()
+      : undefined;
   const casterBaseSamples = collectCasterBaseDebugSamples(baseItems, basesByCategory);
   const statIndex = buildStatLookupIndex(tradeStats);
 
@@ -2516,13 +2643,18 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     .sort((a, b) => a.modId.localeCompare(b.modId));
 
   const finalDiagnostics: RepoeFilesDiagnostics | undefined =
-    repoeDiagnostics || pob2EssenceMeta || hasPob2EssenceMap || casterBaseSamples.length > 0
+    repoeDiagnostics ||
+    pob2EssenceMeta ||
+    hasPob2EssenceMap ||
+    casterBaseSamples.length > 0 ||
+    strippedNonRareBases
       ? {
           rootFilesChecked: repoeDiagnostics?.rootFilesChecked ?? false,
           totalRootFiles: repoeDiagnostics?.totalRootFiles ?? 0,
           matchedEssenceOrCraftingFiles: repoeDiagnostics?.matchedEssenceOrCraftingFiles ?? [],
           essenceMappingFileUsed: repoeDiagnostics?.essenceMappingFileUsed ?? null,
           ...(casterBaseSamples.length > 0 ? { casterBaseSamples } : {}),
+          ...(strippedNonRareBases ? { strippedNonRareBases } : {}),
           pob2Essence:
             pob2EssenceMeta || hasPob2EssenceMap
               ? {
