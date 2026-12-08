@@ -428,6 +428,8 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   }
 
   const cleanBaseType = (baseType ?? '').trim();
+  const shouldEmitBaseType =
+    cleanBaseType.length > 0 && (!isUniqueQuery || !/[:{}]/.test(cleanBaseType));
 
   return {
     query: {
@@ -435,7 +437,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
         option: filters.status,
       },
       ...(cleanUniqueName ? { name: cleanUniqueName } : {}),
-      ...(cleanBaseType ? { type: cleanBaseType } : {}),
+      ...(shouldEmitBaseType ? { type: cleanBaseType } : {}),
       stats,
       filters: queryFilters,
     },

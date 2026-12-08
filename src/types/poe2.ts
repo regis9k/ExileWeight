@@ -172,6 +172,7 @@ export interface Pob2UniquesDiagnostics {
   filesFetched: number;
   filesFailed: number;
   totalUniquesParsed: number;
+  corruptedBaseTypesCount?: number;
   warning?: string | null;
 }
 
@@ -250,11 +251,12 @@ export interface UniqueItemRecord {
   id: string; // Stable slug, e.g. "horror's flight::spined bracers"
   name: string;
   baseType: string;
+  baseTypeByVariant?: Record<number, string>; // 1-based variant index -> clean base type name
   categoryId: string; // Matched ExileWeight categoryId (e.g. 'armour.gloves') or 'other.charm' / 'other.jewel' / 'other.flask'
   categoryLabel: string; // Human-readable label, e.g. 'Gloves', 'Body Armour', 'Jewel'
   sourceFile: string; // e.g. 'gloves.lua'
   variants: string[]; // Variant labels from "Variant:" lines (empty if single variant)
-  defaultVariant: number; // 1-based latest/highest variant (1 when no variants)
+  defaultVariant: number; // 1-based "Current" variant if present, else latest/highest variant (1 when no variants)
   lines: UniqueStatLine[]; // All parsed implicit & explicit lines (filterable by variant)
 }
 

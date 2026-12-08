@@ -23,6 +23,8 @@ import { UniqueStatRow } from './UniqueStatRow';
 interface UniqueWorkspaceProps {
   uniques: UniqueItemRecord[];
   selectedUnique: UniqueItemRecord | null;
+  activeBaseType?: string;
+  activeCategoryLabel?: string;
   rollableImplicits: UniqueStatLine[];
   rollableExplicits: UniqueStatLine[];
   fixedLines: UniqueStatLine[];
@@ -57,6 +59,8 @@ interface UniqueWorkspaceProps {
 export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
   uniques,
   selectedUnique,
+  activeBaseType,
+  activeCategoryLabel,
   rollableImplicits,
   rollableExplicits,
   fixedLines,
@@ -187,8 +191,8 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
             <span className="text-xs font-semibold text-[#f4b06b] truncate">
               {selectedUnique.name}
             </span>
-            <span className="text-[11px] text-[#8f8c83] truncate">
-              · {selectedUnique.baseType} · {selectedUnique.categoryLabel}
+            <span className="text-[11px] text-[#8f8c83] truncate" data-testid="unique-header-base-meta">
+              · {activeBaseType || selectedUnique.baseType} · {activeCategoryLabel || selectedUnique.categoryLabel}
             </span>
           </div>
 
@@ -358,7 +362,7 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
                 <ChevronRight className="w-3.5 h-3.5 text-[#f87171]" />
               )}
               <span className="font-display text-[11.5px] font-semibold uppercase tracking-wider text-[#fca5a5]">
-                Vaal Implicits ({selectedUnique.categoryLabel})
+                Vaal Implicits ({activeCategoryLabel || selectedUnique.categoryLabel})
               </span>
               <span className="px-1.5 py-0 rounded-full text-[10px] font-mono bg-[#29151a] border border-[#542630] text-[#fda4af]">
                 {vaalMods.length}

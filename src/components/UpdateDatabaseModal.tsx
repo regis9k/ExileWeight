@@ -40,6 +40,7 @@ import {
   POE2_TRADE_LEAGUES_URL,
   parseLeaguesPayload,
 } from '../utils/leagues';
+import { countCorruptedUniqueBaseTypes } from '../utils/uniqueParser';
 
 interface UpdateDatabaseModalProps {
   isOpen: boolean;
@@ -614,16 +615,34 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                   {diagnosticsOpen && (
                     <div className="px-3 pb-3 pt-2 border-t border-[#1e1e28] text-[11px] text-[#9c9990] space-y-2">
                       {/* PoB2 Uniques Diagnostics */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#1b1b24]">
-                        <span>PoB2 Uniques indexed:</span>
-                        <span className="font-mono text-[#f4b06b]">
-                          {totalIndexedUniques.toLocaleString()} uniques
-                          {diag?.pob2Uniques
-                            ? ` (${diag.pob2Uniques.filesFetched} files${diag.pob2Uniques.branchUsed ? ` · ${diag.pob2Uniques.branchUsed}` : ''})`
-                            : database.source === 'starter'
-                              ? ' (starter)'
-                              : ''}
-                        </span>
+                      <div className="space-y-1.5 pb-1.5 border-b border-[#1b1b24]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>PoB2 Uniques indexed:</span>
+                          <span className="font-mono text-[#f4b06b]">
+                            {totalIndexedUniques.toLocaleString()} uniques
+                            {diag?.pob2Uniques
+                              ? ` (${diag.pob2Uniques.filesFetched} files${diag.pob2Uniques.branchUsed ? ` · ${diag.pob2Uniques.branchUsed}` : ''})`
+                              : database.source === 'starter'
+                                ? ' (starter)'
+                                : ''}
+                          </span>
+                        </div>
+                        {(() => {
+                          const corruptedCount = countCorruptedUniqueBaseTypes(database.uniques);
+                          return (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span>Corrupted unique base types:</span>
+                              <span
+                                data-testid="diag-corrupted-unique-bases"
+                                className={`font-mono ${
+                                  corruptedCount === 0 ? 'text-[#34d399]' : 'text-[#f87171]'
+                                }`}
+                              >
+                                {corruptedCount}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
                       {pob2 && (
                         <>

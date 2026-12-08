@@ -180,10 +180,13 @@ import {
 } from './utils/uniqueClipboardParser';
 import {
   ResolvedUniqueStatTradeResult,
+  buildBaseTypeCategoryMap,
   buildCategoryBaseModLookup,
   buildUniqueNameIndex,
+  getActiveUniqueBaseType,
   getActiveUniqueLines,
   getUniqueStatMappingKey,
+  resolveUniqueCategory,
   resolveUniqueStatTradeId,
 } from './utils/uniqueParser';
 import { generateDefaultPresetMeta } from './utils/presetMetaGenerator';
@@ -1320,26 +1323,47 @@ export default function App() {
 
   const totalDbUniques = allUniques.length;
 
+  const baseTypeCategoryMap = useMemo(
+    () => buildBaseTypeCategoryMap(database.basesByCategory),
+    [database.basesByCategory]
+  );
+
   const selectedUnique = useMemo(
     () => (selectedUniqueId ? allUniques.find((u) => u.id === selectedUniqueId) ?? null : null),
     [allUniques, selectedUniqueId]
   );
 
+  const activeUniqueBaseType = useMemo(() => {
+    if (!selectedUnique) return '';
+    return getActiveUniqueBaseType(selectedUnique, selectedUniqueVariant);
+  }, [selectedUnique, selectedUniqueVariant]);
+
   const uniqueActiveCategory: ItemCategoryMeta = useMemo(() => {
     if (!selectedUnique) return activeCategory;
+    const resolvedCat =
+      activeUniqueBaseType && activeUniqueBaseType !== selectedUnique.baseType
+        ? resolveUniqueCategory(
+            activeUniqueBaseType,
+            selectedUnique.sourceFile,
+            baseTypeCategoryMap
+          )
+        : {
+            categoryId: selectedUnique.categoryId,
+            categoryLabel: selectedUnique.categoryLabel,
+          };
     const found =
-      database.categories.find((c) => c.id === selectedUnique.categoryId) ??
-      POE2_CATEGORIES.find((c) => c.id === selectedUnique.categoryId);
+      database.categories.find((c) => c.id === resolvedCat.categoryId) ??
+      POE2_CATEGORIES.find((c) => c.id === resolvedCat.categoryId);
     if (found) return found;
     return {
-      id: selectedUnique.categoryId,
-      label: selectedUnique.categoryLabel,
+      id: resolvedCat.categoryId,
+      label: resolvedCat.categoryLabel,
       group: 'jewellery',
       hasDefenseSubtypes: false,
       isWeapon: false,
       defaultTags: [],
     };
-  }, [selectedUnique, database.categories, activeCategory]);
+  }, [selectedUnique, activeUniqueBaseType, baseTypeCategoryMap, database.categories, activeCategory]);
 
   const activeUniqueLines = useMemo(() => {
     if (!selectedUnique) {
@@ -1361,9 +1385,9 @@ export default function App() {
   const uniqueCategoryBaseModLookup = useMemo(
     () =>
       buildCategoryBaseModLookup(
-        selectedUnique ? database.modsByCategory[selectedUnique.categoryId] : undefined
+        selectedUnique ? database.modsByCategory[uniqueActiveCategory.id] : undefined
       ),
-    [database.modsByCategory, selectedUnique]
+    [database.modsByCategory, selectedUnique, uniqueActiveCategory.id]
   );
 
   const resolvedUniqueStatByLineId = useMemo(() => {
@@ -1374,7 +1398,7 @@ export default function App() {
         stat.id,
         resolveUniqueStatTradeId(
           stat,
-          selectedUnique.categoryId,
+          uniqueActiveCategory.id,
           uniqueCategoryBaseModLookup,
           statLookupIndex,
           manualMappings
@@ -1384,6 +1408,7 @@ export default function App() {
     return map;
   }, [
     selectedUnique,
+    uniqueActiveCategory.id,
     allActiveRollableUniqueStats,
     uniqueCategoryBaseModLookup,
     statLookupIndex,
@@ -1398,13 +1423,13 @@ export default function App() {
     return map;
   }, [selectedUniqueStats]);
 
-  // Vaal Implicits for the selected Unique's category
+  // Vaal Implicits for the selected Unique's active variant category
   const uniqueCategoryVaalMods = useMemo(() => {
     if (!selectedUnique) return [] as ModDefinition[];
-    return (database.modsByCategory[selectedUnique.categoryId] ?? []).filter(
+    return (database.modsByCategory[uniqueActiveCategory.id] ?? []).filter(
       (m) => m.pool === 'corrupted'
     );
-  }, [database.modsByCategory, selectedUnique]);
+  }, [database.modsByCategory, selectedUnique, uniqueActiveCategory.id]);
 
   const uniqueSelectedVaalMap = useMemo(() => {
     const map = new Map<string, SelectedModConfig>();
@@ -1561,7 +1586,7 @@ export default function App() {
     return buildTradePayload({
       category: uniqueActiveCategory,
       uniqueName: selectedUnique?.name,
-      baseType: selectedUnique?.baseType ?? '',
+      baseType: activeUniqueBaseType,
       allowSignedWeights: true,
       weightedFilters: uniqueDeltaCalc.weightedFilters,
       requiredFilters: uniqueDeltaCalc.requiredFilters,
@@ -1575,7 +1600,7 @@ export default function App() {
         openSuffix: false,
       },
     });
-  }, [uniqueActiveCategory, selectedUnique, uniqueDeltaCalc, uniqueQuickFilters]);
+  }, [uniqueActiveCategory, selectedUnique, activeUniqueBaseType, uniqueDeltaCalc, uniqueQuickFilters]);
 
   const tradePayload = itemMode === 'unique' ? uniqueTradePayload : rareTradePayload;
 
@@ -1599,7 +1624,7 @@ export default function App() {
     if (mappingMod.id.startsWith('unique::')) {
       const matchingLine = allActiveRollableUniqueStats.find(
         (line) =>
-          selectedUnique && getUniqueStatMappingKey(selectedUnique.categoryId, line) === mappingMod.id
+          selectedUnique && getUniqueStatMappingKey(uniqueActiveCategory.id, line) === mappingMod.id
       );
       if (matchingLine) {
         const res = resolvedUniqueStatByLineId.get(matchingLine.id);
@@ -1627,6 +1652,7 @@ export default function App() {
     statLookupIndex,
     allActiveRollableUniqueStats,
     selectedUnique,
+    uniqueActiveCategory.id,
     resolvedUniqueStatByLineId,
   ]);
 
@@ -1824,14 +1850,19 @@ export default function App() {
   // === UNIQUE MODE HANDLERS ===
   const buildAutoSelectedStatsForUnique = useCallback(
     (unique: UniqueItemRecord, variantIndex: number): SelectedUniqueStatConfig[] => {
+      const variantBase = getActiveUniqueBaseType(unique, variantIndex);
+      const variantCategoryId =
+        variantBase && variantBase !== unique.baseType
+          ? resolveUniqueCategory(variantBase, unique.sourceFile, baseTypeCategoryMap).categoryId
+          : unique.categoryId;
       const { rollableImplicits, rollableExplicits } = getActiveUniqueLines(unique, variantIndex);
-      const baseLookup = buildCategoryBaseModLookup(database.modsByCategory[unique.categoryId]);
+      const baseLookup = buildCategoryBaseModLookup(database.modsByCategory[variantCategoryId]);
       const allRollable = [...rollableImplicits, ...rollableExplicits];
       const next: SelectedUniqueStatConfig[] = [];
       for (const stat of allRollable) {
         const res = resolveUniqueStatTradeId(
           stat,
-          unique.categoryId,
+          variantCategoryId,
           baseLookup,
           statLookupIndex,
           manualMappings
@@ -1848,7 +1879,7 @@ export default function App() {
       }
       return next;
     },
-    [database.modsByCategory, statLookupIndex, manualMappings]
+    [database.modsByCategory, baseTypeCategoryMap, statLookupIndex, manualMappings]
   );
 
   const handleSelectUnique = useCallback(
@@ -1873,12 +1904,21 @@ export default function App() {
   const handleSelectUniqueVariant = useCallback(
     (variantIndex: number) => {
       if (!selectedUnique) return;
+      const variantBase = getActiveUniqueBaseType(selectedUnique, variantIndex);
+      const variantCategoryId =
+        variantBase && variantBase !== selectedUnique.baseType
+          ? resolveUniqueCategory(variantBase, selectedUnique.sourceFile, baseTypeCategoryMap).categoryId
+          : selectedUnique.categoryId;
       setSelectedUniqueVariant(variantIndex);
       setSelectedUniqueStats(buildAutoSelectedStatsForUnique(selectedUnique, variantIndex));
       setUniqueManualMinOverride('');
       setUniqueIsMinCleared(false);
+      setUniqueQuickFilters((prev) => ({
+        ...prev,
+        sort: adaptSortOptionForContext(prev.sort, variantCategoryId, 'all'),
+      }));
     },
-    [selectedUnique, buildAutoSelectedStatsForUnique]
+    [selectedUnique, baseTypeCategoryMap, buildAutoSelectedStatsForUnique]
   );
 
   const handleToggleUniqueStat = useCallback(
@@ -1982,9 +2022,9 @@ export default function App() {
     (stat: UniqueStatLine) => {
       if (!selectedUnique) return;
       const syntheticMod: ModDefinition = {
-        id: getUniqueStatMappingKey(selectedUnique.categoryId, stat),
+        id: getUniqueStatMappingKey(uniqueActiveCategory.id, stat),
         group: `Unique::${selectedUnique.id}`,
-        categoryId: selectedUnique.categoryId,
+        categoryId: uniqueActiveCategory.id,
         text: stat.normalizedTemplate,
         affixType: stat.section === 'implicit' ? 'implicit' : 'prefix',
         pool: 'base',
@@ -2005,7 +2045,7 @@ export default function App() {
       };
       setMappingMod(syntheticMod);
     },
-    [selectedUnique]
+    [selectedUnique, uniqueActiveCategory.id]
   );
 
   const handleToggleUniqueVaalMod = useCallback((modId: string) => {
@@ -2368,7 +2408,7 @@ export default function App() {
     return {
       uniqueId: selectedUnique.id,
       uniqueName: selectedUnique.name,
-      baseType: selectedUnique.baseType,
+      baseType: activeUniqueBaseType || selectedUnique.baseType,
       variant: selectedUniqueVariant,
       selectedStats: selectedUniqueStats.map((s) => ({
         statLineId: s.statLineId,
@@ -2411,7 +2451,7 @@ export default function App() {
           uniqueConfig,
           categoryId: uniqueActiveCategory.id,
           defenseSubtype: 'all',
-          baseType: selectedUnique!.baseType,
+          baseType: activeUniqueBaseType || selectedUnique!.baseType,
           maxIlvl: DEFAULT_MAX_ILVL,
           selectedMods: uniqueConfig!.vaalMods ?? [],
           threshold: {
@@ -2624,7 +2664,7 @@ export default function App() {
                 uniqueConfig,
                 categoryId: uniqueActiveCategory.id,
                 defenseSubtype: 'all' as const,
-                baseType: selectedUnique!.baseType,
+                baseType: activeUniqueBaseType || selectedUnique!.baseType,
                 maxIlvl: DEFAULT_MAX_ILVL,
                 selectedMods: uniqueConfig!.vaalMods ?? [],
                 countGroupMins: undefined,
@@ -2726,7 +2766,7 @@ export default function App() {
         uniqueConfig,
         categoryId: uniqueActiveCategory.id,
         defenseSubtype: 'all',
-        baseType: selectedUnique.baseType,
+        baseType: activeUniqueBaseType || selectedUnique.baseType,
         maxIlvl: DEFAULT_MAX_ILVL,
         selectedMods: uniqueVaalMods,
         countGroupMins: uniqueConfig.vaalCountGroupMins,
@@ -3405,6 +3445,8 @@ export default function App() {
                           id="unique-item-select"
                           uniques={allUniques}
                           selectedUnique={selectedUnique}
+                          activeBaseType={activeUniqueBaseType}
+                          activeCategoryLabel={uniqueActiveCategory.label}
                           onSelect={handleSelectUnique}
                         />
                       </div>
@@ -3503,6 +3545,8 @@ export default function App() {
                 <UniqueWorkspace
                   uniques={allUniques}
                   selectedUnique={selectedUnique}
+                  activeBaseType={activeUniqueBaseType}
+                  activeCategoryLabel={uniqueActiveCategory.label}
                   rollableImplicits={activeUniqueLines.rollableImplicits}
                   rollableExplicits={activeUniqueLines.rollableExplicits}
                   fixedLines={activeUniqueLines.fixedLines}
@@ -3773,7 +3817,7 @@ export default function App() {
           itemMode === 'unique' && selectedUnique
             ? {
                 uniqueName: selectedUnique.name,
-                baseType: selectedUnique.baseType,
+                baseType: activeUniqueBaseType || selectedUnique.baseType,
                 statCount: selectedUniqueStats.length,
                 perfectionPct: uniquePerfectionPct,
               }
@@ -3789,7 +3833,7 @@ export default function App() {
               : activeCategory
         }
         defenseSubtype={defenseSubtype}
-        baseType={itemMode === 'unique' ? selectedUnique?.baseType ?? '' : baseType}
+        baseType={itemMode === 'unique' ? activeUniqueBaseType : baseType}
         maxIlvl={maxIlvl}
         selectedCount={
           itemMode === 'unique' ? selectedUniqueStats.length : resolvedSelectedMods.length

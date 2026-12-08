@@ -7,6 +7,8 @@ interface UniqueSelectorDropdownProps {
   id?: string;
   uniques: UniqueItemRecord[];
   selectedUnique: UniqueItemRecord | null;
+  activeBaseType?: string;
+  activeCategoryLabel?: string;
   onSelect: (unique: UniqueItemRecord) => void;
 }
 
@@ -16,6 +18,8 @@ export const UniqueSelectorDropdown: React.FC<UniqueSelectorDropdownProps> = ({
   id = 'unique-item-select',
   uniques,
   selectedUnique,
+  activeBaseType,
+  activeCategoryLabel,
   onSelect,
 }) => {
   const [open, setOpen] = useState(false);
@@ -177,7 +181,7 @@ export const UniqueSelectorDropdown: React.FC<UniqueSelectorDropdownProps> = ({
                 {selectedUnique.name}
               </span>
               <span className="text-[11px] text-[#8f8c83] truncate">
-                {selectedUnique.baseType} · {selectedUnique.categoryLabel}
+                {activeBaseType || selectedUnique.baseType} · {activeCategoryLabel || selectedUnique.categoryLabel}
               </span>
             </span>
           ) : (

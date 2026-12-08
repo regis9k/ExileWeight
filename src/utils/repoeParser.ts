@@ -32,9 +32,9 @@ import {
   normalizeStatTemplate,
   stripLocalSuffix,
 } from './statMatcher';
-import { parseAllPob2UniquesFiles } from './uniqueParser';
+import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 7;
+export const CURRENT_REPOE_SCHEMA_VERSION = 8;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -2665,6 +2665,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
           filesFetched: pob2UniquesMeta?.filesFetched ?? 0,
           filesFailed: pob2UniquesMeta?.filesFailed ?? 0,
           totalUniquesParsed: parsedUniques.length,
+          corruptedBaseTypesCount: countCorruptedUniqueBaseTypes(parsedUniques),
           warning: pob2UniquesMeta?.warning ?? null,
         }
       : undefined;

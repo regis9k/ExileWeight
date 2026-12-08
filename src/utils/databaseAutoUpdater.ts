@@ -15,6 +15,7 @@ import {
   fetchTradeStatsMirror,
 } from './repoeFetcher';
 import { CURRENT_REPOE_SCHEMA_VERSION, parseRepoeToDatabase } from './repoeParser';
+import { hasCorruptedUniqueBaseTypes } from './uniqueParser';
 
 export const STALE_DATABASE_DAYS = 7;
 
@@ -61,6 +62,7 @@ export function databaseNeedsBaseTypesMigration(db: ModDatabase | null | undefin
   if (!db.basesByCategory || typeof db.basesByCategory !== 'object') return true;
   if (Object.keys(db.basesByCategory).length === 0) return true;
   if (!Array.isArray(db.uniques)) return true;
+  if (hasCorruptedUniqueBaseTypes(db.uniques)) return true;
   return false;
 }
 

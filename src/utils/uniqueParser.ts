@@ -94,10 +94,74 @@ const FILENAME_CATEGORY_FALLBACK: Record<string, { categoryId: string; categoryL
 };
 
 const METADATA_LINE_RE =
-  /^(?:League|Source|Requires\s+Level|LevelReq|Has\s+Alt\s+Variant|Selected\s+Variant|Selected\s+Alt\s+Variant|Variant|Implicits|Armour|Evasion|Energy\s+Shield|Ward|Sockets|Quality|Item\s+Level|Radius|Limited\s+to|Crafted|Prefix|Suffix|Catalyst|CatalystQuality|Unique\s+ID|Upgrade|Flavour\s+Text|Note|BasePercentile|ArmourBasePercentile|EvasionBasePercentile|EnergyShieldBasePercentile|Block\s+Chance|Physical\s+Damage|Critical\s+Strike\s+Chance|Attacks\s+per\s+Second|Weapon\s+Range|Spirit|Charges|Lasts)\s*:/i;
+  /^(?:League|Source|Version|Requires(?:\s+Level)?|LevelReq|Has\s+Alt\s+Variant(?:\s+(?:Two|Three|Four|Five))?|Selected\s+Variant|Selected\s+Alt\s+Variant(?:\s+(?:Two|Three|Four|Five))?|Allow\s+Duplicate\s+Variants|Alt\s+Variant|Variant|Implicits|Armour|Evasion(?:\s+Rating)?|Energy\s+Shield|Ward|Sockets|Quality|Item\s+Level|Item\s+Class|Rarity|Radius|Limited\s+to|Crafted|Prefix|Suffix|Catalyst|CatalystQuality|Unique\s+ID|Upgrade|Upgrades\s+from|Upgrades\s+to|Flavour\s+Text|Note|BasePercentile|ArmourBasePercentile|EvasionBasePercentile|EnergyShieldBasePercentile|Block\s+Chance|Physical\s+Damage|Critical\s+Strike\s+Chance|Attacks\s+per\s+Second|Weapon\s+Range|Spirit|Charges|Lasts|Talisman\s+Tier)\s*:/i;
 
 const STANDALONE_METADATA_RE =
   /^(?:Shaper\s+Item|Elder\s+Item|Fractured\s+Item|Synthesised\s+Item|Corrupted|Mirrored|Split|Unidentified|Relic|Foil\s+Unique|Requires\s+Level\s+\d+.*)$/i;
+
+export const CORRUPTED_UNIQUE_BASE_TYPE_RE = /[:{}]/;
+
+/**
+ * Returns true if a Unique item's `baseType` contains corrupted PoB directive / tag syntax
+ * (`:`, `{`, or `}`) or is empty.
+ */
+export function isCorruptedUniqueBaseType(baseType: string | undefined | null): boolean {
+  if (!baseType || !baseType.trim()) return true;
+  return CORRUPTED_UNIQUE_BASE_TYPE_RE.test(baseType);
+}
+
+/**
+ * Counts how many indexed Unique items have a `baseType` matching `/[:{}]/`
+ * (or any corrupted variant base type). Healthy databases must report strictly `0`.
+ */
+export function countCorruptedUniqueBaseTypes(
+  uniques: UniqueItemRecord[] | undefined
+): number {
+  if (!uniques || uniques.length === 0) return 0;
+  let count = 0;
+  for (const u of uniques) {
+    if (CORRUPTED_UNIQUE_BASE_TYPE_RE.test(u.baseType ?? '')) {
+      count += 1;
+      continue;
+    }
+    if (u.baseTypeByVariant) {
+      for (const variantBase of Object.values(u.baseTypeByVariant)) {
+        if (CORRUPTED_UNIQUE_BASE_TYPE_RE.test(variantBase ?? '')) {
+          count += 1;
+          break;
+        }
+      }
+    }
+  }
+  return count;
+}
+
+/**
+ * Returns true if any cached Unique item has a corrupted `baseType` matching `/[:{}]/`.
+ */
+export function hasCorruptedUniqueBaseTypes(
+  uniques: UniqueItemRecord[] | undefined
+): boolean {
+  return countCorruptedUniqueBaseTypes(uniques) > 0;
+}
+
+/**
+ * Dynamically resolves the active clean base type for a Unique item at a given 1-based variant index.
+ */
+export function getActiveUniqueBaseType(
+  unique: UniqueItemRecord,
+  variantIndex?: number
+): string {
+  const activeVariant =
+    unique.variants.length > 0
+      ? Math.max(1, Math.min(unique.variants.length, variantIndex ?? unique.defaultVariant))
+      : 1;
+  const variantBase = unique.baseTypeByVariant?.[activeVariant];
+  if (variantBase && variantBase.trim() && !CORRUPTED_UNIQUE_BASE_TYPE_RE.test(variantBase)) {
+    return variantBase.trim();
+  }
+  return unique.baseType;
+}
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -573,6 +637,50 @@ export function makeUniqueItemId(name: string, baseType: string): string {
   return `${name.trim().toLowerCase()}::${baseType.trim().toLowerCase()}`;
 }
 
+function isPobMetadataLine(rawLine: string): boolean {
+  if (METADATA_LINE_RE.test(rawLine) || STANDALONE_METADATA_RE.test(rawLine)) {
+    return true;
+  }
+  // Also catch variant-tagged metadata lines like `{variant:1}Requires Level 45` or `{variant:2}Radius: Large`,
+  // while never misclassifying `Grants Skill:` implicit/mod lines as header metadata.
+  if (rawLine.startsWith('{')) {
+    const stripped = rawLine.replace(/\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim();
+    if (!stripped) return true;
+    if (GRANTS_SKILL_LINE_RE.test(stripped)) return false;
+    if (METADATA_LINE_RE.test(stripped) || STANDALONE_METADATA_RE.test(stripped)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const OBVIOUS_MOD_LINE_RE =
+  /^(?:No\s+Physical\s+Damage|Cannot\s+|Your\s+|You\s+|Attacks\s+|Skills\s+|Socketed\s+|Immune\s+to\s+|Always\s+|Never\s+|Triggers\s+|Grants\s+|Deals?\s+|Has\s+|Gain\s+|Take\s+|Ignore\s+|Enemies\s+|Minions\s+|Allies\s+|While\s+|When\s+|If\s+|Converts?\s+|Adds\s+|Recover\s+|Energy\s+Generation|Damage\s+|Critical\s+|Elemental\s+|Physical\s+|Chaos\s+|Fire\s+|Cold\s+|Lightning\s+|Life\s+|Mana\s+|Spirit\s+|Armour\s+|Evasion\s+|Bleeding\s+|Poison\s+|Ignite\s+|Freeze\s+|Shock\s+|Chill\s+)/i;
+
+function looksLikeBaseTypeLine(
+  cleanedText: string,
+  baseTypeCategoryMap?: Map<string, { categoryId: string; categoryLabel: string }>
+): boolean {
+  const trimmed = cleanedText.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  if (CORRUPTED_UNIQUE_BASE_TYPE_RE.test(trimmed)) return false;
+  if (baseTypeCategoryMap?.has(trimmed.toLowerCase())) return true;
+  if (/[\d+%()]/.test(trimmed)) return false;
+  if (OBVIOUS_MOD_LINE_RE.test(trimmed)) return false;
+  return true;
+}
+
+function resolveDefaultVariantIndex(variants: string[]): number {
+  if (variants.length === 0) return 1;
+  // Prefer the variant explicitly named "Current" (case-insensitive) if present
+  for (let i = variants.length - 1; i >= 0; i--) {
+    if (variants[i].trim().toLowerCase() === 'current') {
+      return i + 1;
+    }
+  }
+  return variants.length;
+}
+
 /**
  * Parses a single PoB2 `src/Data/Uniques/*.lua` file containing Lua `[[ ... ]]` item blocks.
  */
@@ -592,60 +700,193 @@ export function parsePob2UniquesLua(
     const rawLines = block
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => l.length > 0);
+      .filter((l) => l.length > 0 && !l.startsWith('--'));
 
     if (rawLines.length < 2) continue;
 
-    // First two non-empty lines are Name and Base Type (skip optional leading "Rarity: UNIQUE" if ever present)
+    // Skip optional leading Rarity:/Item Class: headers if present
     let cursor = 0;
-    if (/^Rarity\s*:/i.test(rawLines[cursor])) {
+    while (
+      cursor < rawLines.length &&
+      /^(?:Rarity|Item\s+Class)\s*:/i.test(rawLines[cursor])
+    ) {
       cursor += 1;
     }
-    const name = rawLines[cursor]?.trim();
-    const baseType = rawLines[cursor + 1]?.trim();
-    if (!name || !baseType) continue;
-    cursor += 2;
+
+    // Line 1 (first non-empty non-header line) is ALWAYS the Unique item name
+    const name = rawLines[cursor]?.replace(/\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim();
+    if (!name) continue;
+
+    const bodyLines = rawLines.slice(cursor + 1);
+    if (bodyLines.length === 0) continue;
+
+    // Step A — Extract ALL `Variant:` & metadata directives across the block first,
+    // preserving exact 1-based variant numbering and locating `Implicits: <N>`.
+    type BodyLineKind = 'variant_def' | 'implicits_header' | 'metadata' | 'content';
+    interface ClassifiedLine {
+      raw: string;
+      kind: BodyLineKind;
+    }
 
     const variants: string[] = [];
+    let implicitsLineIdx = -1;
     let implicitsCount = 0;
-    let seenImplicitsHeader = false;
-    let implicitLinesRemaining = 0;
+
+    const classified: ClassifiedLine[] = bodyLines.map((line, idx) => {
+      const varDefMatch = line.match(/^Variant\s*:\s*(.+)$/i);
+      if (varDefMatch) {
+        variants.push(varDefMatch[1].trim());
+        return { raw: line, kind: 'variant_def' };
+      }
+
+      const impMatch = line.match(/^Implicits\s*:\s*(\d+)/i);
+      if (impMatch) {
+        if (implicitsLineIdx === -1) {
+          implicitsLineIdx = idx;
+          implicitsCount = Number(impMatch[1]) || 0;
+        }
+        return { raw: line, kind: 'implicits_header' };
+      }
+
+      if (isPobMetadataLine(line)) {
+        return { raw: line, kind: 'metadata' };
+      }
+
+      return { raw: line, kind: 'content' };
+    });
+
+    const totalVariants = Math.max(variants.length, 1);
+    const defaultVariant = resolveDefaultVariantIndex(variants);
+
+    // Step B — Collect single or multi-variant base type line(s) cleanly and remove them from mod lines.
+    const baseLineIndices = new Set<number>();
+    const candidateBases: Array<{ cleanedText: string; variantNumbers?: number[] }> = [];
+
+    const addBaseCandidate = (idx: number) => {
+      const { cleanedText, variantNumbers } = stripPobTagsAndExtractVariants(classified[idx].raw);
+      baseLineIndices.add(idx);
+      if (cleanedText && !CORRUPTED_UNIQUE_BASE_TYPE_RE.test(cleanedText)) {
+        candidateBases.push({ cleanedText, variantNumbers });
+      }
+    };
+
+    if (implicitsLineIdx !== -1) {
+      // Authoritative boundary: ALL content lines strictly before `Implicits: N` are base type line(s).
+      for (let i = 0; i < implicitsLineIdx; i++) {
+        if (classified[i].kind === 'content') {
+          addBaseCandidate(i);
+        }
+      }
+    } else {
+      // No `Implicits:` header: first check content lines appearing before the first directive
+      // (`Variant:`, `League:`, `Source:`, `Requires Level`, etc.).
+      const firstDirectiveIdx = classified.findIndex(
+        (c) => c.kind === 'variant_def' || c.kind === 'metadata'
+      );
+
+      if (firstDirectiveIdx > 0) {
+        for (let i = 0; i < firstDirectiveIdx; i++) {
+          if (classified[i].kind === 'content') {
+            addBaseCandidate(i);
+          }
+        }
+      }
+
+      // If directives appeared BEFORE the base type line (e.g. `Hand of Wisdom and Action` where
+      // `Variant:` + `Source:` precede `{variant:1}Furtive Wraps` / `{variant:2}Spiral Wraps`),
+      // or if there were no directives at all, collect the base line(s) starting at the first content line.
+      if (candidateBases.length === 0) {
+        const firstContentIdx = classified.findIndex((c) => c.kind === 'content');
+        if (firstContentIdx !== -1) {
+          const firstParsed = stripPobTagsAndExtractVariants(classified[firstContentIdx].raw);
+          addBaseCandidate(firstContentIdx);
+
+          if (firstParsed.variantNumbers && firstParsed.variantNumbers.length > 0) {
+            const coveredVariants = new Set<number>(firstParsed.variantNumbers);
+            for (let j = firstContentIdx + 1; j < classified.length; j++) {
+              if (classified[j].kind !== 'content') break;
+              const nextParsed = stripPobTagsAndExtractVariants(classified[j].raw);
+              if (!nextParsed.variantNumbers || nextParsed.variantNumbers.length === 0) break;
+              const overlaps = nextParsed.variantNumbers.some((v) => coveredVariants.has(v));
+              if (overlaps) break;
+              if (!looksLikeBaseTypeLine(nextParsed.cleanedText, baseTypeCategoryMap)) break;
+              addBaseCandidate(j);
+              for (const v of nextParsed.variantNumbers) {
+                coveredVariants.add(v);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Build `baseTypeByVariant` covering every variant 1..V cleanly
+    const baseTypeByVariant: Record<number, string> = {};
+    let untaggedBase = '';
+    for (const cand of candidateBases) {
+      if (cand.variantNumbers && cand.variantNumbers.length > 0) {
+        for (const v of cand.variantNumbers) {
+          if (v >= 1 && v <= totalVariants) {
+            baseTypeByVariant[v] = cand.cleanedText;
+          }
+        }
+      } else if (!untaggedBase) {
+        untaggedBase = cand.cleanedText;
+      }
+    }
+
+    for (let v = 1; v <= totalVariants; v++) {
+      if (baseTypeByVariant[v]) continue;
+      if (untaggedBase) {
+        baseTypeByVariant[v] = untaggedBase;
+        continue;
+      }
+      // Inherit from nearest preceding mapped variant (e.g. Voll's Protector tagging {variant:1} + {variant:2} on a 3-variant unique)
+      let inherited = '';
+      for (let k = v - 1; k >= 1; k--) {
+        if (baseTypeByVariant[k]) {
+          inherited = baseTypeByVariant[k];
+          break;
+        }
+      }
+      if (!inherited) {
+        for (let k = v + 1; k <= totalVariants; k++) {
+          if (baseTypeByVariant[k]) {
+            inherited = baseTypeByVariant[k];
+            break;
+          }
+        }
+      }
+      if (inherited) {
+        baseTypeByVariant[v] = inherited;
+      }
+    }
+
+    const baseType = (
+      baseTypeByVariant[defaultVariant] ||
+      untaggedBase ||
+      candidateBases[candidateBases.length - 1]?.cleanedText ||
+      ''
+    ).trim();
+
+    if (!baseType || CORRUPTED_UNIQUE_BASE_TYPE_RE.test(baseType)) continue;
+
+    // Step C — Parse remaining mod lines with `Implicits: N` section slicing (variant filtering happens in getActiveUniqueLines)
+    let implicitLinesRemaining = implicitsLineIdx !== -1 ? implicitsCount : 0;
+    const modStartIdx = implicitsLineIdx !== -1 ? implicitsLineIdx + 1 : 0;
 
     const parsedLines: UniqueStatLine[] = [];
     let lineOrdinal = 0;
 
-    for (let i = cursor; i < rawLines.length; i++) {
-      const line = rawLines[i];
+    for (let i = modStartIdx; i < classified.length; i++) {
+      if (classified[i].kind !== 'content') continue;
+      if (baseLineIndices.has(i)) continue;
 
-      // Variant definition line: `Variant: Pre 0.2.0`
-      const varDefMatch = line.match(/^Variant\s*:\s*(.+)$/i);
-      if (varDefMatch) {
-        variants.push(varDefMatch[1].trim());
-        continue;
-      }
-
-      // Implicits count header: `Implicits: 1`
-      const impMatch = line.match(/^Implicits\s*:\s*(\d+)/i);
-      if (impMatch) {
-        implicitsCount = Number(impMatch[1]) || 0;
-        implicitLinesRemaining = implicitsCount;
-        seenImplicitsHeader = true;
-        continue;
-      }
-
-      // Skip all other PoB metadata lines
-      if (METADATA_LINE_RE.test(line) || STANDALONE_METADATA_RE.test(line)) {
-        continue;
-      }
-
-      // Skip Lua comment lines inside blocks if any
-      if (line.startsWith('--')) continue;
-
-      const { cleanedText, variantNumbers } = stripPobTagsAndExtractVariants(line);
+      const { cleanedText, variantNumbers } = stripPobTagsAndExtractVariants(classified[i].raw);
       if (!cleanedText) continue;
 
       const section: 'implicit' | 'explicit' =
-        seenImplicitsHeader && implicitLinesRemaining > 0 ? 'implicit' : 'explicit';
+        implicitsLineIdx !== -1 && implicitLinesRemaining > 0 ? 'implicit' : 'explicit';
       if (section === 'implicit') {
         implicitLinesRemaining -= 1;
       }
@@ -682,12 +923,11 @@ export function parsePob2UniquesLua(
       baseTypeCategoryMap
     );
 
-    const defaultVariant = variants.length > 0 ? variants.length : 1;
-
     results.push({
       id: makeUniqueItemId(name, baseType),
       name,
       baseType,
+      baseTypeByVariant,
       categoryId,
       categoryLabel,
       sourceFile,

@@ -190,11 +190,15 @@ import {
   buildBaseTypeCategoryMap,
   buildCategoryBaseModLookup,
   buildUniqueNameIndex,
+  countCorruptedUniqueBaseTypes,
   detectUniqueStatDefaultDirection,
   extractUniqueStatRange,
   formatFixedUniqueLineDisplay,
+  getActiveUniqueBaseType,
   getActiveUniqueLines,
   getUniqueStatMappingKey,
+  hasCorruptedUniqueBaseTypes,
+  isCorruptedUniqueBaseType,
   isForcedFixedUniqueLine,
   parsePob2UniquesLua,
   resolveUniqueStatTradeId,
@@ -4089,8 +4093,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.022 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.022');
+  // 3. APP_VERSION bumped to 1.023 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.023');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5586,7 +5590,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 7);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 8);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7539,7 +7543,7 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
 });
 
 test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v7', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 7);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 8);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -9561,6 +9565,263 @@ test('v1.022 generateDefaultPresetMeta: Unique mode (%, Any Roll, Vaal, Mult/REQ
   assert.ok(longMeta.defaultName.endsWith('(88%+, Vaal)'));
   assert.ok(longMeta.defaultNote.length <= MAX_DEFAULT_PRESET_NOTE_LENGTH);
 });
+
+test('v1.023 PoB2 Unique parser: Variant-before-baseType, multi-base {variant:...}, Trade query.type guard, and corrupted cache migration', () => {
+  const realWorldLua = `
+[[
+Hand of Wisdom and Action
+Variant: Pre 0.2.0
+Variant: Current
+Source: Drops from unique{Xesht, We That Are One} in normal{Twisted Domain}
+{variant:1}Furtive Wraps
+{variant:2}Spiral Wraps
++(15-25) to Dexterity
++(15-25) to Intelligence
+{variant:1}3% increased Attack Speed per 20 Dexterity
+{variant:2}1% increased Attack Speed per 20 Dexterity
+Adds 1 to 10 Lightning Damage to Attacks per 20 Intelligence
+]],[[
+Oaksworn
+Variant: Pre 0.2.0
+Variant: Pre 0.3.0
+Variant: Current
+Sigil Crest Shield
+Implicits: 1
+Grants Skill: Raise Shield
+{variant:1,2}(40-60)% increased Block chance
+{variant:3}(20-30)% increased Block chance
+(80-120)% increased Armour and Energy Shield
+{variant:1}+50 to Spirit
++(17-23)% to Chaos Resistance
+{variant:2,3}50% increased Life Regeneration rate
+]],[[
+Pillar of the Caged God
+Variant: Pre 0.2.0
+Variant: Current
+Long Quarterstaff
+Implicits: 1
+16% increased Melee Strike Range with this weapon
+{variant:1}2% increased Area of Effect for Attacks per 10 Intelligence
+{variant:2}1% increased Area of Effect for Attacks per 10 Intelligence
+{variant:1}2% increased Attack Speed per 10 Dexterity
+{variant:2}1% increased Attack Speed per 10 Dexterity
+10% increased Weapon Damage per 10 Strength
+]],[[
+Seeing Stars
+{variant:1,2}Plated Mace
+{variant:3}Marching Mace
+Variant: Pre 0.1.1
+Variant: Pre 0.4.0
+Variant: Current
+{variant:1}Adds (9-12) to (18-22) Cold Damage
+{variant:2}Adds (12-16) to (22-25) Cold Damage
+{variant:3}Adds (24-31) to (36-46) Cold Damage
+(10-20)% increased Attack Speed
+Energy Generation is doubled
+]],[[
+The Surrender
+{variant:1}Stone Tower Shield
+{variant:2}Vaal Tower Shield
+Variant: Pre 0.4.0
+Variant: Current
+Implicits: 1
+Grants Skill: Raise Shield
+(40-60)% increased Block chance
+(150-200)% increased Armour
++(150-200) to Stun Threshold
+Recover 4% of maximum Life when you Block
+]],[[
+Voll's Protector
+{variant:1}Ironclad Vestments
+{variant:2}Plated Vestments
+Variant: Pre 0.1.1
+Variant: Pre 0.4.0
+Variant: Current
+{variant:1}(100-150)% increased Armour and Energy Shield
+{variant:2}(150-200)% increased Armour and Energy Shield
+25% reduced maximum Mana
+{variant:2,3}+(13-17)% to Chaos Resistance
+25% chance to gain a Power Charge on Critical Hit
+]],[[
+Goregirdle
+Plate Belt
+Variant: Pre 0.5.0
+Variant: Current
+Implicits: 3
+{variant:2}+(140-180) to Armour
+{variant:1}+(100-140) to Armour
+Has (1-3) Charm Slot
++(20-30) to Strength
+Defend with 200% of Armour
+]],[[
+Current Not Last Test
+Variant: Current
+Variant: Legacy Alt
+Gold Ring
+Implicits: 0
++(10-20) to maximum Life
+]]
+`;
+
+  const parsed = parsePob2UniquesLua(realWorldLua, 'special.lua');
+  assert.equal(parsed.length, 8);
+  assert.equal(countCorruptedUniqueBaseTypes(parsed), 0);
+  assert.equal(hasCorruptedUniqueBaseTypes(parsed), false);
+
+  // 1. Hand of Wisdom and Action: Variant: on line 2 + Source: + multi-base without Implicits:
+  const howa = parsed.find((u) => u.name === 'Hand of Wisdom and Action')!;
+  assert.ok(howa);
+  assert.deepEqual(howa.variants, ['Pre 0.2.0', 'Current']);
+  assert.equal(howa.defaultVariant, 2);
+  assert.equal(howa.baseType, 'Spiral Wraps');
+  assert.deepEqual(howa.baseTypeByVariant, { 1: 'Furtive Wraps', 2: 'Spiral Wraps' });
+  assert.equal(getActiveUniqueBaseType(howa, 1), 'Furtive Wraps');
+  assert.equal(getActiveUniqueBaseType(howa, 2), 'Spiral Wraps');
+  assert.equal(howa.categoryId, 'armour.gloves');
+  const howaV2 = getActiveUniqueLines(howa, 2);
+  assert.equal(howaV2.rollableExplicits.length, 2);
+  assert.ok(howaV2.fixedLines.every((l) => !/Wraps/i.test(l.rawText)));
+  assert.ok(howaV2.fixedLines.some((l) => l.rawText.includes('1% increased Attack Speed per 20 Dexterity')));
+  const howaV1 = getActiveUniqueLines(howa, 1);
+  assert.ok(howaV1.fixedLines.some((l) => l.rawText.includes('3% increased Attack Speed per 20 Dexterity')));
+
+  // 2. Oaksworn: 3 variants before baseType + Implicits: 1
+  const oak = parsed.find((u) => u.name === 'Oaksworn')!;
+  assert.deepEqual(oak.variants, ['Pre 0.2.0', 'Pre 0.3.0', 'Current']);
+  assert.equal(oak.defaultVariant, 3);
+  assert.equal(oak.baseType, 'Sigil Crest Shield');
+  assert.equal(oak.categoryId, 'armour.shield');
+  const oakV3 = getActiveUniqueLines(oak, 3);
+  assert.equal(oakV3.rollableExplicits.length, 3);
+  assert.ok(oakV3.fixedLines.every((l) => !/Sigil Crest Shield/i.test(l.rawText)));
+
+  // 3. Pillar of the Caged God: 2 variants before baseType + Implicits: 1
+  const pillar = parsed.find((u) => u.name === 'Pillar of the Caged God')!;
+  assert.deepEqual(pillar.variants, ['Pre 0.2.0', 'Current']);
+  assert.equal(pillar.defaultVariant, 2);
+  assert.equal(pillar.baseType, 'Long Quarterstaff');
+  assert.equal(pillar.categoryId, 'weapon.warstaff');
+
+  // 4. Seeing Stars: {variant:1,2}Plated Mace + {variant:3}Marching Mace
+  const stars = parsed.find((u) => u.name === 'Seeing Stars')!;
+  assert.deepEqual(stars.variants, ['Pre 0.1.1', 'Pre 0.4.0', 'Current']);
+  assert.equal(stars.defaultVariant, 3);
+  assert.equal(stars.baseType, 'Marching Mace');
+  assert.deepEqual(stars.baseTypeByVariant, {
+    1: 'Plated Mace',
+    2: 'Plated Mace',
+    3: 'Marching Mace',
+  });
+  assert.equal(getActiveUniqueBaseType(stars, 1), 'Plated Mace');
+  assert.equal(getActiveUniqueBaseType(stars, 3), 'Marching Mace');
+  assert.ok(getActiveUniqueLines(stars, 3).fixedLines.every((l) => !/Mace/i.test(l.rawText)));
+
+  // 5. The Surrender: {variant:1}Stone Tower Shield + {variant:2}Vaal Tower Shield + Implicits: 1
+  const surrender = parsed.find((u) => u.name === 'The Surrender')!;
+  assert.equal(surrender.baseType, 'Vaal Tower Shield');
+  assert.deepEqual(surrender.baseTypeByVariant, {
+    1: 'Stone Tower Shield',
+    2: 'Vaal Tower Shield',
+  });
+  assert.equal(getActiveUniqueBaseType(surrender, 1), 'Stone Tower Shield');
+  assert.equal(getActiveUniqueLines(surrender, 2).rollableExplicits.length, 3);
+
+  // 6. Voll's Protector: 3 variants where PoB2 tagged {variant:1} and {variant:2} -> variant 3 inherits Plated Vestments
+  const volls = parsed.find((u) => u.name === "Voll's Protector")!;
+  assert.equal(volls.defaultVariant, 3);
+  assert.equal(volls.baseType, 'Plated Vestments');
+  assert.deepEqual(volls.baseTypeByVariant, {
+    1: 'Ironclad Vestments',
+    2: 'Plated Vestments',
+    3: 'Plated Vestments',
+  });
+
+  // 7. Goregirdle: variant-aware Implicits: 3 slicing
+  const gore = parsed.find((u) => u.name === 'Goregirdle')!;
+  const goreV2 = getActiveUniqueLines(gore, 2);
+  assert.equal(goreV2.rollableImplicits.length, 2);
+  assert.ok(goreV2.rollableImplicits.some((l) => l.rawText === '+(140-180) to Armour'));
+  assert.equal(goreV2.rollableExplicits.length, 1);
+  const goreV1 = getActiveUniqueLines(gore, 1);
+  assert.equal(goreV1.rollableImplicits.length, 2);
+  assert.ok(goreV1.rollableImplicits.some((l) => l.rawText === '+(100-140) to Armour'));
+
+  // 8. "Current" variant takes priority even if not last
+  const currentFirst = parsed.find((u) => u.name === 'Current Not Last Test')!;
+  assert.equal(currentFirst.defaultVariant, 1);
+
+  // 9. Defensive PoE 2 Trade payload guard: omit query.type when baseType matches /[:{}]/ or is empty
+  const starterDb = createStarterDatabase();
+  const glovesCat = starterDb.categories.find((c) => c.id === 'armour.gloves')!;
+
+  const cleanPayload = buildTradePayload({
+    category: glovesCat,
+    uniqueName: 'Hand of Wisdom and Action',
+    baseType: 'Spiral Wraps',
+    allowSignedWeights: true,
+    weightedFilters: [],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, rarity: 'unique' },
+  });
+  assert.equal(cleanPayload.query.name, 'Hand of Wisdom and Action');
+  assert.equal(cleanPayload.query.type, 'Spiral Wraps');
+  assert.equal(cleanPayload.query.filters.type_filters.filters.rarity?.option, 'unique');
+
+  const corruptedColonPayload = buildTradePayload({
+    category: glovesCat,
+    uniqueName: 'Hand of Wisdom and Action',
+    baseType: 'Variant: Pre 0.2.0',
+    allowSignedWeights: true,
+    weightedFilters: [],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, rarity: 'unique' },
+  });
+  assert.equal(corruptedColonPayload.query.name, 'Hand of Wisdom and Action');
+  assert.equal(corruptedColonPayload.query.type, undefined);
+  assert.equal(corruptedColonPayload.query.filters.type_filters.filters.rarity?.option, 'unique');
+
+  const corruptedBracesPayload = buildTradePayload({
+    category: glovesCat,
+    uniqueName: 'The Surrender',
+    baseType: '{variant:1}Stone Tower Shield',
+    allowSignedWeights: true,
+    weightedFilters: [],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, rarity: 'unique' },
+  });
+  assert.equal(corruptedBracesPayload.query.type, undefined);
+
+  // 10. Startup corrupted-base detector triggers automatic background re-parse even on current schema version
+  assert.equal(isCorruptedUniqueBaseType('Variant: Pre 0.2.0'), true);
+  assert.equal(isCorruptedUniqueBaseType('{variant:1}Stone Tower Shield'), true);
+  assert.equal(isCorruptedUniqueBaseType('Spiral Wraps'), false);
+
+  const corruptedCachedDb: ModDatabase = {
+    ...starterDb,
+    source: 'repoe',
+    version: CURRENT_REPOE_SCHEMA_VERSION,
+    uniques: [
+      ...parsed,
+      {
+        ...howa,
+        id: 'hand of wisdom and action::variant: pre 0.2.0',
+        baseType: 'Variant: Pre 0.2.0',
+      },
+    ],
+  };
+  assert.equal(countCorruptedUniqueBaseTypes(corruptedCachedDb.uniques), 1);
+  assert.equal(databaseNeedsBaseTypesMigration(corruptedCachedDb), true);
+
+  const cleanCachedDb: ModDatabase = {
+    ...starterDb,
+    source: 'repoe',
+    version: CURRENT_REPOE_SCHEMA_VERSION,
+    uniques: parsed,
+  };
+  assert.equal(countCorruptedUniqueBaseTypes(cleanCachedDb.uniques), 0);
+  assert.equal(databaseNeedsBaseTypesMigration(cleanCachedDb), false);
+});
+
 
 
 
