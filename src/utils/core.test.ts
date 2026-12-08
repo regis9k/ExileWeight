@@ -189,14 +189,25 @@ import {
 import {
   buildBaseTypeCategoryMap,
   buildCategoryBaseModLookup,
+  buildUniqueNameIndex,
   detectUniqueStatDefaultDirection,
   extractUniqueStatRange,
+  formatFixedUniqueLineDisplay,
   getActiveUniqueLines,
   getUniqueStatMappingKey,
+  isForcedFixedUniqueLine,
   parsePob2UniquesLua,
   resolveUniqueStatTradeId,
 } from './uniqueParser';
 import { calculateUniqueDeltaWeights } from './uniqueMath';
+import {
+  buildUniqueLoadPlan,
+  calculateUniqueStatPerfectionPct,
+  computeUniqueUpgradeTargetPct,
+  evaluatePastedUnique,
+  looksLikePoe2UniqueText,
+  parsePastedUniqueItem,
+} from './uniqueClipboardParser';
 import type { ModDatabase, PresetFolder, SavedPreset, TradeStatEntry } from '../types/poe2';
 import { CustomEssenceMod, ModDefinition } from '../types/poe2';
 
@@ -4072,8 +4083,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.020 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.020');
+  // 3. APP_VERSION bumped to 1.021 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.021');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5569,7 +5580,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 6);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 7);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7521,8 +7532,8 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
   assert.equal(decoded!.filters.sort, 'ar_desc');
 });
 
-test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v6', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 6);
+test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v7', () => {
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 7);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -9025,6 +9036,308 @@ test('v1.020 Unique Mode Persistence: Presets, Backup JSON, Share Setup (#s=...)
     }),
     false
   );
+});
+
+test('v1.021 Grants Skill & Unscalable Value strictly classified as FIXED / UNSCALABLE STATS (fresh parse + cached defensive guard)', () => {
+  assert.equal(isForcedFixedUniqueLine('Grants Skill: Level (1-20) Crushing Fear'), true);
+  assert.equal(isForcedFixedUniqueLine('grants skill: level 19 Blink'), true);
+  assert.equal(isForcedFixedUniqueLine('100% increased Attribute Requirements — Unscalable Value'), true);
+  assert.equal(isForcedFixedUniqueLine('(200-300)% increased Evasion Rating'), false);
+
+  assert.equal(
+    formatFixedUniqueLineDisplay('Grants Skill: Level (1-20) Crushing Fear'),
+    'Grants Skill: Level 1–20 Crushing Fear (scales with ilvl)'
+  );
+
+  // Direct extractUniqueStatRange never treats Grants Skill (1-20) as rollable
+  const gsRange = extractUniqueStatRange('Grants Skill: Level (1-20) Crushing Fear');
+  assert.equal(gsRange.isFixed, true);
+  assert.equal(gsRange.min, undefined);
+  assert.equal(gsRange.max, undefined);
+
+  // Full Lua parse puts Grants Skill & Unscalable Value in fixedLines only
+  const lua = `
+[[
+Horror's Flight
+Spined Bracers
+Implicits: 1
+Grants Skill: Level (1-20) Crushing Fear
+(200-300)% increased Evasion Rating
++(13-23) to Dexterity
+Adds (19-23) to (31-37) Chaos Damage to Attacks
+(10-20)% increased Attack Speed
++25 to Spirit — Unscalable Value
+Cannot be Poisoned
+]]
+`;
+  const parsed = parsePob2UniquesLua(lua, 'gloves.lua');
+  assert.equal(parsed.length, 1);
+  const active = getActiveUniqueLines(parsed[0]);
+  assert.equal(active.rollableImplicits.length, 0);
+  assert.equal(active.rollableExplicits.length, 4);
+  assert.equal(active.fixedLines.length, 3);
+  assert.ok(
+    active.fixedLines.some(
+      (l) => l.rawText === 'Grants Skill: Level 1–20 Crushing Fear (scales with ilvl)'
+    )
+  );
+  assert.ok(active.fixedLines.some((l) => l.rawText.includes('Unscalable Value')));
+
+  // Defensive hydration guard: stale v1.020 IndexedDB record where Grants Skill was cached with isFixed: false
+  const staleCachedUnique = {
+    ...parsed[0],
+    lines: [
+      {
+        id: 'imp::0::grants skill: level # crushing fear',
+        rawText: 'Grants Skill: Level (1-20) Crushing Fear',
+        normalizedTemplate: 'Grants Skill: Level # Crushing Fear',
+        section: 'implicit' as const,
+        isFixed: false,
+        isDualRange: false,
+        min: 1,
+        max: 20,
+        defaultDirection: 'up' as const,
+      },
+      ...parsed[0].lines.filter((l) => !l.isFixed),
+    ],
+  };
+  const defended = getActiveUniqueLines(staleCachedUnique);
+  assert.equal(defended.rollableImplicits.length, 0);
+  assert.equal(defended.rollableExplicits.length, 4);
+  assert.equal(defended.fixedLines.length, 1);
+  assert.equal(
+    defended.fixedLines[0].rawText,
+    'Grants Skill: Level 1–20 Crushing Fear (scales with ilvl)'
+  );
+  assert.equal(defended.fixedLines[0].min, undefined);
+});
+
+test('v1.021 Unique Clipboard Parser: Format C raw PoE 2 Trade text, Format A/B Ctrl+Alt+C, dual damage avg, and Day-1 new-league fallback', () => {
+  const starterDb = createStarterDatabase();
+  const uniqueIndex = buildUniqueNameIndex(starterDb.uniques);
+  const statIndex = buildStatLookupIndex(starterDb.tradeStats);
+
+  // 1. Format C — Raw highlighted PoE 2 Trade Website text (NO Rarity:, NO --------, NO (min-max))
+  const tradeWebsiteText = `
+Horror's Flight
+Spined Bracers
+Gloves
+Evasion Rating: 556 (augmented)
+Requires: Level 58, 82 Dex
+Item Level: 79
+Grants Skill: Level 19 Crushing Fear
+271% increased Evasion Rating
++18 to Dexterity
+Adds 21 to 36 Chaos Damage to Attacks
+16% increased Attack Speed
+Cannot be Poisoned
+~price 10 exalted
+Evasion556
+`;
+  assert.equal(looksLikePoe2UniqueText(tradeWebsiteText, uniqueIndex), true);
+  assert.equal(looksLikePoe2UniqueText('Rarity: Rare\nGrim Grip\nStocky Mitts', uniqueIndex), false);
+
+  const parsedTrade = parsePastedUniqueItem({
+    rawText: tradeWebsiteText,
+    database: starterDb,
+    uniqueNameIndex: uniqueIndex,
+    manualMappings: {},
+    statLookupIndex: statIndex,
+  });
+
+  assert.equal(parsedTrade.isUnique, true);
+  assert.equal(parsedTrade.source, 'trade_text');
+  assert.equal(parsedTrade.itemName, "Horror's Flight");
+  assert.equal(parsedTrade.baseType, 'Spined Bracers');
+  assert.equal(parsedTrade.itemLevel, 79);
+  assert.equal(parsedTrade.matchedStats.length, 4);
+  assert.ok(parsedTrade.matchedStats.every((s) => s.matched));
+
+  // Verify exact stat perfection %:
+  // 271 in [200, 300] -> 71.0%
+  // +18 in [13, 23] -> 50.0%
+  // Adds 21 to 36 (avg 28.5) in [25, 30] -> 70.0%
+  // 16 in [10, 20] -> 60.0%
+  // Average = (71 + 50 + 70 + 60) / 4 = 62.75 -> 62.8%
+  const standaloneEval = evaluatePastedUnique({
+    parsed: parsedTrade,
+    activeItemMode: 'rare',
+    activeUnique: null,
+    activeSelectedStats: [],
+    activeDeltaCalc: null,
+  });
+  assert.equal(standaloneEval.matchesActiveSetup, false);
+  assert.equal(standaloneEval.overallPerfectionPct, 62.8);
+  assert.equal(standaloneEval.rows[0].statPerfectionPct, 71);
+  assert.equal(standaloneEval.rows[1].statPerfectionPct, 50);
+  assert.equal(standaloneEval.rows[2].statPerfectionPct, 70);
+  assert.equal(standaloneEval.rows[3].statPerfectionPct, 60);
+
+  // 2. Format B — In-Game Ctrl+Alt+C with descriptor headers, inline ranges, (rune), (enchant), Corrupted, flavor text
+  const inGameAltText = `Item Class: Gloves
+Rarity: Unique
+Horror's Flight
+Spined Bracers
+--------
+Quality: +20% (augmented)
+Evasion Rating: 612 (augmented)
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Enchant Modifier }
++12% to Fire Resistance (enchant)
+--------
+{ Rune }
++25 to maximum Life (rune)
+--------
+{ Implicit Modifier }
+Grants Skill: Level 19 Crushing Fear
+--------
+{ Unique Modifier — Evasion }
+271(200-300)% increased Evasion Rating
+{ Unique Modifier — Attribute }
++23(13-23) to Dexterity
+{ Unique Modifier — Damage, Chaos, Attack }
+Adds 23(19-23) to 33(31-37) Chaos Damage to Attacks
+{ Unique Modifier — Attack, Speed }
+18(10-20)% increased Attack Speed
+Cannot be Poisoned
+--------
+Fear does not dull the blade; it sharpens the hand.
+--------
+Corrupted`;
+
+  const parsedInGame = parsePastedUniqueItem({
+    rawText: inGameAltText,
+    database: starterDb,
+    uniqueNameIndex: uniqueIndex,
+    manualMappings: {},
+    statLookupIndex: statIndex,
+  });
+  assert.equal(parsedInGame.isUnique, true);
+  assert.equal(parsedInGame.source, 'ingame');
+  assert.equal(parsedInGame.isCorrupted, true);
+  assert.equal(parsedInGame.sockets, 2);
+  assert.equal(parsedInGame.detectedVaalImplicits.length, 1);
+  assert.equal(parsedInGame.matchedStats.length, 4);
+  const chaosMatch = parsedInGame.matchedStats.find((m) =>
+    m.statLine.normalizedTemplate.includes('Chaos Damage')
+  )!;
+  assert.equal(chaosMatch.rolledValue, 28);
+  assert.equal(chaosMatch.min, 25);
+  assert.equal(chaosMatch.max, 30);
+  assert.equal(calculateUniqueStatPerfectionPct(28, 25, 30, 'up'), 60);
+  assert.ok(parsedInGame.ignoredLines.some((l) => l.reason === 'rune'));
+
+  // 3. Active Setup Benchmark (matching Horror's Flight with REQ pass/fail & Passes/Fails Setup)
+  const horrors = (starterDb.uniques ?? []).find((u) => u.name === "Horror's Flight")!;
+  const activeLines = getActiveUniqueLines(horrors);
+  const catBaseLookup = buildCategoryBaseModLookup(starterDb.modsByCategory[horrors.categoryId]);
+  const resolvedMap = new Map(
+    activeLines.rollableExplicits.map((s) => [
+      s.id,
+      resolveUniqueStatTradeId(s, horrors.categoryId, catBaseLookup, statIndex, {}),
+    ])
+  );
+  const selectedStats = activeLines.rollableExplicits.map((s, idx) => ({
+    statLineId: s.id,
+    multiplier: idx === 3 ? 2.0 : 1.0,
+    direction: s.defaultDirection,
+    required: idx === 3,
+    reqValue: idx === 3 ? '17' : '',
+  }));
+  const deltaCalc = calculateUniqueDeltaWeights({
+    rollableStats: activeLines.rollableExplicits,
+    selectedStatMap: new Map(selectedStats.map((s) => [s.statLineId, s])),
+    resolvedStatByLineId: resolvedMap,
+    vaalMods: [],
+    selectedVaalMods: [],
+    vaalCountGroupMins: {},
+    vaalStatIdByModId: new Map(),
+    maxIlvl: 85,
+    vmaxOverrides: {},
+    perfectionPct: 75,
+    manualMinOverride: '',
+    isMinCleared: false,
+  });
+
+  const evalPass = evaluatePastedUnique({
+    parsed: parsedInGame,
+    activeItemMode: 'unique',
+    activeUnique: horrors,
+    activeSelectedStats: selectedStats,
+    activeDeltaCalc: deltaCalc,
+  });
+  assert.equal(evalPass.matchesActiveSetup, true);
+  assert.equal(evalPass.passesSetup, true);
+  assert.equal(evalPass.failedReqCount, 0);
+
+  const evalFail = evaluatePastedUnique({
+    parsed: parsedTrade,
+    activeItemMode: 'unique',
+    activeUnique: horrors,
+    activeSelectedStats: selectedStats,
+    activeDeltaCalc: deltaCalc,
+  });
+  assert.equal(evalFail.matchesActiveSetup, true);
+  assert.equal(evalFail.passesSetup, false);
+  assert.equal(evalFail.failedReqCount, 1);
+
+  // 4. Downside direction math & Tab 2 Upgrade target clamping (<= 100%)
+  assert.equal(calculateUniqueStatPerfectionPct(6, 5, 15, 'down'), 90);
+  assert.equal(calculateUniqueStatPerfectionPct(14, 5, 15, 'down'), 10);
+  assert.equal(calculateUniqueStatPerfectionPct(320, 200, 300, 'up'), 120);
+  assert.equal(computeUniqueUpgradeTargetPct(94.2, 15), 100);
+  assert.equal(computeUniqueUpgradeTargetPct(62.8, 10), 73);
+
+  const loadPlan = buildUniqueLoadPlan({
+    parsed: parsedTrade,
+    overrides: {
+      [activeLines.rollableExplicits[0].id]: { checked: true, multiplier: 2 },
+      [activeLines.rollableExplicits[1].id]: { checked: false, multiplier: 1 },
+    },
+    targetPerfectionPct: 80,
+  });
+  assert.ok(loadPlan);
+  assert.equal(loadPlan!.checkedCount, 3);
+  assert.equal(loadPlan!.currentWeightedPerfectionPct, 68);
+  assert.equal(loadPlan!.targetPerfectionPct, 80);
+
+  // 5. Day-1 New-League Fallback (unseen Unique with Ctrl+Alt+C inline ranges)
+  const day1Text = `Item Class: Gloves
+Rarity: Unique
+Chronomancer's Grasp
+Expert Riveted Mitts
+--------
+Item Level: 84
+--------
+{ Unique Modifier }
++88(60-100) to maximum Life
+16(10-20)% increased Attack Speed
++31(20-40)% to Fire Resistance
+--------
+Time bends to those who seize it.`;
+
+  assert.equal(looksLikePoe2UniqueText(day1Text, uniqueIndex), true);
+  const parsedDay1 = parsePastedUniqueItem({
+    rawText: day1Text,
+    database: starterDb,
+    uniqueNameIndex: uniqueIndex,
+    manualMappings: {},
+    statLookupIndex: statIndex,
+  });
+  assert.equal(parsedDay1.isUnique, true);
+  assert.equal(parsedDay1.source, 'day1_fallback');
+  assert.equal(parsedDay1.isDay1Synthetic, true);
+  assert.equal(parsedDay1.unique?.name, "Chronomancer's Grasp");
+  assert.equal(parsedDay1.categoryId, 'armour.gloves');
+  assert.equal(parsedDay1.matchedStats.length, 3);
+  assert.equal(parsedDay1.fixedLines.length, 0);
+  assert.ok(parsedDay1.matchedStats[0].tradeStat.statId);
+  assert.ok(parsedDay1.matchedStats[1].tradeStat.statId);
+  assert.equal(parsedDay1.matchedStats[0].min, 60);
+  assert.equal(parsedDay1.matchedStats[0].max, 100);
 });
 
 

@@ -294,11 +294,82 @@ interface ExtractedRangeInfo {
 const NUM_RE = '-?\\d+(?:\\.\\d+)?';
 const PAREN_RANGE_INNER = `(${NUM_RE})\\s*(?:-|to)\\s*(${NUM_RE})`;
 
+const GRANTS_SKILL_LINE_RE = /^Grants\s+Skill\s*:/i;
+const UNSCALABLE_VALUE_TAG_RE = /(?:[—–-]|\s)\s*Unscalable\s+Value\b/i;
+
+/**
+ * Returns true for PoB2 / PoE 2 Unique stat lines that MUST ALWAYS be classified as
+ * `FIXED / UNSCALABLE STATS` even if they contain parenthesized ranges like `(1-20)`:
+ *  - `Grants Skill: Level (1-20) ...` (scales with item level, never Divine-rollable)
+ *  - Any line tagged `— Unscalable Value` / `- Unscalable Value`
+ */
+export function isForcedFixedUniqueLine(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return GRANTS_SKILL_LINE_RE.test(trimmed) || UNSCALABLE_VALUE_TAG_RE.test(trimmed);
+}
+
+/**
+ * Formats forced-fixed / unscalable lines cleanly for display inside `FIXED / UNSCALABLE STATS`.
+ * E.g. `Grants Skill: Level (1-20) Crushing Fear` ->
+ *      `Grants Skill: Level 1–20 Crushing Fear (scales with ilvl)`
+ */
+export function formatFixedUniqueLineDisplay(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (GRANTS_SKILL_LINE_RE.test(trimmed)) {
+    const rangeRe = new RegExp(`\\(${PAREN_RANGE_INNER}\\)`, 'i');
+    if (rangeRe.test(trimmed)) {
+      const replaced = trimmed.replace(rangeRe, '$1–$2').replace(/\s+/g, ' ').trim();
+      return /\(scales with ilvl\)/i.test(replaced) ? replaced : `${replaced} (scales with ilvl)`;
+    }
+    return trimmed;
+  }
+  return trimmed;
+}
+
+/**
+ * Normalizes a Unique item name for O(1) case- and apostrophe-insensitive lookup.
+ */
+export function normalizeUniqueNameKey(name: string): string {
+  return name
+    .trim()
+    .replace(/[\u2018\u2019\u02BC`]/g, "'")
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Builds an O(1) lookup Map from normalized Unique name -> UniqueItemRecord.
+ */
+export function buildUniqueNameIndex(
+  uniques: UniqueItemRecord[] | undefined
+): Map<string, UniqueItemRecord> {
+  const map = new Map<string, UniqueItemRecord>();
+  if (!uniques || uniques.length === 0) return map;
+  for (const u of uniques) {
+    const key = normalizeUniqueNameKey(u.name);
+    if (key && !map.has(key)) {
+      map.set(key, u);
+    }
+  }
+  return map;
+}
+
 /**
  * Extracts roll range(s) and normalized Trade-matchable template from a single cleaned PoB2 stat line.
  */
 export function extractUniqueStatRange(cleanedText: string): ExtractedRangeInfo {
   const trimmed = cleanedText.trim();
+
+  // 0. Forced fixed / unscalable lines (`Grants Skill: Level (1-20) ...`, `— Unscalable Value`)
+  if (isForcedFixedUniqueLine(trimmed)) {
+    return {
+      normalizedTemplate: formatFixedUniqueLineDisplay(trimmed),
+      isFixed: true,
+      isDualRange: false,
+      hasNegativeLeadingRange: false,
+    };
+  }
 
   // 1. Dual-range flat damage lines:
   //    - Adds (a-b) to (c-d) ...
@@ -580,6 +651,9 @@ export function parsePob2UniquesLua(
       }
 
       const rangeInfo = extractUniqueStatRange(cleanedText);
+      const displayRawText = rangeInfo.isFixed
+        ? formatFixedUniqueLineDisplay(cleanedText)
+        : cleanedText;
       const defaultDirection = rangeInfo.isFixed
         ? 'up'
         : detectUniqueStatDefaultDirection(cleanedText, rangeInfo.hasNegativeLeadingRange);
@@ -589,7 +663,7 @@ export function parsePob2UniquesLua(
 
       parsedLines.push({
         id: statLineId,
-        rawText: cleanedText,
+        rawText: displayRawText,
         normalizedTemplate: rangeInfo.normalizedTemplate,
         section,
         ...(variantNumbers ? { variantNumbers } : {}),
@@ -680,8 +754,21 @@ export function getActiveUniqueLines(
     ) {
       continue;
     }
-    if (line.isFixed) {
-      fixedLines.push(line);
+    if (line.isFixed || isForcedFixedUniqueLine(line.rawText)) {
+      const formattedRaw = formatFixedUniqueLineDisplay(line.rawText);
+      if (line.isFixed && formattedRaw === line.rawText && line.min === undefined && line.max === undefined) {
+        fixedLines.push(line);
+      } else {
+        fixedLines.push({
+          ...line,
+          rawText: formattedRaw,
+          isFixed: true,
+          isDualRange: false,
+          min: undefined,
+          max: undefined,
+          rawRanges: undefined,
+        });
+      }
     } else if (line.section === 'implicit') {
       rollableImplicits.push(line);
     } else {

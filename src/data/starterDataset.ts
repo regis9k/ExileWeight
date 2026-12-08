@@ -981,7 +981,8 @@ const STARTER_UNIQUES_LUA = `
 [[
 Horror's Flight
 Spined Bracers
-Implicits: 0
+Implicits: 1
+Grants Skill: Level (1-20) Crushing Fear
 (200-300)% increased Evasion Rating
 +(13-23) to Dexterity
 Adds (19-23) to (31-37) Chaos Damage to Attacks

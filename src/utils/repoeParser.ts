@@ -34,7 +34,7 @@ import {
 } from './statMatcher';
 import { parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 6;
+export const CURRENT_REPOE_SCHEMA_VERSION = 7;
 
 type RepoePropValue = number | { min?: number; max?: number };
 

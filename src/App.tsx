@@ -175,8 +175,13 @@ import {
 } from './utils/holisticEngine';
 import { calculateUniqueDeltaWeights } from './utils/uniqueMath';
 import {
+  UniqueLoadPlan,
+  looksLikePoe2UniqueText,
+} from './utils/uniqueClipboardParser';
+import {
   ResolvedUniqueStatTradeResult,
   buildCategoryBaseModLookup,
+  buildUniqueNameIndex,
   getActiveUniqueLines,
   getUniqueStatMappingKey,
   resolveUniqueStatTradeId,
@@ -310,6 +315,7 @@ export default function App() {
   }));
 
   // Unique Items Mode State (isolated from Rare / Craft working state)
+  const [customDay1Uniques, setCustomDay1Uniques] = useState<UniqueItemRecord[]>([]);
   const [selectedUniqueId, setSelectedUniqueId] = useState<string>('');
   const [selectedUniqueVariant, setSelectedUniqueVariant] = useState<number>(1);
   const [selectedUniqueStats, setSelectedUniqueStats] = useState<SelectedUniqueStatConfig[]>([]);
@@ -323,6 +329,7 @@ export default function App() {
     league: initialBootstrap.initialLeague,
     rarity: 'unique',
   }));
+  const uniqueNameIndexRef = useRef<Map<string, UniqueItemRecord>>(new Map());
 
   // Presets & Folders State
   const [folders, setFolders] = useState<PresetFolder[]>(() => initialBootstrap.folders);
@@ -581,7 +588,9 @@ export default function App() {
         }
       }
       const text = e.clipboardData?.getData('text/plain') ?? '';
-      if (!looksLikePoe2ItemText(text)) return;
+      if (!looksLikePoe2ItemText(text) && !looksLikePoe2UniqueText(text, uniqueNameIndexRef.current)) {
+        return;
+      }
       e.preventDefault();
       setPasteItemInitialText(text);
       setPasteItemModalOpen(true);
@@ -1297,7 +1306,17 @@ export default function App() {
   );
 
   // === UNIQUE MODE O(1) INDEXING, DELTA NORMALIZATION & TRADE PAYLOAD ===
-  const allUniques = useMemo(() => database.uniques ?? [], [database.uniques]);
+  const allUniques = useMemo(() => {
+    const dbUniques = database.uniques ?? [];
+    if (customDay1Uniques.length === 0) return dbUniques;
+    const seen = new Set(dbUniques.map((u) => u.id));
+    const extras = customDay1Uniques.filter((u) => !seen.has(u.id));
+    return extras.length > 0 ? [...extras, ...dbUniques] : dbUniques;
+  }, [database.uniques, customDay1Uniques]);
+
+  const uniqueNameIndex = useMemo(() => buildUniqueNameIndex(allUniques), [allUniques]);
+  uniqueNameIndexRef.current = uniqueNameIndex;
+
   const totalDbUniques = allUniques.length;
 
   const selectedUnique = useMemo(
@@ -1585,6 +1604,7 @@ export default function App() {
   };
 
   const handleApplyPastedItem = (plan: ItemLoadPlan, parsed: ParsedPoe2Item) => {
+    setItemMode('rare');
     setCategoryId(plan.targetCategoryId);
     setDefenseSubtype(plan.targetDefenseSubtype);
     setBaseType(plan.targetBaseType);
@@ -1620,6 +1640,33 @@ export default function App() {
     const toastMsg = `Loaded ${parsed.baseType ?? parsed.itemName} (${plan.selectedMods.length} ${
       plan.selectedMods.length === 1 ? 'mod' : 'mods'
     }${holisticSuffix}) into ${plan.targetCategoryMeta.label}.`;
+    setShareToastMessage(toastMsg);
+    window.setTimeout(() => {
+      setShareToastMessage((curr) => (curr === toastMsg ? null : curr));
+    }, 4000);
+  };
+
+  const handleApplyUniqueLoadPlan = (plan: UniqueLoadPlan) => {
+    if (plan.isDay1Synthetic) {
+      setCustomDay1Uniques((prev) => [
+        plan.unique,
+        ...prev.filter((u) => u.id !== plan.unique.id),
+      ]);
+    }
+    setItemMode('unique');
+    setSelectedUniqueId(plan.unique.id);
+    setSelectedUniqueVariant(plan.variant);
+    setSelectedUniqueStats(plan.selectedStats);
+    setUniqueVaalMods([]);
+    setUniqueVaalCountGroupMins({});
+    setUniquePerfectionPct(plan.targetPerfectionPct);
+    setUniqueManualMinOverride('');
+    setUniqueIsMinCleared(false);
+    setSharedSetupBannerVisible(false);
+    setPasteItemModalOpen(false);
+
+    const day1Suffix = plan.isDay1Synthetic ? ' [Day-1 Custom]' : '';
+    const toastMsg = `Loaded ${plan.unique.name}${day1Suffix} into Unique Mode (Target ${plan.targetPerfectionPct}%).`;
     setShareToastMessage(toastMsg);
     window.setTimeout(() => {
       setShareToastMessage((curr) => (curr === toastMsg ? null : curr));
@@ -3722,8 +3769,15 @@ export default function App() {
         thresholdCalc={thresholdCalc}
         activeHolisticTarget={holisticTarget}
         activeHolisticResult={holisticResult}
+        itemMode={itemMode}
+        uniqueNameIndex={uniqueNameIndex}
+        statLookupIndex={statLookupIndex}
+        activeUnique={selectedUnique}
+        activeUniqueSelectedStats={selectedUniqueStats}
+        activeUniqueDeltaCalc={uniqueDeltaCalc}
         onClose={() => setPasteItemModalOpen(false)}
         onApplyLoadPlan={handleApplyPastedItem}
+        onApplyUniqueLoadPlan={handleApplyUniqueLoadPlan}
       />
     </div>
   );

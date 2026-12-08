@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getDefenseSubtypeShortLabel } from '../data/categories';
 import {
+  AppItemMode,
   CountGroupMins,
   CustomEssenceMod,
   DefenseSubtype,
@@ -22,7 +23,10 @@ import {
   ItemCategoryMeta,
   ManualStatMappings,
   ModDatabase,
+  SelectedUniqueStatConfig,
   ThresholdSettings,
+  UniqueItemRecord,
+  UniqueRollDirection,
   VmaxOverrides,
 } from '../types/poe2';
 import { HolisticCalculationResult } from '../utils/holisticEngine';
@@ -37,8 +41,20 @@ import {
   evaluateItemInPreset,
   parsePoe2ItemText,
 } from '../utils/itemClipboardParser';
+import { StatLookupIndex } from '../utils/statMatcher';
+import {
+  UniqueLoadPlan,
+  UniqueLoadStatOverride,
+  buildUniqueLoadPlan,
+  computeUniqueUpgradeTargetPct,
+  evaluatePastedUnique,
+  parsePastedUniqueItem,
+} from '../utils/uniqueClipboardParser';
+import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
+import { buildUniqueNameIndex } from '../utils/uniqueParser';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
 import { ResolvedSelectedMod } from './SelectedModsStrip';
+import { UniquePasteView } from './UniquePasteView';
 
 interface PasteItemModalProps {
   isOpen: boolean;
@@ -56,8 +72,15 @@ interface PasteItemModalProps {
   thresholdCalc: ThresholdCalculationResult;
   activeHolisticTarget?: HolisticTargetState;
   activeHolisticResult?: HolisticCalculationResult | null;
+  itemMode?: AppItemMode;
+  uniqueNameIndex?: Map<string, UniqueItemRecord>;
+  statLookupIndex?: StatLookupIndex;
+  activeUnique?: UniqueItemRecord | null;
+  activeUniqueSelectedStats?: SelectedUniqueStatConfig[];
+  activeUniqueDeltaCalc?: UniqueDeltaCalculationResult | null;
   onClose: () => void;
   onApplyLoadPlan: (plan: ItemLoadPlan, parsed: ParsedPoe2Item) => void;
+  onApplyUniqueLoadPlan?: (plan: UniqueLoadPlan) => void;
 }
 
 const REASON_BADGE_STYLES: Record<IgnoredLineReason, { label: string; className: string }> = {
@@ -95,15 +118,22 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   thresholdCalc,
   activeHolisticTarget,
   activeHolisticResult = null,
+  itemMode = 'rare',
+  uniqueNameIndex: providedUniqueNameIndex,
+  statLookupIndex,
+  activeUnique = null,
+  activeUniqueSelectedStats = [],
+  activeUniqueDeltaCalc = null,
   onClose,
   onApplyLoadPlan,
+  onApplyUniqueLoadPlan,
 }) => {
   const [rawText, setRawText] = useState('');
   const [activeTab, setActiveTab] = useState<'evaluate' | 'load'>('evaluate');
   const [clipboardError, setClipboardError] = useState<string | null>(null);
   const [ignoredDrawerOpen, setIgnoredDrawerOpen] = useState(false);
 
-  // Tab 2 options
+  // Tab 2 options (Rare)
   const [setBaseType, setSetBaseType] = useState(true);
   const [groupResistancesIntoPseudo, setGroupResistancesIntoPseudo] = useState(true);
   const [includeMinSockets, setIncludeMinSockets] = useState(false);
@@ -111,13 +141,20 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   const [useHolisticTarget, setUseHolisticTarget] = useState(false);
   const [holisticUpgradeOffset, setHolisticUpgradeOffset] = useState<HolisticUpgradeOffset>(0);
 
-  // Interactive per-mod checkbox & Mult overrides (local to modal)
+  // Interactive per-mod checkbox & Mult overrides (local to modal — Rare)
   const [evalRowOverrides, setEvalRowOverrides] = useState<
     Record<string, { checked?: boolean; multiplier?: number; rawMultiplier?: string }>
   >({});
   const [loadRowOverrides, setLoadRowOverrides] = useState<
     Record<string, { checked?: boolean; multiplier?: number; rawMultiplier?: string }>
   >({});
+
+  // Tab 2 options (Unique)
+  const [uniqueLoadOverrides, setUniqueLoadOverrides] = useState<
+    Record<string, UniqueLoadStatOverride>
+  >({});
+  const [uniqueUpgradeOffset, setUniqueUpgradeOffset] = useState<0 | 5 | 10 | 15 | null>(5);
+  const [uniqueCustomTargetInput, setUniqueCustomTargetInput] = useState<string>('');
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -136,6 +173,9 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     setHolisticUpgradeOffset(0);
     setEvalRowOverrides({});
     setLoadRowOverrides({});
+    setUniqueLoadOverrides({});
+    setUniqueUpgradeOffset(5);
+    setUniqueCustomTargetInput('');
     if (!initialText) {
       window.setTimeout(() => {
         textareaRef.current?.focus();
@@ -157,10 +197,82 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
-  const parsed = useMemo(
-    () => parsePoe2ItemText(rawText, database, customMods),
-    [rawText, database, customMods]
+  const fallbackUniqueNameIndex = useMemo(
+    () => (providedUniqueNameIndex ? null : buildUniqueNameIndex(database.uniques)),
+    [providedUniqueNameIndex, database.uniques]
   );
+  const effectiveUniqueNameIndex =
+    providedUniqueNameIndex ?? fallbackUniqueNameIndex ?? new Map<string, UniqueItemRecord>();
+
+  const parsedUnique = useMemo(
+    () =>
+      parsePastedUniqueItem({
+        rawText,
+        database,
+        uniqueNameIndex: effectiveUniqueNameIndex,
+        manualMappings,
+        statLookupIndex,
+      }),
+    [rawText, database, effectiveUniqueNameIndex, manualMappings, statLookupIndex]
+  );
+
+  const uniqueEvaluation = useMemo(() => {
+    if (!parsedUnique.isUnique) return null;
+    return evaluatePastedUnique({
+      parsed: parsedUnique,
+      activeItemMode: itemMode,
+      activeUnique,
+      activeSelectedStats: activeUniqueSelectedStats,
+      activeDeltaCalc: activeUniqueDeltaCalc,
+    });
+  }, [
+    parsedUnique,
+    itemMode,
+    activeUnique,
+    activeUniqueSelectedStats,
+    activeUniqueDeltaCalc,
+  ]);
+
+  const uniqueLoadPlanBase = useMemo(() => {
+    if (!parsedUnique.isUnique || !parsedUnique.unique) return null;
+    return buildUniqueLoadPlan({
+      parsed: parsedUnique,
+      overrides: uniqueLoadOverrides,
+      targetPerfectionPct: 75,
+    });
+  }, [parsedUnique, uniqueLoadOverrides]);
+
+  const effectiveUniqueTargetPct = useMemo(() => {
+    if (uniqueUpgradeOffset !== null) {
+      return computeUniqueUpgradeTargetPct(
+        uniqueLoadPlanBase?.currentWeightedPerfectionPct ?? null,
+        uniqueUpgradeOffset
+      );
+    }
+    const parsedNum = Number(uniqueCustomTargetInput);
+    if (uniqueCustomTargetInput.trim() !== '' && Number.isFinite(parsedNum)) {
+      return Math.max(0, Math.min(100, Math.round(parsedNum)));
+    }
+    return computeUniqueUpgradeTargetPct(
+      uniqueLoadPlanBase?.currentWeightedPerfectionPct ?? null,
+      0
+    );
+  }, [uniqueUpgradeOffset, uniqueCustomTargetInput, uniqueLoadPlanBase]);
+
+  const uniqueLoadPlan: UniqueLoadPlan | null = useMemo(() => {
+    if (!uniqueLoadPlanBase) return null;
+    return {
+      ...uniqueLoadPlanBase,
+      targetPerfectionPct: effectiveUniqueTargetPct,
+    };
+  }, [uniqueLoadPlanBase, effectiveUniqueTargetPct]);
+
+  const parsed = useMemo(() => {
+    if (parsedUnique.isUnique) {
+      return parsePoe2ItemText('', database, customMods);
+    }
+    return parsePoe2ItemText(rawText, database, customMods);
+  }, [parsedUnique.isUnique, rawText, database, customMods]);
 
   const evaluation = useMemo(() => {
     if (!parsed.isValid) return null;
@@ -278,6 +390,45 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     setClipboardError(null);
     setEvalRowOverrides({});
     setLoadRowOverrides({});
+    setUniqueLoadOverrides({});
+    setUniqueUpgradeOffset(5);
+    setUniqueCustomTargetInput('');
+  };
+
+  const handleToggleUniqueLoadStat = (statLineId: string, nextChecked: boolean) => {
+    setUniqueLoadOverrides((prev) => ({
+      ...prev,
+      [statLineId]: { ...prev[statLineId], checked: nextChecked },
+    }));
+  };
+
+  const handleChangeUniqueLoadMult = (statLineId: string, rawValue: string) => {
+    const parsedNum = Number(rawValue);
+    const numeric = rawValue.trim() === '' || !Number.isFinite(parsedNum) ? 0 : Math.max(0, parsedNum);
+    setUniqueLoadOverrides((prev) => ({
+      ...prev,
+      [statLineId]: { ...prev[statLineId], multiplier: numeric, rawMultiplier: rawValue },
+    }));
+  };
+
+  const handleToggleUniqueLoadDirection = (
+    statLineId: string,
+    currentDir: UniqueRollDirection
+  ) => {
+    setUniqueLoadOverrides((prev) => ({
+      ...prev,
+      [statLineId]: { ...prev[statLineId], direction: currentDir === 'up' ? 'down' : 'up' },
+    }));
+  };
+
+  const handleSelectUniqueUpgradeOffset = (offset: 0 | 5 | 10 | 15) => {
+    setUniqueUpgradeOffset(offset);
+    setUniqueCustomTargetInput('');
+  };
+
+  const handleChangeUniqueTargetInput = (raw: string) => {
+    setUniqueUpgradeOffset(null);
+    setUniqueCustomTargetInput(raw);
   };
 
   const handleReadClipboard = async () => {
@@ -347,8 +498,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label htmlFor="paste-item-textarea" className="text-xs font-medium text-[#c5c1b8]">
-                PoE 2 Item Text (<span className="font-mono text-[#e0b455]">Ctrl+C</span> or{' '}
-                <span className="font-mono text-[#e0b455]">Ctrl+Alt+C</span>)
+                PoE 2 Item Text (<span className="font-mono text-[#e0b455]">Ctrl+C</span>,{' '}
+                <span className="font-mono text-[#e0b455]">Ctrl+Alt+C</span>, or raw PoE 2 Trade Unique text)
               </label>
               <div className="flex items-center gap-2">
                 <button
@@ -382,7 +533,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
               rows={4}
               value={rawText}
               onChange={(e) => handleUpdateRawText(e.target.value)}
-              placeholder={`Item Class: Gloves\nRarity: Rare\nGrim Grip\nExpert Riveted Mitts\n--------\nItem Level: 81\nSockets: S S\n--------\n+118 to maximum Life\n+38% to Fire Resistance`}
+              placeholder={`Paste a Rare/Magic item (Ctrl+C) OR any Unique item (Ctrl+C, Ctrl+Alt+C, or highlighted PoE 2 Trade website text)...`}
               className="w-full px-3 py-2 rounded bg-[#0c0c10] border border-[#2a2a36] text-xs font-mono text-[#ecebe6] placeholder:text-[#55534e] focus:border-[#c89b3c] focus:outline-none resize-y"
             />
 
@@ -393,8 +544,29 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
             )}
           </div>
 
-          {/* Parsed Item Summary & Tabs */}
-          {parsed.isValid ? (
+          {/* Parsed Item Summary & Tabs (Unique OR Rare) */}
+          {parsedUnique.isUnique && uniqueEvaluation ? (
+            <UniquePasteView
+              parsed={parsedUnique}
+              evaluation={uniqueEvaluation}
+              loadPlan={uniqueLoadPlan}
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              loadOverrides={uniqueLoadOverrides}
+              onToggleLoadStat={handleToggleUniqueLoadStat}
+              onChangeLoadMult={handleChangeUniqueLoadMult}
+              onToggleLoadDirection={handleToggleUniqueLoadDirection}
+              onResetLoadOverrides={() => setUniqueLoadOverrides({})}
+              upgradeOffset={uniqueUpgradeOffset}
+              targetPctInput={
+                uniqueUpgradeOffset !== null
+                  ? String(effectiveUniqueTargetPct)
+                  : uniqueCustomTargetInput
+              }
+              onSelectUpgradeOffset={handleSelectUniqueUpgradeOffset}
+              onChangeTargetPctInput={handleChangeUniqueTargetInput}
+            />
+          ) : parsed.isValid ? (
             <div className="space-y-4">
               {/* Compact Parsed Item Identity Strip */}
               <div
@@ -1335,9 +1507,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
             </div>
           ) : rawText.trim().length > 0 ? (
             <div className="rounded-md border border-[#5e272d] bg-[#221215] p-3.5 text-xs text-[#fca5a5]">
-              Could not recognize a Path of Exile 2 item header. Make sure you hover an item in-game and copy the full tooltip with{' '}
-              <span className="font-mono">Ctrl+C</span> (starting with <span className="font-mono">Item Class:</span> or{' '}
-              <span className="font-mono">Rarity:</span>).
+              Could not recognize a Path of Exile 2 item or Unique name. Copy an item in-game with{' '}
+              <span className="font-mono">Ctrl+C</span> / <span className="font-mono">Ctrl+Alt+C</span>, or paste highlighted text from the PoE 2 Trade website for any known Unique.
             </div>
           ) : null}
         </div>
@@ -1355,7 +1526,22 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
             >
               Close
             </button>
-            {activeTab === 'load' && loadPlan && parsed.isValid && (
+            {parsedUnique.isUnique &&
+              activeTab === 'load' &&
+              uniqueLoadPlan &&
+              uniqueLoadPlan.rows.length > 0 &&
+              onApplyUniqueLoadPlan && (
+                <button
+                  type="button"
+                  data-testid="paste-apply-unique-btn"
+                  onClick={() => onApplyUniqueLoadPlan(uniqueLoadPlan)}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] transition-colors cursor-pointer"
+                >
+                  <span>Apply to Unique Mode</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            {!parsedUnique.isUnique && activeTab === 'load' && loadPlan && parsed.isValid && (
               <button
                 type="button"
                 data-testid="paste-apply-editor-btn"

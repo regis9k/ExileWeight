@@ -1,7 +1,7 @@
 declare const __BUILD_TIME__: string | undefined;
 declare const __GIT_COMMIT__: string | undefined;
 
-export const APP_VERSION = '1.020';
+export const APP_VERSION = '1.021';
 
 export const BUILD_TIME_ISO =
   typeof __BUILD_TIME__ !== 'undefined' && __BUILD_TIME__
@@ -13,7 +13,7 @@ export const GIT_COMMIT_SHA =
 
 /**
  * Formats the technical hover tooltip for the subtle footer version label:
- * e.g. `ExileWeight v1.020 · Build: 2026-12-08 09:50 UTC · preview`
+ * e.g. `ExileWeight v1.021 · Build: 2026-12-08 10:30 UTC · preview`
  */
 export function formatVersionTooltip(
   version: string = APP_VERSION,
