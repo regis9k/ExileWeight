@@ -102,6 +102,7 @@ import {
   normalizePresetNote,
   normalizeQuickTradeFilters,
   normalizeSavedSelectedMods,
+  normalizeSavedUniqueConfig,
   parseBackupJson,
   saveCustomMods,
   saveFolders,
@@ -185,6 +186,17 @@ import {
   encodeSharedSetupToHash,
   resolveSelectedModsForCategory,
 } from './shareSetup';
+import {
+  buildBaseTypeCategoryMap,
+  buildCategoryBaseModLookup,
+  detectUniqueStatDefaultDirection,
+  extractUniqueStatRange,
+  getActiveUniqueLines,
+  getUniqueStatMappingKey,
+  parsePob2UniquesLua,
+  resolveUniqueStatTradeId,
+} from './uniqueParser';
+import { calculateUniqueDeltaWeights } from './uniqueMath';
 import type { ModDatabase, PresetFolder, SavedPreset, TradeStatEntry } from '../types/poe2';
 import { CustomEssenceMod, ModDefinition } from '../types/poe2';
 
@@ -4060,8 +4072,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.019 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.019');
+  // 3. APP_VERSION bumped to 1.020 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.020');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5557,7 +5569,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 5);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 6);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7509,8 +7521,8 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
   assert.equal(decoded!.filters.sort, 'ar_desc');
 });
 
-test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v5', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 5);
+test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v6', () => {
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 6);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -7590,7 +7602,7 @@ test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_
     tradeStatsSource: 'live',
   });
 
-  assert.equal(db.version, 5);
+  assert.equal(db.version, CURRENT_REPOE_SCHEMA_VERSION);
   assert.deepEqual(
     (db.basesByCategory?.['armour.chest'] ?? []).map((b) => b.name),
     ['Conqueror Plate']
@@ -8523,6 +8535,498 @@ test('v1.019 Per-Tier [0%..100%] edge cases (1-tier, discrete tiers, band bounda
     assert.ok(!est.tooltip.includes('rolls'), `Unexpected decimal rolls in tooltip: ${est.tooltip}`);
   }
 });
+
+test('v1.020 PoB2 Uniques Lua parser: variants, Implicits: N, dual/negative/decimal ranges, fixed stats, and smart ↑/↓ direction', () => {
+  const sampleLua = `
+return {
+[[
+Horror's Flight
+Gauze Wraps
+Variant: Pre 0.2.0
+Variant: Current
+Implicits: 0
+(200-300)% increased Evasion Rating
+{range:0.5}Adds (19-23) to (31-37) Chaos Damage to Attacks
+(10-20)% increased Attack Speed
+Cannot be Poisoned
+{variant:1}+(10-20) to Dexterity
+{variant:2}+(20-35) to Dexterity
+]],
+[[
+Ventor's Gamble
+Gold Ring
+Requires Level 40
+Implicits: 1
+(6-15)% increased Rarity of Items found
++(0-80) to maximum Life
+(-25-40)% to Fire Resistance
+(10-20)% increased Damage taken
+(5-15)% reduced Mana Cost of Skills
+(10-20)% reduced Attack Speed
+]],
+[[
+Decimal Edge Unique
+Rawhide Belt
+Implicits: 1
+Has (1-2) Charm Slots
+Regenerate (1.5-3.5)% of Life per second
+-(10-20)% to Cold Resistance
+]],
+}
+`;
+
+  const starterDb = createStarterDatabase();
+  const baseMap = buildBaseTypeCategoryMap(starterDb.basesByCategory ?? {});
+  const parsed = parsePob2UniquesLua(sampleLua, 'gloves.lua', baseMap);
+  assert.equal(parsed.length, 3);
+
+  // 1. Horror's Flight: 2 variants, defaults to latest variant (2)
+  const horrors = parsed.find((u) => u.name === "Horror's Flight")!;
+  assert.ok(horrors);
+  assert.equal(horrors.baseType, 'Gauze Wraps');
+  assert.equal(horrors.categoryId, 'armour.gloves');
+  assert.equal(horrors.variants.length, 2);
+  assert.equal(horrors.defaultVariant, 2);
+
+  const activeV2 = getActiveUniqueLines(horrors, 2);
+  assert.equal(activeV2.rollableImplicits.length, 0);
+  const evasionLine = activeV2.rollableExplicits.find((l) => /Evasion Rating/i.test(l.normalizedTemplate))!;
+  assert.equal(evasionLine.min, 200);
+  assert.equal(evasionLine.max, 300);
+  assert.equal(evasionLine.defaultDirection, 'up');
+
+  // Dual range: Adds (19-23) to (31-37) Chaos Damage -> min = (19+31)/2 = 25, max = (23+37)/2 = 30
+  const chaosLine = activeV2.rollableExplicits.find((l) => /Chaos Damage/i.test(l.normalizedTemplate))!;
+  assert.equal(chaosLine.isDualRange, true);
+  assert.equal(chaosLine.min, 25);
+  assert.equal(chaosLine.max, 30);
+  assert.equal(chaosLine.normalizedTemplate, 'Adds # to # Chaos Damage to Attacks');
+
+  // Fixed stat
+  const fixedLine = activeV2.fixedLines.find((l) => l.rawText === 'Cannot be Poisoned')!;
+  assert.equal(fixedLine.isFixed, true);
+
+  // Variant switching: V2 has +(20-35) Dex, V1 has +(10-20) Dex
+  const dexV2 = activeV2.rollableExplicits.find((l) => /Dexterity/i.test(l.normalizedTemplate))!;
+  assert.equal(dexV2.min, 20);
+  assert.equal(dexV2.max, 35);
+  const activeV1 = getActiveUniqueLines(horrors, 1);
+  const dexV1 = activeV1.rollableExplicits.find((l) => /Dexterity/i.test(l.normalizedTemplate))!;
+  assert.equal(dexV1.min, 10);
+  assert.equal(dexV1.max, 20);
+
+  // 2. Ventor's Gamble: Implicits: 1, negative-to-positive resistance, smart ↑/↓ direction
+  const ventors = parsed.find((u) => u.name === "Ventor's Gamble")!;
+  const ventorActive = getActiveUniqueLines(ventors, ventors.defaultVariant);
+  assert.equal(ventorActive.rollableImplicits.length, 1);
+  assert.equal(ventorActive.rollableImplicits[0].min, 6);
+  assert.equal(ventorActive.rollableImplicits[0].max, 15);
+  assert.equal(ventorActive.rollableImplicits[0].section, 'implicit');
+
+  const fireRes = ventorActive.rollableExplicits.find((l) => /Fire Resistance/i.test(l.normalizedTemplate))!;
+  assert.equal(fireRes.min, -25);
+  assert.equal(fireRes.max, 40);
+  assert.equal(fireRes.defaultDirection, 'up'); // +40% better than -25%
+
+  const dmgTaken = ventorActive.rollableExplicits.find((l) => /Damage taken/i.test(l.normalizedTemplate))!;
+  assert.equal(dmgTaken.defaultDirection, 'down');
+
+  const reducedAs = ventorActive.rollableExplicits.find((l) => /reduced Attack Speed/i.test(l.normalizedTemplate))!;
+  assert.equal(reducedAs.defaultDirection, 'down');
+
+  const reducedManaCost = ventorActive.rollableExplicits.find((l) => /reduced Mana Cost/i.test(l.normalizedTemplate))!;
+  assert.equal(reducedManaCost.defaultDirection, 'up'); // Lower mana cost is beneficial!
+
+  // 3. Decimal & negative range extraction
+  const dec = parsed.find((u) => u.name === 'Decimal Edge Unique')!;
+  const decActive = getActiveUniqueLines(dec, 1);
+  const regen = decActive.rollableExplicits.find((l) => /Regenerate/i.test(l.normalizedTemplate))!;
+  assert.equal(regen.min, 1.5);
+  assert.equal(regen.max, 3.5);
+
+  const negCold = decActive.rollableExplicits.find((l) => /Cold Resistance/i.test(l.normalizedTemplate))!;
+  assert.equal(negCold.min, -20);
+  assert.equal(negCold.max, -10);
+  assert.equal(negCold.defaultDirection, 'up');
+
+  assert.equal(detectUniqueStatDefaultDirection('#% reduced Attribute Requirements'), 'up');
+  assert.equal(detectUniqueStatDefaultDirection('#% increased Damage taken'), 'down');
+  const dualExtracted = extractUniqueStatRange('Adds (19-23) to (31-37) Chaos Damage to Attacks');
+  assert.equal(dualExtracted.min, 25);
+  assert.equal(dualExtracted.max, 30);
+});
+
+test('v1.020 O(1) Local vs Global Unique stat resolution and manual override priority', () => {
+  const starterDb = createStarterDatabase();
+  const tradeStatsWithGlobalDecoy: TradeStatEntry[] = [
+    ...starterDb.tradeStats,
+    // Global decoy with identical text (without Local) to prove category BASE MODS picks LOCAL!
+    { id: 'explicit.stat_999999999', text: '#% increased Evasion Rating', type: 'explicit' },
+  ];
+  const lookupIndex = buildStatLookupIndex(tradeStatsWithGlobalDecoy);
+  const glovesMods: ModDefinition[] = [
+    ...(starterDb.modsByCategory['armour.gloves'] ?? []),
+    {
+      id: 'glv_inc_ev_local',
+      group: 'LocalEvasionPercent',
+      categoryId: 'armour.gloves',
+      text: '#% increased Evasion Rating (Local)',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      tradeStatId: 'explicit.stat_124859000',
+      tradeStatText: '#% increased Evasion Rating (Local)',
+      tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 75, values: [{ min: 80, max: 100 }] }],
+    },
+  ];
+  const glovesBaseLookup = buildCategoryBaseModLookup(glovesMods);
+
+  const horrors = (starterDb.uniques ?? []).find((u) => u.name === "Horror's Flight")!;
+  assert.ok(horrors);
+  const active = getActiveUniqueLines(horrors, horrors.defaultVariant);
+
+  const evasionStat = active.rollableExplicits.find((s) => /Evasion Rating/i.test(s.normalizedTemplate))!;
+  const asStat = active.rollableExplicits.find((s) => /Attack Speed/i.test(s.normalizedTemplate))!;
+  const chaosStat = active.rollableExplicits.find((s) => /Chaos Damage/i.test(s.normalizedTemplate))!;
+
+  // On Gloves, Evasion Rating MUST resolve to LOCAL explicit.stat_124859000 via BASE MODS pool (beating global decoy)
+  const resolvedEv = resolveUniqueStatTradeId(
+    evasionStat,
+    'armour.gloves',
+    glovesBaseLookup,
+    lookupIndex,
+    {}
+  );
+  assert.equal(resolvedEv.statId, 'explicit.stat_124859000');
+  assert.equal(resolvedEv.source, 'category_base');
+
+  // On Gloves, Attack Speed MUST resolve to GLOBAL explicit.stat_681332047 (not local weapon AS)
+  const resolvedAs = resolveUniqueStatTradeId(
+    asStat,
+    'armour.gloves',
+    glovesBaseLookup,
+    lookupIndex,
+    {}
+  );
+  assert.equal(resolvedAs.statId, 'explicit.stat_681332047');
+
+  // Chaos Damage resolves cleanly to explicit.stat_1570770415
+  const resolvedChaos = resolveUniqueStatTradeId(
+    chaosStat,
+    'armour.gloves',
+    glovesBaseLookup,
+    lookupIndex,
+    {}
+  );
+  assert.equal(resolvedChaos.statId, 'explicit.stat_1570770415');
+
+  // Manual override via getUniqueStatMappingKey takes strict priority
+  const overrideKey = getUniqueStatMappingKey('armour.gloves', evasionStat);
+  const resolvedOverride = resolveUniqueStatTradeId(
+    evasionStat,
+    'armour.gloves',
+    glovesBaseLookup,
+    lookupIndex,
+    { [overrideKey]: { statId: 'explicit.stat_custom_override', statText: 'Custom Override' } }
+  );
+  assert.equal(resolvedOverride.statId, 'explicit.stat_custom_override');
+  assert.equal(resolvedOverride.source, 'manual');
+});
+
+test('v1.020 Exact Delta Normalization Math (↑/↓, Vaal Implicits, 0% omit, negative thresholds) & Unique Trade API Payload', () => {
+  const starterDb = createStarterDatabase();
+  const lookupIndex = buildStatLookupIndex(starterDb.tradeStats);
+  const glovesMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const glovesBaseLookup = buildCategoryBaseModLookup(glovesMods);
+
+  const horrors = (starterDb.uniques ?? []).find((u) => u.name === "Horror's Flight")!;
+  const active = getActiveUniqueLines(horrors, horrors.defaultVariant);
+  const rollable = [...active.rollableImplicits, ...active.rollableExplicits];
+
+  const resolvedMap = new Map(
+    rollable.map((s) => [
+      s.id,
+      resolveUniqueStatTradeId(
+        s,
+        horrors.categoryId,
+        glovesBaseLookup,
+        lookupIndex,
+        {}
+      ),
+    ])
+  );
+
+  // Select Evasion (200-300, Mult 1, up) + Chaos (avg 25-30, Mult 2, up) + Attack Speed (10-20, Mult 1, down to test signed!)
+  const ev = rollable.find((s) => /Evasion Rating/i.test(s.normalizedTemplate))!;
+  const chaos = rollable.find((s) => /Chaos Damage/i.test(s.normalizedTemplate))!;
+  const as = rollable.find((s) => /Attack Speed/i.test(s.normalizedTemplate))!;
+
+  const selectedStatMap = new Map([
+    [ev.id, { statLineId: ev.id, multiplier: 1, direction: 'up' as const, required: true, reqValue: '250' }],
+    [chaos.id, { statLineId: chaos.id, multiplier: 2, direction: 'up' as const, required: false, reqValue: '' }],
+    [as.id, { statLineId: as.id, multiplier: 1, direction: 'down' as const, required: true, reqValue: '14' }],
+  ]);
+
+  // Add a Vaal Implicit on Gloves (+12-18 to maximum Life)
+  const vaalMod: ModDefinition = {
+    id: 'vaal::armour.gloves::life',
+    group: 'VaalLife',
+    categoryId: 'armour.gloves',
+    text: '+# to maximum Life',
+    affixType: 'implicit',
+    pool: 'corrupted',
+    isRangeMod: false,
+    isLocal: false,
+    tradeStatId: 'implicit.stat_3299347043',
+    tiers: [{ id: 'v1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 12, max: 18 }] }],
+  };
+  const vaalMods = [vaalMod];
+  const vaalStatIdByModId = new Map<string, string | undefined>([[vaalMod.id, vaalMod.tradeStatId]]);
+
+  const calc80 = calculateUniqueDeltaWeights({
+    rollableStats: rollable,
+    selectedStatMap,
+    resolvedStatByLineId: resolvedMap,
+    vaalMods,
+    selectedVaalMods: [{ modId: vaalMod.id, multiplier: 1, mode: 'weighted', required: false, reqMin: '' }],
+    vaalCountGroupMins: {},
+    vaalStatIdByModId,
+    maxIlvl: 85,
+    vmaxOverrides: {},
+    perfectionPct: 80,
+    manualMinOverride: '',
+    isMinCleared: false,
+  });
+
+  // Verify exact best - worst === 100 * Mult for every stat
+  const wEv = calc80.perStatWeightById.get(ev.id)!;
+  assert.equal(wEv.roundedWeight, 1); // 100 / (300 - 200) * 1
+  assert.equal(wEv.best - wEv.worst, 100);
+
+  const wChaos = calc80.perStatWeightById.get(chaos.id)!;
+  assert.equal(wChaos.roundedWeight, 40); // (100 / (30 - 25)) * 2 = 40
+  assert.equal(wChaos.best - wChaos.worst, 200);
+
+  const wAs = calc80.perStatWeightById.get(as.id)!;
+  assert.equal(wAs.roundedWeight, -10); // -(100 / (20 - 10)) * 1 = -10
+  assert.equal(wAs.worst, -200); // at max=20
+  assert.equal(wAs.best, -100); // at min=10
+  assert.equal(wAs.best - wAs.worst, 100);
+
+  // S_min = 200 + 1000 + (-200) + 0 (Vaal) = 1000
+  // S_max = 300 + 1200 + (-100) + 100 (Vaal) = 1500
+  assert.equal(calc80.sMin, 1000);
+  assert.equal(calc80.sMax, 1500);
+  // At 80%: 1000 + 0.8 * (1500 - 1000) = 1400
+  assert.equal(calc80.tradeMin, 1400);
+
+  // REQ filters emit { min: 250 } for ↑ and { max: 14 } for ↓
+  assert.deepEqual(calc80.requiredFilters, [
+    { statId: 'explicit.stat_124859000', min: 250 },
+    { statId: 'explicit.stat_681332047', max: 14 },
+  ]);
+
+  // At 0% perfection -> omit tradeMin
+  const calc0 = calculateUniqueDeltaWeights({
+    rollableStats: rollable,
+    selectedStatMap,
+    resolvedStatByLineId: resolvedMap,
+    vaalMods,
+    selectedVaalMods: [],
+    vaalCountGroupMins: {},
+    vaalStatIdByModId,
+    maxIlvl: 85,
+    vmaxOverrides: {},
+    perfectionPct: 0,
+    manualMinOverride: '',
+    isMinCleared: false,
+  });
+  assert.equal(calc0.tradeMin, undefined);
+
+  // Downside-only negative threshold: only AS ('down', worst=-200, best=-100) at 80% -> tradeMin = -120
+  const calcNeg = calculateUniqueDeltaWeights({
+    rollableStats: rollable,
+    selectedStatMap: new Map([
+      [as.id, { statLineId: as.id, multiplier: 1, direction: 'down' as const, required: false, reqValue: '' }],
+    ]),
+    resolvedStatByLineId: resolvedMap,
+    vaalMods: [],
+    selectedVaalMods: [],
+    vaalCountGroupMins: {},
+    vaalStatIdByModId: new Map(),
+    maxIlvl: 85,
+    vmaxOverrides: {},
+    perfectionPct: 80,
+    manualMinOverride: '',
+    isMinCleared: false,
+  });
+  assert.equal(calcNeg.sMin, -200);
+  assert.equal(calcNeg.sMax, -100);
+  assert.equal(calcNeg.tradeMin, -120);
+
+  // Build Unique Trade Payload
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+  const payload = buildTradePayload({
+    category: glovesCat,
+    uniqueName: horrors.name,
+    baseType: horrors.baseType,
+    allowSignedWeights: true,
+    weightedFilters: calc80.weightedFilters,
+    requiredFilters: calc80.requiredFilters,
+    notFilters: calc80.notFilters,
+    countGroups: calc80.countGroups,
+    minWeightSum: calc80.tradeMin,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      rarity: 'rare', // Must be overridden to 'unique' in Unique Mode!
+      openPrefix: true, // Must be omitted in Unique Mode!
+      openSuffix: true,
+    },
+  });
+
+  assert.equal(payload.query.name, "Horror's Flight");
+  assert.equal(payload.query.type, 'Spined Bracers');
+  assert.deepEqual(payload.query.filters.type_filters.filters, {
+    rarity: { option: 'unique' },
+  });
+  assert.equal(payload.query.filters.type_filters.filters.category, undefined);
+
+  const weightGroup = payload.query.stats.find((g) => g.type === 'weight')!;
+  assert.ok(weightGroup);
+  assert.equal(weightGroup.value?.min, 1400);
+  assert.ok(weightGroup.filters.some((f) => f.id === 'explicit.stat_681332047' && f.value?.weight === -10));
+
+  const andGroup = payload.query.stats.find((g) => g.type === 'and')!;
+  assert.ok(andGroup);
+  assert.ok(andGroup.filters.some((f) => f.id === 'explicit.stat_124859000' && f.value?.min === 250));
+  assert.ok(andGroup.filters.some((f) => f.id === 'explicit.stat_681332047' && f.value?.max === 14));
+  // Open Prefix / Open Suffix must NOT appear in Unique Mode `and` group
+  assert.equal(andGroup.filters.some((f) => f.id === 'pseudo.pseudo_number_of_empty_prefix_mods'), false);
+
+  // Negative minWeightSum preserved in weightGroup.value.min when allowSignedWeights is true
+  const negPayload = buildTradePayload({
+    category: glovesCat,
+    uniqueName: horrors.name,
+    baseType: horrors.baseType,
+    allowSignedWeights: true,
+    weightedFilters: calcNeg.weightedFilters,
+    minWeightSum: calcNeg.tradeMin,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  assert.equal(negPayload.query.stats[0].value?.min, -120);
+});
+
+test('v1.020 Unique Mode Persistence: Presets, Backup JSON, Share Setup (#s=...) round-trip & Rare backwards compatibility', () => {
+  const starterDb = createStarterDatabase();
+  const ingenuity = (starterDb.uniques ?? []).find((u) => u.name === 'Ingenuity')!;
+  assert.ok(ingenuity);
+
+  const uniqueConfig = normalizeSavedUniqueConfig({
+    uniqueId: ingenuity.id,
+    uniqueName: ingenuity.name,
+    baseType: ingenuity.baseType,
+    variant: 2,
+    selectedStats: [
+      { statLineId: 'imp-0', multiplier: 1, direction: 'up', required: true, reqValue: '2' },
+      { statLineId: 'exp-0', multiplier: 1.5, direction: 'up', required: false, reqValue: '' },
+    ],
+    vaalMods: [{ modId: 'vaal_1', multiplier: 1, mode: 'req', required: true, reqMin: '10' }],
+    vaalCountGroupMins: { 1: 1 },
+    perfectionPct: 85,
+    manualMinOverride: '',
+    isMinCleared: false,
+  });
+  assert.ok(uniqueConfig);
+  assert.equal(uniqueConfig!.uniqueName, 'Ingenuity');
+  assert.equal(uniqueConfig!.selectedStats.length, 2);
+  assert.equal(uniqueConfig!.perfectionPct, 85);
+
+  // Backup JSON round-trip preserves itemMode='unique' and uniqueConfig
+  const uniquePreset: SavedPreset = {
+    id: 'preset-unique-1',
+    folderId: null,
+    name: 'High-Roll Ingenuity',
+    categoryId: ingenuity.categoryId,
+    defenseSubtype: 'all',
+    maxIlvl: 85,
+    selectedMods: [],
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, corrupted: 'any' },
+    itemMode: 'unique',
+    uniqueConfig: uniqueConfig!,
+    tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard?q={}',
+    createdAt: '2026-12-08T00:00:00.000Z',
+    updatedAt: '2026-12-08T00:00:00.000Z',
+  };
+  const rarePreset = createExampleBootsPreset(undefined, 'Standard');
+  const backup = createBackupPayload([], [rarePreset, uniquePreset], {});
+  const restored = parseBackupJson(JSON.stringify(backup));
+  assert.equal(restored.presets.length, 2);
+  assert.notEqual(restored.presets[0].itemMode, 'unique');
+  assert.equal(restored.presets[1].itemMode, 'unique');
+  assert.equal(restored.presets[1].uniqueConfig?.uniqueName, 'Ingenuity');
+  assert.equal(restored.presets[1].uniqueConfig?.selectedStats[0].reqValue, '2');
+  assert.equal(restored.presets[1].uniqueConfig?.vaalMods?.[0].modId, 'vaal_1');
+
+  // Share Setup (#s=...) round-trip for Unique Mode
+  const uniqueHash = encodeSharedSetupToHash({
+    itemMode: 'unique',
+    uniqueConfig: uniqueConfig!,
+    categoryId: ingenuity.categoryId,
+    defenseSubtype: 'all',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, maxPrice: '50', currency: 'divine' },
+  });
+  const decodedUnique = decodeSharedSetupFromHash(uniqueHash);
+  assert.ok(decodedUnique);
+  assert.equal(decodedUnique!.itemMode, 'unique');
+  assert.equal(decodedUnique!.uniqueConfig?.uniqueName, 'Ingenuity');
+  assert.equal(decodedUnique!.uniqueConfig?.variant, 2);
+  assert.equal(decodedUnique!.uniqueConfig?.perfectionPct, 85);
+  assert.equal(decodedUnique!.uniqueConfig?.selectedStats.length, 2);
+  assert.equal(decodedUnique!.uniqueConfig?.selectedStats[1].multiplier, 1.5);
+  assert.equal(decodedUnique!.filters.maxPrice, '50');
+  assert.equal(decodedUnique!.filters.currency, 'divine');
+
+  // Rare Mode Share Setup remains 100% backwards-compatible
+  const rareHash = encodeSharedSetupToHash({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  const decodedRare = decodeSharedSetupFromHash(rareHash);
+  assert.ok(decodedRare);
+  assert.equal(decodedRare!.itemMode, 'rare');
+  assert.equal(decodedRare!.uniqueConfig, undefined);
+
+  // Older RePoE DB without `uniques` array triggers one-time auto-migration
+  const legacyDbWithoutUniques: ModDatabase = {
+    ...starterDb,
+    source: 'repoe',
+    version: CURRENT_REPOE_SCHEMA_VERSION,
+    uniques: undefined,
+  };
+  assert.equal(databaseNeedsBaseTypesMigration(legacyDbWithoutUniques), true);
+  assert.equal(
+    databaseNeedsBaseTypesMigration({
+      ...starterDb,
+      source: 'repoe',
+      version: CURRENT_REPOE_SCHEMA_VERSION,
+    }),
+    false
+  );
+});
+
 
 
 

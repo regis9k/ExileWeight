@@ -1,4 +1,5 @@
 import {
+  AppItemMode,
   CountGroupMins,
   DefenseSubtype,
   HolisticAsOverride,
@@ -9,8 +10,10 @@ import {
   ModConstraintMode,
   ModDefinition,
   QuickTradeFilters,
+  SavedUniqueConfig,
   SelectedModConfig,
   ThresholdSettings,
+  UniqueRollDirection,
 } from '../types/poe2';
 import { normalizeHolisticTarget } from './holisticEngine';
 import {
@@ -18,6 +21,7 @@ import {
   DEFAULT_QUICK_FILTERS,
   DEFAULT_THRESHOLD_SETTINGS,
   normalizeQuickTradeFilters,
+  normalizeSavedUniqueConfig,
 } from './presetsStorage';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import {
@@ -52,6 +56,8 @@ export interface SharedModDescriptor {
 }
 
 export interface SharedSetupState {
+  itemMode?: AppItemMode;
+  uniqueConfig?: SavedUniqueConfig;
   categoryId: string;
   defenseSubtype: DefenseSubtype;
   baseType: string;
@@ -65,8 +71,22 @@ export interface SharedSetupState {
 
 type CompactModModeToken = 0 | 1 | 'n' | 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6';
 
+interface CompactUniquePayload {
+  id: string;
+  n: string;
+  b: string;
+  vr: number;
+  // [statLineId, mult, dir('u'|'d'), req(0|1), reqVal]
+  s: Array<[string, number, 'u' | 'd', 0 | 1, string]>;
+  p: number;
+  mo?: string;
+  cl?: 1;
+}
+
 interface CompactSharedPayloadV1 {
   v: 1;
+  im?: 'u';
+  u?: CompactUniquePayload;
   c: string;
   d: DefenseSubtype;
   b?: string;
@@ -149,6 +169,8 @@ function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilt
  * Serializes the current editor configuration into a compact URL-safe `#s=...` hash.
  */
 export function encodeSharedSetupToHash(input: {
+  itemMode?: AppItemMode;
+  uniqueConfig?: SavedUniqueConfig;
   categoryId: string;
   defenseSubtype: DefenseSubtype;
   baseType?: string;
@@ -164,8 +186,32 @@ export function encodeSharedSetupToHash(input: {
   const cleanBaseType = (input.baseType ?? '').trim();
   const cleanCountMins = normalizeCountGroupMins(input.countGroupMins);
   const cleanHolistic = normalizeHolisticTarget(input.holisticTarget);
+  const isUnique = input.itemMode === 'unique' && Boolean(input.uniqueConfig);
+  const uCfg = isUnique ? input.uniqueConfig! : undefined;
+
   const payload: CompactSharedPayloadV1 = {
     v: 1,
+    ...(uCfg
+      ? {
+          im: 'u',
+          u: {
+            id: uCfg.uniqueId,
+            n: uCfg.uniqueName,
+            b: uCfg.baseType,
+            vr: uCfg.variant,
+            s: uCfg.selectedStats.map((st) => [
+              st.statLineId,
+              Number.isFinite(st.multiplier) ? st.multiplier : 1,
+              st.direction === 'down' ? 'd' : 'u',
+              st.required ? 1 : 0,
+              st.required && st.reqValue ? st.reqValue.trim() : '',
+            ]),
+            p: Math.max(0, Math.min(100, Math.round(uCfg.perfectionPct))),
+            ...(uCfg.manualMinOverride?.trim() ? { mo: uCfg.manualMinOverride.trim() } : {}),
+            ...(uCfg.isMinCleared ? { cl: 1 } : {}),
+          },
+        }
+      : {}),
     c: input.categoryId,
     d: input.defenseSubtype,
     ...(cleanBaseType ? { b: cleanBaseType } : {}),
@@ -329,7 +375,48 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         })
       : normalizeHolisticTarget(null);
 
+    let uniqueConfig: SavedUniqueConfig | undefined;
+    if (parsed.im === 'u' && parsed.u && typeof parsed.u === 'object') {
+      const rawU = parsed.u;
+      const statsList = Array.isArray(rawU.s)
+        ? rawU.s
+            .filter((row): row is [string, number, 'u' | 'd', 0 | 1, string] =>
+              Array.isArray(row) && typeof row[0] === 'string' && row[0].trim().length > 0
+            )
+            .map((row) => ({
+              statLineId: row[0],
+              multiplier:
+                typeof row[1] === 'number' && Number.isFinite(row[1]) && row[1] >= 0 ? row[1] : 1,
+              direction: (row[2] === 'd' ? 'down' : 'up') as UniqueRollDirection,
+              ...(row[3] === 1 ? { required: true } : {}),
+              ...(row[3] === 1 && typeof row[4] === 'string' && row[4].trim()
+                ? { reqValue: row[4].trim() }
+                : {}),
+            }))
+        : [];
+      uniqueConfig = normalizeSavedUniqueConfig({
+        uniqueId: rawU.id,
+        uniqueName: rawU.n,
+        baseType: rawU.b,
+        variant: rawU.vr,
+        selectedStats: statsList,
+        vaalMods: selectedMods.map((m) => ({
+          modId: m.modId,
+          multiplier: m.multiplier,
+          ...(m.mode ? { mode: m.mode } : {}),
+          ...(m.countGroup !== undefined ? { countGroup: m.countGroup } : {}),
+          ...(m.required ? { required: true } : {}),
+          ...(m.reqMin ? { reqMin: m.reqMin } : {}),
+        })),
+        vaalCountGroupMins: countGroupMins,
+        perfectionPct: rawU.p,
+        manualMinOverride: rawU.mo,
+        isMinCleared: rawU.cl === 1,
+      });
+    }
+
     return {
+      ...(uniqueConfig ? { itemMode: 'unique' as const, uniqueConfig } : { itemMode: 'rare' as const }),
       categoryId: parsed.c.trim(),
       defenseSubtype,
       baseType,

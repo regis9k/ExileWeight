@@ -16,11 +16,13 @@ import {
   ModPoolType,
   ModTier,
   Pob2SkippedModEntry,
+  Pob2UniquesDiagnostics,
   Pob2UnresolvedModEntry,
   RepoeFilesDiagnostics,
   StrippedBaseDebugSample,
   StrippedBasesDiagnostics,
   TradeStatEntry,
+  UniqueItemRecord,
 } from '../types/poe2';
 import { RepoeEssenceEntry, RepoeTranslationEntry } from './repoeFetcher';
 import {
@@ -30,8 +32,9 @@ import {
   normalizeStatTemplate,
   stripLocalSuffix,
 } from './statMatcher';
+import { parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 5;
+export const CURRENT_REPOE_SCHEMA_VERSION = 6;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -2091,6 +2094,9 @@ export interface RepoeParseInput {
     totalModMappings: number;
     warning?: string | null;
   } | null;
+  pob2UniquesFiles?: Array<{ fileName: string; luaText: string }> | null;
+  pob2UniquesMeta?: Omit<Pob2UniquesDiagnostics, 'totalUniquesParsed'> | null;
+  existingUniques?: UniqueItemRecord[];
   repoeDiagnostics?: RepoeFilesDiagnostics;
   skillDisplayNames?: Record<string, string>;
   tradeStats: TradeStatEntry[];
@@ -2131,6 +2137,9 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     essences,
     pob2Essences,
     pob2EssenceMeta,
+    pob2UniquesFiles,
+    pob2UniquesMeta,
+    existingUniques,
     repoeDiagnostics,
     skillDisplayNames,
     tradeStats,
@@ -2642,10 +2651,29 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     }))
     .sort((a, b) => a.modId.localeCompare(b.modId));
 
+  // Index PoB2 Uniques against the fresh RePoE basesByCategory (preserve existing uniques if fetch failed)
+  const parsedUniques: UniqueItemRecord[] =
+    pob2UniquesFiles && pob2UniquesFiles.length > 0
+      ? parseAllPob2UniquesFiles(pob2UniquesFiles, basesByCategory)
+      : existingUniques ?? [];
+
+  const pob2UniquesDiag: Pob2UniquesDiagnostics | undefined =
+    pob2UniquesMeta || parsedUniques.length > 0
+      ? {
+          sourceLabel: pob2UniquesMeta?.sourceLabel ?? null,
+          branchUsed: pob2UniquesMeta?.branchUsed ?? null,
+          filesFetched: pob2UniquesMeta?.filesFetched ?? 0,
+          filesFailed: pob2UniquesMeta?.filesFailed ?? 0,
+          totalUniquesParsed: parsedUniques.length,
+          warning: pob2UniquesMeta?.warning ?? null,
+        }
+      : undefined;
+
   const finalDiagnostics: RepoeFilesDiagnostics | undefined =
     repoeDiagnostics ||
     pob2EssenceMeta ||
     hasPob2EssenceMap ||
+    pob2UniquesDiag ||
     casterBaseSamples.length > 0 ||
     strippedNonRareBases
       ? {
@@ -2655,6 +2683,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
           essenceMappingFileUsed: repoeDiagnostics?.essenceMappingFileUsed ?? null,
           ...(casterBaseSamples.length > 0 ? { casterBaseSamples } : {}),
           ...(strippedNonRareBases ? { strippedNonRareBases } : {}),
+          ...(pob2UniquesDiag ? { pob2Uniques: pob2UniquesDiag } : {}),
           pob2Essence:
             pob2EssenceMeta || hasPob2EssenceMap
               ? {
@@ -2687,6 +2716,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     categories: availableCategories.length > 0 ? availableCategories : POE2_CATEGORIES,
     modsByCategory,
     basesByCategory,
+    uniques: parsedUniques,
     tradeStats,
     emptyPrefixStatId,
     emptySuffixStatId,

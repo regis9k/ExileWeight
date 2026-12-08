@@ -1,5 +1,6 @@
 import { POE2_CATEGORIES } from './categories';
 import { BaseItemEntry, ModDatabase, ModDefinition, TradeStatEntry } from '../types/poe2';
+import { parseAllPob2UniquesFiles } from '../utils/uniqueParser';
 
 /**
  * Real official Path of Exile 2 Trade API stat IDs for the Starter Demo catalog.
@@ -25,6 +26,9 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'explicit.stat_1573130764', text: 'Adds # to # Fire Damage to Attacks', type: 'explicit' },
   { id: 'explicit.stat_4067062424', text: 'Adds # to # Cold Damage to Attacks', type: 'explicit' },
   { id: 'explicit.stat_1754445556', text: 'Adds # to # Lightning Damage to Attacks', type: 'explicit' },
+  { id: 'explicit.stat_1570770415', text: 'Adds # to # Chaos Damage to Attacks', type: 'explicit' },
+  { id: 'explicit.stat_3639275092', text: '#% reduced Attack Speed', type: 'explicit' },
+  { id: 'explicit.stat_2482852589', text: '#% increased Damage taken', type: 'explicit' },
 
   // Explicit Weapon Local Mods
   { id: 'explicit.stat_1509134228', text: '#% increased Physical Damage (Local)', type: 'explicit' },
@@ -66,6 +70,11 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'explicit.stat_3015669065', text: 'Gain #% of Damage as Extra Fire Damage', type: 'explicit' },
   { id: 'explicit.stat_2505884597', text: 'Gain #% of Damage as Extra Cold Damage', type: 'explicit' },
   { id: 'explicit.stat_3278136794', text: 'Gain #% of Damage as Extra Lightning Damage', type: 'explicit' },
+  { id: 'explicit.stat_1613322341', text: '#% increased bonuses gained from Equipped Rings', type: 'explicit' },
+  { id: 'explicit.stat_2213584313', text: '#% increased bonuses gained from Equipped Left Ring', type: 'explicit' },
+  { id: 'explicit.stat_280731498', text: '#% increased bonuses gained from Equipped Right Ring', type: 'explicit' },
+  { id: 'explicit.stat_3544800472', text: '#% increased Bonuses gained from Equipped Quiver', type: 'explicit' },
+  { id: 'explicit.stat_3759663284', text: '#% increased Damage taken', type: 'explicit' },
 
   // Implicit Resistances, Life, Mana, Attributes, Rarity & Spirit
   { id: 'implicit.stat_3372524247', text: '+#% to Fire Resistance', type: 'implicit' },
@@ -968,9 +977,76 @@ const STARTER_BASES_BY_CATEGORY: Record<string, BaseItemEntry[]> = {
   ],
 };
 
+const STARTER_UNIQUES_LUA = `
+[[
+Horror's Flight
+Spined Bracers
+Implicits: 0
+(200-300)% increased Evasion Rating
++(13-23) to Dexterity
+Adds (19-23) to (31-37) Chaos Damage to Attacks
+(10-20)% increased Attack Speed
+Cannot be Poisoned
+]],
+[[
+Ingenuity
+Utility Belt
+Variant: Pre 0.2.0
+Variant: Current
+Implicits: 1
+(20-30)% increased Rarity of Items found
+{variant:1}(40-80)% increased bonuses gained from Equipped Rings
+{variant:2}(20-30)% increased bonuses gained from Equipped Left Ring
+{variant:2}(20-30)% increased bonuses gained from Equipped Right Ring
+{variant:2}+(-20-20)% to Chaos Resistance
+]],
+[[
+Ventor's Gamble
+Gold Ring
+Implicits: 1
+(6-15)% increased Rarity of Items found
++(0-80) to maximum Life
++(-40-40)% to Fire Resistance
++(-40-40)% to Cold Resistance
++(-40-40)% to Lightning Resistance
+(5-15)% increased Damage taken
+]],
+[[
+Widowhail
+Crude Bow
+Implicits: 0
+(150-250)% increased Bonuses gained from Equipped Quiver
++(20-40) to Dexterity
+]],
+[[
+Wanderlust
+Rawhide Boots
+Implicits: 0
++(10-20) to maximum Energy Shield
++(5-15) to Dexterity
+20% increased Movement Speed
+Cannot be Frozen
+]],
+[[
+Pillar of the Caged God
+Long Quarterstaff
+Variant: Pre 0.2.0
+Variant: Current
+Implicits: 0
+{variant:1}10% increased Weapon Damage per 5 Strength
+{variant:2}10% increased Weapon Damage per 10 Strength
++(15-30) to all Attributes
+(10-20)% increased Attack Speed
+]],
+`;
+
 export function createStarterDatabase(): ModDatabase {
   const starterCategoryIds = new Set(['armour.gloves', 'armour.boots', 'weapon.bow', 'accessory.ring']);
   const categories = POE2_CATEGORIES.filter((c) => starterCategoryIds.has(c.id));
+  const starterUniques = parseAllPob2UniquesFiles(
+    [{ fileName: 'special.lua', luaText: STARTER_UNIQUES_LUA }],
+    STARTER_BASES_BY_CATEGORY
+  );
 
   return {
     version: 1,
@@ -984,6 +1060,7 @@ export function createStarterDatabase(): ModDatabase {
       'accessory.ring': STARTER_RING_MODS,
     },
     basesByCategory: STARTER_BASES_BY_CATEGORY,
+    uniques: starterUniques,
     tradeStats: STARTER_TRADE_STATS,
     emptyPrefixStatId: 'pseudo.pseudo_number_of_empty_prefix_mods',
     emptySuffixStatId: 'pseudo.pseudo_number_of_empty_suffix_mods',

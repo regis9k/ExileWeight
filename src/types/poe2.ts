@@ -166,12 +166,22 @@ export interface StrippedBasesDiagnostics {
   samples: StrippedBaseDebugSample[];
 }
 
+export interface Pob2UniquesDiagnostics {
+  sourceLabel: string | null;
+  branchUsed: string | null;
+  filesFetched: number;
+  filesFailed: number;
+  totalUniquesParsed: number;
+  warning?: string | null;
+}
+
 export interface RepoeFilesDiagnostics {
   rootFilesChecked: boolean;
   totalRootFiles: number;
   matchedEssenceOrCraftingFiles: string[];
   essenceMappingFileUsed: string | null;
   pob2Essence?: Pob2EssenceDiagnostics;
+  pob2Uniques?: Pob2UniquesDiagnostics;
   casterBaseSamples?: BaseTypeDebugSample[];
   strippedNonRareBases?: StrippedBasesDiagnostics;
 }
@@ -218,6 +228,71 @@ export interface BaseItemEntry {
   implicitsFull?: string[];
 }
 
+export type AppItemMode = 'rare' | 'unique';
+
+export type UniqueRollDirection = 'up' | 'down';
+
+export interface UniqueStatLine {
+  id: string; // Stable within a unique item, e.g. "exp::0::#% increased Evasion Rating"
+  rawText: string; // Cleaned text with ranges preserved, e.g. "(200-300)% increased Evasion Rating"
+  normalizedTemplate: string; // Normalized template with # placeholders, e.g. "#% increased Evasion Rating"
+  section: 'implicit' | 'explicit';
+  variantNumbers?: number[]; // 1-based PoB variant indices; undefined/empty = all variants
+  isFixed: boolean; // True when stat has no roll range (or max <= min)
+  isDualRange: boolean; // True for "Adds (a-b) to (c-d) ... Damage"
+  min?: number; // Single range min, or (a + c) / 2 for dual range
+  max?: number; // Single range max, or (b + d) / 2 for dual range
+  rawRanges?: [[number, number], [number, number]]; // Original [[a, b], [c, d]] for dual-range display
+  defaultDirection: UniqueRollDirection;
+}
+
+export interface UniqueItemRecord {
+  id: string; // Stable slug, e.g. "horror's flight::spined bracers"
+  name: string;
+  baseType: string;
+  categoryId: string; // Matched ExileWeight categoryId (e.g. 'armour.gloves') or 'other.charm' / 'other.jewel' / 'other.flask'
+  categoryLabel: string; // Human-readable label, e.g. 'Gloves', 'Body Armour', 'Jewel'
+  sourceFile: string; // e.g. 'gloves.lua'
+  variants: string[]; // Variant labels from "Variant:" lines (empty if single variant)
+  defaultVariant: number; // 1-based latest/highest variant (1 when no variants)
+  lines: UniqueStatLine[]; // All parsed implicit & explicit lines (filterable by variant)
+}
+
+export interface SelectedUniqueStatConfig {
+  statLineId: string;
+  multiplier: number; // Default 1.0 (0 allowed with REQ)
+  rawMultiplier?: string;
+  direction: UniqueRollDirection;
+  required?: boolean;
+  reqValue?: string; // Optional numeric threshold string ('' = Any; min for 'up', max for 'down')
+}
+
+export interface SavedUniqueConfig {
+  uniqueId: string;
+  uniqueName: string;
+  baseType: string;
+  variant: number; // 1-based variant index
+  selectedStats: Array<{
+    statLineId: string;
+    multiplier: number;
+    direction: UniqueRollDirection;
+    required?: boolean;
+    reqValue?: string;
+  }>;
+  vaalMods?: Array<{
+    modId: string;
+    multiplier: number;
+    mode?: ModConstraintMode;
+    countGroup?: number;
+    required?: boolean;
+    reqMin?: string;
+  }>;
+  vaalCountGroupMins?: CountGroupMins;
+  perfectionPct: number; // 0..100
+  manualMinOverride?: string;
+  isMinCleared?: boolean;
+}
+
 export interface ModDatabase {
   version: number;
   source: 'starter' | 'repoe';
@@ -229,6 +304,7 @@ export interface ModDatabase {
   categories: ItemCategoryMeta[];
   modsByCategory: Record<string, ModDefinition[]>;
   basesByCategory?: Record<string, BaseItemEntry[]>;
+  uniques?: UniqueItemRecord[];
   tradeStats: TradeStatEntry[];
   emptyPrefixStatId?: string;
   emptySuffixStatId?: string;
@@ -369,6 +445,8 @@ export interface SavedPreset {
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
   holisticTarget?: HolisticTargetState;
+  itemMode?: AppItemMode;
+  uniqueConfig?: SavedUniqueConfig;
   tradeUrl: string;
 }
 
@@ -417,6 +495,7 @@ export interface TradeStatGroup {
     value?: {
       weight?: number;
       min?: number;
+      max?: number;
     };
   }>;
 }
@@ -426,12 +505,13 @@ export interface Poe2TradePayload {
     status: {
       option: ListingStatusOption;
     };
+    name?: string;
     type?: string;
     stats: TradeStatGroup[];
     filters: {
       type_filters: {
         filters: {
-          category: {
+          category?: {
             option: string;
           };
           rarity?: {

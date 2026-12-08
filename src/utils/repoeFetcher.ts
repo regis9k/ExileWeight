@@ -1,6 +1,7 @@
 import { RepoeFilesDiagnostics } from '../types/poe2';
 import { parsePob2EssenceLua } from './pob2EssenceParser';
 import { ParsedTradeStatsResult, parseTradeStatsJson } from './statMatcher';
+import { POB2_UNIQUES_FALLBACK_FILES } from './uniqueParser';
 
 export interface RepoeTranslationEntry {
   ids: string[];
@@ -838,5 +839,122 @@ export async function fetchRepoeSkillDisplayNames(
 
   return {};
 }
+
+export interface Pob2UniquesFetchResult {
+  files: Array<{ fileName: string; luaText: string }>;
+  sourceLabel: string | null;
+  branchUsed: string | null;
+  filesFetched: number;
+  filesFailed: number;
+  warning: string | null;
+}
+
+const POB2_UNIQUES_DIR_PATH = 'src/Data/Uniques';
+
+/**
+ * Fetches PoE 2 Unique `.lua` definitions from `PathOfBuildingCommunity/PathOfBuilding-PoE2`:
+ *  1. Lists `src/Data/Uniques` via GitHub Contents API (`ref=dev`, falling back to `main`/`master`).
+ *  2. Falls back to `POB2_UNIQUES_FALLBACK_FILES` if the GitHub Contents API is rate-limited or unreachable.
+ *  3. Fetches all `.lua` raw files concurrently in batches via `raw.githubusercontent.com`.
+ * Always non-fatal — returns whatever files succeeded plus diagnostics.
+ */
+export async function fetchPob2Uniques(
+  fetchFn: typeof fetch = fetch
+): Promise<Pob2UniquesFetchResult> {
+  let branchUsed = 'dev';
+  let fileEntries: Array<{ name: string; url: string }> = [];
+  let discoveredViaApi = false;
+
+  for (const branch of POB2_ESSENCE_FALLBACK_BRANCHES) {
+    try {
+      const apiUrl = `https://api.github.com/repos/${POB2_REPO_OWNER}/${POB2_REPO_NAME}/contents/${POB2_UNIQUES_DIR_PATH}?ref=${branch}`;
+      const res = await fetchFn(apiUrl, {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!res.ok) continue;
+      const list = (await res.json()) as Array<{
+        name?: string;
+        type?: string;
+        download_url?: string | null;
+      }>;
+      if (Array.isArray(list)) {
+        const luaItems = list
+          .filter((item) => item?.type === 'file' && typeof item.name === 'string' && item.name.endsWith('.lua'))
+          .map((item) => ({
+            name: item.name!,
+            url:
+              item.download_url ||
+              `https://raw.githubusercontent.com/${POB2_REPO_OWNER}/${POB2_REPO_NAME}/${branch}/${POB2_UNIQUES_DIR_PATH}/${item.name!}`,
+          }));
+        if (luaItems.length > 0) {
+          branchUsed = branch;
+          fileEntries = luaItems;
+          discoveredViaApi = true;
+          break;
+        }
+      }
+    } catch {
+      // Fall through to next branch or fallback list
+    }
+  }
+
+  if (fileEntries.length === 0) {
+    branchUsed = 'dev';
+    fileEntries = POB2_UNIQUES_FALLBACK_FILES.map((name) => ({
+      name,
+      url: `https://raw.githubusercontent.com/${POB2_REPO_OWNER}/${POB2_REPO_NAME}/${branchUsed}/${POB2_UNIQUES_DIR_PATH}/${name}`,
+    }));
+  }
+
+  const fetchedFiles: Array<{ fileName: string; luaText: string }> = [];
+  let failedCount = 0;
+
+  // Fetch in concurrent batches of 8 to stay fast without flooding browser connections
+  const BATCH_SIZE = 8;
+  for (let i = 0; i < fileEntries.length; i += BATCH_SIZE) {
+    const batch = fileEntries.slice(i, i + BATCH_SIZE);
+    const settled = await Promise.allSettled(
+      batch.map(async (entry) => {
+        const res = await fetchFn(entry.url);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const luaText = await res.text();
+        return { fileName: entry.name, luaText };
+      })
+    );
+
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled' && outcome.value.luaText.trim().length > 0) {
+        fetchedFiles.push(outcome.value);
+      } else {
+        failedCount += 1;
+      }
+    }
+  }
+
+  if (fetchedFiles.length === 0) {
+    return {
+      files: [],
+      sourceLabel: null,
+      branchUsed,
+      filesFetched: 0,
+      filesFailed: failedCount,
+      warning: 'Could not download PoB2 Uniques/*.lua files (network or GitHub limit).',
+    };
+  }
+
+  return {
+    files: fetchedFiles,
+    sourceLabel: discoveredViaApi
+      ? `PoB2 GitHub (${branchUsed}/src/Data/Uniques)`
+      : `PoB2 Raw Fallback (${branchUsed}/src/Data/Uniques)`,
+    branchUsed,
+    filesFetched: fetchedFiles.length,
+    filesFailed: failedCount,
+    warning: null,
+  };
+}
+
 
 

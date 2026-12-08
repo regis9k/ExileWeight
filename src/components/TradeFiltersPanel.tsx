@@ -15,6 +15,7 @@ import {
   isSocketableCategory,
 } from '../data/categories';
 import {
+  AppItemMode,
   CorruptedOption,
   CurrencyOption,
   DefenseSubtype,
@@ -33,10 +34,21 @@ import {
 import { ActiveCountGroupInfo, getCountGroupStyle } from '../utils/modConstraintMode';
 import { WeightedSumTierEstimate } from '../utils/tierEstimator';
 import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
+import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
 import { PerfectionSlider } from './PerfectionSlider';
 
 interface TradeFiltersPanelProps {
+  itemMode?: AppItemMode;
+  uniqueCalc?: UniqueDeltaCalculationResult;
+  uniquePerfectionPct?: number;
+  uniqueManualMinOverride?: string;
+  uniqueIsMinCleared?: boolean;
+  onUniquePerfectionChange?: (patch: {
+    perfectionPct?: number;
+    manualMinOverride?: string;
+    isMinCleared?: boolean;
+  }) => void;
   category: ItemCategoryMeta;
   defenseSubtype: DefenseSubtype;
   holisticAutoFields?: Set<EquipmentFilterField>;
@@ -116,6 +128,12 @@ const SORT_META: Record<SortOption, { compact: string; wide: string; title: stri
 };
 
 export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
+  itemMode = 'rare',
+  uniqueCalc,
+  uniquePerfectionPct = 80,
+  uniqueManualMinOverride = '',
+  uniqueIsMinCleared = false,
+  onUniquePerfectionChange,
   category,
   defenseSubtype,
   holisticAutoFields,
@@ -144,6 +162,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   onRefreshLeagues,
   onAddCustomLeague,
 }) => {
+  const isUniqueMode = itemMode === 'unique';
   const [copiedJson, setCopiedJson] = useState(false);
   const [showJsonPreview, setShowJsonPreview] = useState(false);
   const [isAddingCustomLeague, setIsAddingCustomLeague] = useState(false);
@@ -210,7 +229,237 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
       data-testid="trade-filters-aside"
       className="space-y-1.5"
     >
-      {/* Weighted Sum Threshold Card */}
+      {/* Weighted Sum Threshold Card (Rare) OR Unique Perfection Card (Unique) */}
+      {isUniqueMode ? (
+        <div
+          data-testid="unique-perfection-card"
+          className="rounded-lg border border-[#3a2a1d] bg-[#131318] p-2 space-y-1.5"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5">
+            <h2 className="font-display text-[13px] font-semibold text-[#f4b06b] tracking-wide whitespace-nowrap shrink-0">
+              Unique Perfection
+            </h2>
+            <span
+              data-testid="unique-perfection-header-counter"
+              className="text-[10.5px] font-mono tabular-nums text-[#9c9990] leading-tight"
+              title={headerCounterText}
+            >
+              {headerCounterText}
+            </span>
+          </div>
+
+          {/* Target Perfection % Slider + Numeric Input */}
+          <div>
+            <div className="flex items-center justify-between text-[11px] mb-1">
+              <label htmlFor="unique-perfection-pct-input" className="text-[#b7b4aa]">
+                Target Perfection %
+              </label>
+              <div className="flex items-center gap-1">
+                <input
+                  id="unique-perfection-pct-input"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={uniquePerfectionPct}
+                  onChange={(e) => {
+                    const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    onUniquePerfectionChange?.({
+                      perfectionPct: val,
+                      manualMinOverride: '',
+                      isMinCleared: false,
+                    });
+                  }}
+                  className="w-14 px-1.5 py-0.5 text-right text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+                />
+                <span className="text-[11px] font-mono text-[#9c9990]">%</span>
+              </div>
+            </div>
+
+            <div className="flex items-center">
+              <PerfectionSlider
+                value={uniquePerfectionPct}
+                onChange={(pct) =>
+                  onUniquePerfectionChange?.({
+                    perfectionPct: pct,
+                    manualMinOverride: '',
+                    isMinCleared: false,
+                  })
+                }
+                ariaLabel="Unique perfection target slider"
+                testId="unique-perfection-slider"
+                title="Drag 0–100% to dial in your Unique Roll Perfection threshold (0% omits Min and sorts by best roll)"
+              />
+            </div>
+          </div>
+
+          {/* Roll Range + Min Threshold */}
+          <div className="pt-1.5 border-t border-[#22222c] space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[#9c9990]">
+              <span>Roll Range</span>
+              <span
+                data-testid="unique-roll-range-readout"
+                className="font-mono tabular-nums text-[#dcd9d0]"
+              >
+                {uniqueCalc && uniqueCalc.weightedStatCount > 0
+                  ? `${uniqueCalc.sMin.toFixed(0)} → ${uniqueCalc.sMax.toFixed(0)} pts`
+                  : '0 → 0 pts'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="unique-manual-min-override"
+                className="text-[11px] text-[#b7b4aa] whitespace-nowrap"
+              >
+                Min Threshold
+              </label>
+              <div className="relative flex-1">
+                {(() => {
+                  const hasWeighted = (uniqueCalc?.weightedStatCount ?? 0) > 0;
+                  const displayVal =
+                    !hasWeighted || uniqueIsMinCleared
+                      ? ''
+                      : uniqueManualMinOverride !== ''
+                        ? uniqueManualMinOverride
+                        : uniquePerfectionPct > 0 && uniqueCalc
+                          ? String(uniqueCalc.calculatedMin)
+                          : '';
+                  return (
+                    <>
+                      <input
+                        id="unique-manual-min-override"
+                        data-testid="unique-min-threshold-input"
+                        type="number"
+                        step="0.1"
+                        placeholder="No min (sorted)"
+                        value={displayVal}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val.trim() === '') {
+                            onUniquePerfectionChange?.({
+                              manualMinOverride: '',
+                              isMinCleared: true,
+                            });
+                          } else {
+                            onUniquePerfectionChange?.({
+                              manualMinOverride: val,
+                              isMinCleared: false,
+                            });
+                          }
+                        }}
+                        className="w-full pl-2 pr-6 py-1 h-7 text-right text-xs font-mono font-semibold tabular-nums rounded bg-[#0e0e13] border border-[#343444] text-[#e0b455] placeholder:text-[#66645e] placeholder:font-normal focus:border-[#c89b3c] focus:outline-none"
+                      />
+                      {displayVal !== '' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUniquePerfectionChange?.({
+                              manualMinOverride: '',
+                              isMinCleared: true,
+                            })
+                          }
+                          aria-label="Clear unique minimum threshold"
+                          title="Clear Min (omits value.min from Trade payload)"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-[#85827a] hover:text-[#f87171] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-[#7a7870]">
+              <span className="truncate">
+                {(uniqueCalc?.weightedStatCount ?? 0) === 0
+                  ? 'Select rollable stats to score'
+                  : uniqueIsMinCleared
+                    ? 'No min (sorted by best roll)'
+                    : uniqueCalc?.isManualOverride
+                      ? 'Manual override'
+                      : uniquePerfectionPct <= 0
+                        ? 'No min (sorted at 0%)'
+                        : `Exact ${uniquePerfectionPct}% delta roll`}
+              </span>
+              {(uniqueCalc?.weightedStatCount ?? 0) > 0 &&
+                (uniqueIsMinCleared || uniqueCalc?.isManualOverride) &&
+                uniquePerfectionPct > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUniquePerfectionChange?.({
+                        manualMinOverride: '',
+                        isMinCleared: false,
+                      })
+                    }
+                    className="text-[#c89b3c] hover:underline cursor-pointer shrink-0 ml-1"
+                  >
+                    Auto ({uniqueCalc?.calculatedMin})
+                  </button>
+                )}
+            </div>
+          </div>
+
+          {/* Compact COUNT GROUPS Sub-Row (when Vaal Implicits use COUNT) */}
+          {activeCountGroups.length > 0 && (
+            <div
+              data-testid="count-groups-panel"
+              className="pt-1.5 border-t border-[#22222c] space-y-1"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-[#9c9990]">
+                  Count Groups
+                </span>
+                <span className="text-[10px] text-[#6f6d66]">Min matches</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {activeCountGroups.map((cg) => {
+                  const style = getCountGroupStyle(cg.group);
+                  return (
+                    <div
+                      key={cg.group}
+                      data-testid={`count-group-pill-${cg.group}`}
+                      className={`inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded border text-[10px] font-mono ${style.pillClass}`}
+                    >
+                      <span className="font-semibold whitespace-nowrap">{style.label}</span>
+                      <span className="opacity-80 text-[9.5px] whitespace-nowrap">
+                        ({cg.memberCount})
+                      </span>
+                      <label
+                        htmlFor={`count-group-min-${cg.group}`}
+                        className="text-[9.5px] text-[#d6d3cb] ml-0.5"
+                      >
+                        Min
+                      </label>
+                      <input
+                        id={`count-group-min-${cg.group}`}
+                        data-testid={`count-group-min-input-${cg.group}`}
+                        type="number"
+                        min={1}
+                        max={cg.memberCount}
+                        step={1}
+                        value={cg.effectiveMin}
+                        onChange={(e) => {
+                          const parsed = Math.floor(Number(e.target.value));
+                          const clamped = Number.isFinite(parsed)
+                            ? Math.max(1, Math.min(cg.memberCount, parsed))
+                            : 1;
+                          onCountGroupMinChange(cg.group, clamped);
+                        }}
+                        aria-label={`${style.label} minimum matches`}
+                        className="w-10 px-1 py-0 h-5 text-right text-[11px] font-mono tabular-nums rounded bg-[#0c0c10] border border-current/40 text-[#f5f3ec] focus:outline-none focus:border-current"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="rounded-lg border border-[#272731] bg-[#131318] p-2 space-y-1.5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5">
           <h2 className="font-display text-[13px] font-semibold text-[#e5d8b8] tracking-wide whitespace-nowrap shrink-0">
@@ -468,6 +717,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Quick Trade Filters Card */}
       <div className="rounded-lg border border-[#272731] bg-[#131318] p-2 space-y-1.5">
@@ -627,19 +877,30 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             <label htmlFor="item-rarity-select" className="block text-[11px] text-[#b7b4aa] mb-0.5">
               Item Rarity
             </label>
-            <select
-              id="item-rarity-select"
-              aria-label="Item Rarity"
-              value={filters.rarity ?? 'any'}
-              onChange={(e) => onFiltersChange({ rarity: e.target.value as ItemRarityOption })}
-              className="w-full px-1.5 py-1 h-7 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
-            >
-              {RARITY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            {isUniqueMode ? (
+              <div
+                data-testid="unique-rarity-locked"
+                title="Locked to Unique rarity in Unique Items mode"
+                className="w-full px-2 h-7 text-xs font-semibold rounded bg-[#21150e] border border-[#ea580c]/55 text-[#f4b06b] flex items-center justify-between select-none"
+              >
+                <span>Unique</span>
+                <span className="text-[9.5px] font-mono uppercase text-[#ea580c]/90">Locked</span>
+              </div>
+            ) : (
+              <select
+                id="item-rarity-select"
+                aria-label="Item Rarity"
+                value={filters.rarity ?? 'any'}
+                onChange={(e) => onFiltersChange({ rarity: e.target.value as ItemRarityOption })}
+                className="w-full px-1.5 py-1 h-7 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+              >
+                {RARITY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div>
@@ -664,55 +925,57 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </div>
         </div>
 
-        {/* Open Affix for Crafting */}
-        <div>
-          <span className="block text-[11px] text-[#b7b4aa] mb-0.5">Open Affix for Crafting</span>
-          <div className="grid grid-cols-2 gap-1.5">
-            <label
-              className={`flex items-center gap-1.5 px-2 py-1 h-7 rounded border text-[11.5px] cursor-pointer transition-colors ${
-                filters.openPrefix
-                  ? 'border-[#60a5fa]/60 bg-[#60a5fa]/10 text-[#dbeafe]'
-                  : 'border-[#252530] bg-[#0e0e13] text-[#b7b4aa] hover:border-[#353545]'
-              } ${!hasEmptyPrefixStat ? 'opacity-50' : ''}`}
-              title={
-                hasEmptyPrefixStat
-                  ? 'Require at least 1 open Prefix slot'
-                  : 'Import Trade stats with Empty Prefix stat ID to enable'
-              }
-            >
-              <input
-                type="checkbox"
-                checked={filters.openPrefix}
-                disabled={!hasEmptyPrefixStat}
-                onChange={(e) => onFiltersChange({ openPrefix: e.target.checked })}
-                className="accent-[#60a5fa] h-3.5 w-3.5"
-              />
-              <span>Open Prefix</span>
-            </label>
+        {/* Open Affix for Crafting (Rare / Craft mode only) */}
+        {!isUniqueMode && (
+          <div>
+            <span className="block text-[11px] text-[#b7b4aa] mb-0.5">Open Affix for Crafting</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              <label
+                className={`flex items-center gap-1.5 px-2 py-1 h-7 rounded border text-[11.5px] cursor-pointer transition-colors ${
+                  filters.openPrefix
+                    ? 'border-[#60a5fa]/60 bg-[#60a5fa]/10 text-[#dbeafe]'
+                    : 'border-[#252530] bg-[#0e0e13] text-[#b7b4aa] hover:border-[#353545]'
+                } ${!hasEmptyPrefixStat ? 'opacity-50' : ''}`}
+                title={
+                  hasEmptyPrefixStat
+                    ? 'Require at least 1 open Prefix slot'
+                    : 'Import Trade stats with Empty Prefix stat ID to enable'
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={filters.openPrefix}
+                  disabled={!hasEmptyPrefixStat}
+                  onChange={(e) => onFiltersChange({ openPrefix: e.target.checked })}
+                  className="accent-[#60a5fa] h-3.5 w-3.5"
+                />
+                <span>Open Prefix</span>
+              </label>
 
-            <label
-              className={`flex items-center gap-1.5 px-2 py-1 h-7 rounded border text-[11.5px] cursor-pointer transition-colors ${
-                filters.openSuffix
-                  ? 'border-[#34d399]/60 bg-[#34d399]/10 text-[#d1fae5]'
-                  : 'border-[#252530] bg-[#0e0e13] text-[#b7b4aa] hover:border-[#353545]'
-              } ${!hasEmptySuffixStat ? 'opacity-50' : ''}`}
-              title={
-                hasEmptySuffixStat
-                  ? 'Require at least 1 open Suffix slot'
-                  : 'Import Trade stats with Empty Suffix stat ID to enable'
-              }
-            >
-              <input
-                type="checkbox"
-                checked={filters.openSuffix}
-                disabled={!hasEmptySuffixStat}
-                onChange={(e) => onFiltersChange({ openSuffix: e.target.checked })}
-                className="accent-[#34d399] h-3.5 w-3.5"
-              />
-              <span>Open Suffix</span>
-            </label>
+              <label
+                className={`flex items-center gap-1.5 px-2 py-1 h-7 rounded border text-[11.5px] cursor-pointer transition-colors ${
+                  filters.openSuffix
+                    ? 'border-[#34d399]/60 bg-[#34d399]/10 text-[#d1fae5]'
+                    : 'border-[#252530] bg-[#0e0e13] text-[#b7b4aa] hover:border-[#353545]'
+                } ${!hasEmptySuffixStat ? 'opacity-50' : ''}`}
+                title={
+                  hasEmptySuffixStat
+                    ? 'Require at least 1 open Suffix slot'
+                    : 'Import Trade stats with Empty Suffix stat ID to enable'
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={filters.openSuffix}
+                  disabled={!hasEmptySuffixStat}
+                  onChange={(e) => onFiltersChange({ openSuffix: e.target.checked })}
+                  className="accent-[#34d399] h-3.5 w-3.5"
+                />
+                <span>Open Suffix</span>
+              </label>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Requirements (Max) — Compact single 4-column row */}
         <div className="pt-1.5 border-t border-[#22222c] space-y-1">

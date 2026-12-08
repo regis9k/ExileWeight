@@ -23,6 +23,7 @@ import {
 } from './data/categories';
 import { createStarterDatabase } from './data/starterDataset';
 import {
+  AppItemMode,
   BackupPayload,
   CountGroupMins,
   CustomEssenceMod,
@@ -37,10 +38,14 @@ import {
   PresetFolder,
   QuickTradeFilters,
   SavedPreset,
+  SavedUniqueConfig,
   SelectedModConfig,
+  SelectedUniqueStatConfig,
   ThresholdSettings,
   TradeStatEntry,
   TradeStatGroup,
+  UniqueItemRecord,
+  UniqueStatLine,
   VmaxOverrides,
 } from './types/poe2';
 import {
@@ -168,6 +173,14 @@ import {
   getEffectiveDefenseStats,
   normalizeHolisticTarget,
 } from './utils/holisticEngine';
+import { calculateUniqueDeltaWeights } from './utils/uniqueMath';
+import {
+  ResolvedUniqueStatTradeResult,
+  buildCategoryBaseModLookup,
+  getActiveUniqueLines,
+  getUniqueStatMappingKey,
+  resolveUniqueStatTradeId,
+} from './utils/uniqueParser';
 import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
 import { BaseTypeDropdown } from './components/BaseTypeDropdown';
@@ -181,6 +194,8 @@ import { PresetModalMode, SavePresetModal } from './components/SavePresetModal';
 import { ResolvedSelectedMod, SelectedModsStrip } from './components/SelectedModsStrip';
 import { StatIdMapperModal } from './components/StatIdMapperModal';
 import { TradeFiltersPanel } from './components/TradeFiltersPanel';
+import { UniqueSelectorDropdown } from './components/UniqueSelectorDropdown';
+import { UniqueWorkspace } from './components/UniqueWorkspace';
 import { UpdateDatabaseModal } from './components/UpdateDatabaseModal';
 import { WelcomeGuideModal } from './components/WelcomeGuideModal';
 
@@ -272,7 +287,10 @@ export default function App() {
     message: string;
   } | null>(null);
 
-  // Item & Mod Selection State
+  // Mode Switcher (`Rare / Craft` | `Unique`) — preserves separate working states when toggling
+  const [itemMode, setItemMode] = useState<AppItemMode>('rare');
+
+  // Rare / Craft Mode State
   const [categoryId, setCategoryId] = useState<string>('armour.gloves');
   const [defenseSubtype, setDefenseSubtype] = useState<DefenseSubtype>('str');
   const [baseType, setBaseType] = useState<string>('');
@@ -289,6 +307,21 @@ export default function App() {
   const [quickFilters, setQuickFilters] = useState<QuickTradeFilters>(() => ({
     ...DEFAULT_QUICK_FILTERS,
     league: initialBootstrap.initialLeague,
+  }));
+
+  // Unique Items Mode State (isolated from Rare / Craft working state)
+  const [selectedUniqueId, setSelectedUniqueId] = useState<string>('');
+  const [selectedUniqueVariant, setSelectedUniqueVariant] = useState<number>(1);
+  const [selectedUniqueStats, setSelectedUniqueStats] = useState<SelectedUniqueStatConfig[]>([]);
+  const [uniqueVaalMods, setUniqueVaalMods] = useState<SelectedModConfig[]>([]);
+  const [uniqueVaalCountGroupMins, setUniqueVaalCountGroupMins] = useState<CountGroupMins>({});
+  const [uniquePerfectionPct, setUniquePerfectionPct] = useState<number>(80);
+  const [uniqueManualMinOverride, setUniqueManualMinOverride] = useState<string>('');
+  const [uniqueIsMinCleared, setUniqueIsMinCleared] = useState<boolean>(false);
+  const [uniqueQuickFilters, setUniqueQuickFilters] = useState<QuickTradeFilters>(() => ({
+    ...DEFAULT_QUICK_FILTERS,
+    league: initialBootstrap.initialLeague,
+    rarity: 'unique',
   }));
 
   // Presets & Folders State
@@ -562,6 +595,58 @@ export default function App() {
   useEffect(() => {
     if (!dbHydrated || !pendingSharedSetup) return;
 
+    if (pendingSharedSetup.itemMode === 'unique' && pendingSharedSetup.uniqueConfig) {
+      const cfg = pendingSharedSetup.uniqueConfig;
+      const uniquesList = database.uniques ?? [];
+      const matchedUnique =
+        uniquesList.find((u) => u.id === cfg.uniqueId) ??
+        uniquesList.find((u) => u.name.toLowerCase() === cfg.uniqueName.toLowerCase());
+      const resolvedUniqueId = matchedUnique?.id ?? cfg.uniqueId;
+      const targetCatId = matchedUnique?.categoryId ?? pendingSharedSetup.categoryId;
+      const vaalPool = (database.modsByCategory[targetCatId] ?? []).filter(
+        (m) => m.pool === 'corrupted'
+      );
+      const resolvedVaal = resolveSelectedModsForCategory(
+        pendingSharedSetup.selectedMods,
+        vaalPool,
+        manualMappingsRef.current
+      );
+      setItemMode('unique');
+      setSelectedUniqueId(resolvedUniqueId);
+      setSelectedUniqueVariant(cfg.variant);
+      setSelectedUniqueStats(
+        cfg.selectedStats.map((st) => ({
+          statLineId: st.statLineId,
+          multiplier: st.multiplier,
+          direction: st.direction,
+          required: Boolean(st.required),
+          reqValue: st.reqValue ?? '',
+        }))
+      );
+      setUniqueVaalMods(resolvedVaal);
+      setUniqueVaalCountGroupMins(normalizeCountGroupMins(cfg.vaalCountGroupMins));
+      setUniquePerfectionPct(cfg.perfectionPct);
+      setUniqueManualMinOverride(cfg.manualMinOverride ?? '');
+      setUniqueIsMinCleared(Boolean(cfg.isMinCleared));
+      setUniqueQuickFilters((prev) => {
+        const merged = normalizeQuickTradeFilters({
+          ...prev,
+          ...pendingSharedSetup.filters,
+          league: pendingSharedSetup.filters.league || prev.league,
+          rarity: 'unique',
+          openPrefix: false,
+          openSuffix: false,
+        });
+        return {
+          ...merged,
+          sort: adaptSortOptionForContext(merged.sort, targetCatId, 'all'),
+        };
+      });
+      setSharedSetupBannerVisible(true);
+      setPendingSharedSetup(null);
+      return;
+    }
+
     const targetCategory =
       database.categories.find((c) => c.id === pendingSharedSetup.categoryId)?.id ??
       (database.modsByCategory[pendingSharedSetup.categoryId]
@@ -586,6 +671,7 @@ export default function App() {
       pendingSharedSetup.baseType && isNormalRareDroppableBase({ name: pendingSharedSetup.baseType })
         ? pendingSharedSetup.baseType
         : '';
+    setItemMode('rare');
     setCategoryId(targetCategory);
     setDefenseSubtype(pendingSharedSetup.defenseSubtype);
     setBaseType(safeSharedBase);
@@ -1210,8 +1296,153 @@ export default function App() {
     ]
   );
 
-  // PoE 2 Trade Payload & Direct URL
-  const tradePayload = useMemo(() => {
+  // === UNIQUE MODE O(1) INDEXING, DELTA NORMALIZATION & TRADE PAYLOAD ===
+  const allUniques = useMemo(() => database.uniques ?? [], [database.uniques]);
+  const totalDbUniques = allUniques.length;
+
+  const selectedUnique = useMemo(
+    () => (selectedUniqueId ? allUniques.find((u) => u.id === selectedUniqueId) ?? null : null),
+    [allUniques, selectedUniqueId]
+  );
+
+  const uniqueActiveCategory: ItemCategoryMeta = useMemo(() => {
+    if (!selectedUnique) return activeCategory;
+    const found =
+      database.categories.find((c) => c.id === selectedUnique.categoryId) ??
+      POE2_CATEGORIES.find((c) => c.id === selectedUnique.categoryId);
+    if (found) return found;
+    return {
+      id: selectedUnique.categoryId,
+      label: selectedUnique.categoryLabel,
+      group: 'jewellery',
+      hasDefenseSubtypes: false,
+      isWeapon: false,
+      defaultTags: [],
+    };
+  }, [selectedUnique, database.categories, activeCategory]);
+
+  const activeUniqueLines = useMemo(() => {
+    if (!selectedUnique) {
+      return {
+        rollableImplicits: [] as UniqueStatLine[],
+        rollableExplicits: [] as UniqueStatLine[],
+        fixedLines: [] as UniqueStatLine[],
+      };
+    }
+    return getActiveUniqueLines(selectedUnique, selectedUniqueVariant);
+  }, [selectedUnique, selectedUniqueVariant]);
+
+  const allActiveRollableUniqueStats = useMemo(
+    () => [...activeUniqueLines.rollableImplicits, ...activeUniqueLines.rollableExplicits],
+    [activeUniqueLines]
+  );
+
+  // Memoized O(1) category BASE MODS map so Local vs Global Trade stat IDs resolve accurately
+  const uniqueCategoryBaseModLookup = useMemo(
+    () =>
+      buildCategoryBaseModLookup(
+        selectedUnique ? database.modsByCategory[selectedUnique.categoryId] : undefined
+      ),
+    [database.modsByCategory, selectedUnique]
+  );
+
+  const resolvedUniqueStatByLineId = useMemo(() => {
+    const map = new Map<string, ResolvedUniqueStatTradeResult>();
+    if (!selectedUnique) return map;
+    for (const stat of allActiveRollableUniqueStats) {
+      map.set(
+        stat.id,
+        resolveUniqueStatTradeId(
+          stat,
+          selectedUnique.categoryId,
+          uniqueCategoryBaseModLookup,
+          statLookupIndex,
+          manualMappings
+        )
+      );
+    }
+    return map;
+  }, [
+    selectedUnique,
+    allActiveRollableUniqueStats,
+    uniqueCategoryBaseModLookup,
+    statLookupIndex,
+    manualMappings,
+  ]);
+
+  const selectedUniqueStatMap = useMemo(() => {
+    const map = new Map<string, SelectedUniqueStatConfig>();
+    for (const sel of selectedUniqueStats) {
+      map.set(sel.statLineId, sel);
+    }
+    return map;
+  }, [selectedUniqueStats]);
+
+  // Vaal Implicits for the selected Unique's category
+  const uniqueCategoryVaalMods = useMemo(() => {
+    if (!selectedUnique) return [] as ModDefinition[];
+    return (database.modsByCategory[selectedUnique.categoryId] ?? []).filter(
+      (m) => m.pool === 'corrupted'
+    );
+  }, [database.modsByCategory, selectedUnique]);
+
+  const uniqueSelectedVaalMap = useMemo(() => {
+    const map = new Map<string, SelectedModConfig>();
+    for (const sel of uniqueVaalMods) {
+      map.set(sel.modId, sel);
+    }
+    return map;
+  }, [uniqueVaalMods]);
+
+  const uniqueVaalResolvedTradeByModId = useMemo(() => {
+    const map = new Map<string, ResolvedTradeStatResult>();
+    for (const mod of uniqueCategoryVaalMods) {
+      map.set(mod.id, resolveModTradeStat(mod, statLookupIndex, manualMappings));
+    }
+    return map;
+  }, [uniqueCategoryVaalMods, statLookupIndex, manualMappings]);
+
+  const uniqueVaalStatIdByModId = useMemo(() => {
+    const map = new Map<string, string | undefined>();
+    for (const [id, res] of uniqueVaalResolvedTradeByModId.entries()) {
+      map.set(id, res.statId);
+    }
+    return map;
+  }, [uniqueVaalResolvedTradeByModId]);
+
+  const uniqueDeltaCalc = useMemo(
+    () =>
+      calculateUniqueDeltaWeights({
+        rollableStats: allActiveRollableUniqueStats,
+        selectedStatMap: selectedUniqueStatMap,
+        resolvedStatByLineId: resolvedUniqueStatByLineId,
+        vaalMods: uniqueCategoryVaalMods,
+        selectedVaalMods: uniqueVaalMods,
+        vaalCountGroupMins: uniqueVaalCountGroupMins,
+        vaalStatIdByModId: uniqueVaalStatIdByModId,
+        maxIlvl: DEFAULT_MAX_ILVL,
+        vmaxOverrides,
+        perfectionPct: uniquePerfectionPct,
+        manualMinOverride: uniqueManualMinOverride,
+        isMinCleared: uniqueIsMinCleared,
+      }),
+    [
+      allActiveRollableUniqueStats,
+      selectedUniqueStatMap,
+      resolvedUniqueStatByLineId,
+      uniqueCategoryVaalMods,
+      uniqueVaalMods,
+      uniqueVaalCountGroupMins,
+      uniqueVaalStatIdByModId,
+      vmaxOverrides,
+      uniquePerfectionPct,
+      uniqueManualMinOverride,
+      uniqueIsMinCleared,
+    ]
+  );
+
+  // PoE 2 Trade Payload & Direct URL (Rare / Craft vs Unique)
+  const rareTradePayload = useMemo(() => {
     return buildTradePayload({
       category: activeCategory,
       baseType,
@@ -1239,17 +1470,78 @@ export default function App() {
     database.emptySuffixStatId,
   ]);
 
-  const tradeUrl = useMemo(() => {
-    return buildTradeUrl(effectiveQuickFilters.league, tradePayload);
-  }, [effectiveQuickFilters.league, tradePayload]);
+  const uniqueTradePayload = useMemo(() => {
+    return buildTradePayload({
+      category: uniqueActiveCategory,
+      uniqueName: selectedUnique?.name,
+      baseType: selectedUnique?.baseType ?? '',
+      allowSignedWeights: true,
+      weightedFilters: uniqueDeltaCalc.weightedFilters,
+      requiredFilters: uniqueDeltaCalc.requiredFilters,
+      notFilters: uniqueDeltaCalc.notFilters,
+      countGroups: uniqueDeltaCalc.countGroups,
+      minWeightSum: uniqueDeltaCalc.tradeMin,
+      filters: {
+        ...uniqueQuickFilters,
+        rarity: 'unique',
+        openPrefix: false,
+        openSuffix: false,
+      },
+    });
+  }, [uniqueActiveCategory, selectedUnique, uniqueDeltaCalc, uniqueQuickFilters]);
 
-  const activeMappedCount = mappedSelectedEntries.length + constraintGroupData.filterOnlyCount;
+  const tradePayload = itemMode === 'unique' ? uniqueTradePayload : rareTradePayload;
+
+  const activeLeagueName =
+    itemMode === 'unique' ? uniqueQuickFilters.league : effectiveQuickFilters.league;
+
+  const tradeUrl = useMemo(() => {
+    return buildTradeUrl(activeLeagueName, tradePayload);
+  }, [activeLeagueName, tradePayload]);
+
+  const activeMappedCount =
+    itemMode === 'unique'
+      ? selectedUnique
+        ? Math.max(uniqueDeltaCalc.mappedActiveCount, 1)
+        : 0
+      : mappedSelectedEntries.length + constraintGroupData.filterOnlyCount;
 
   // Live 4-tier resolution & matching same-text candidates for the currently open Stat ID Mapper modal
   const mappingModResolved = useMemo(() => {
     if (!mappingMod) return null;
+    if (mappingMod.id.startsWith('unique::')) {
+      const matchingLine = allActiveRollableUniqueStats.find(
+        (line) =>
+          selectedUnique && getUniqueStatMappingKey(selectedUnique.categoryId, line) === mappingMod.id
+      );
+      if (matchingLine) {
+        const res = resolvedUniqueStatByLineId.get(matchingLine.id);
+        if (res) {
+          return {
+            statId: res.statId,
+            statText: res.statText,
+            isManual: res.isManual,
+            resolutionTier: res.isManual
+              ? ('user_override' as const)
+              : res.source === 'category_base'
+                ? ('verified_map' as const)
+                : res.statId
+                  ? ('unique' as const)
+                  : ('unmapped' as const),
+            allSameTextCandidates: res.allSameTextCandidates,
+          };
+        }
+      }
+    }
     return resolveModTradeStat(mappingMod, statLookupIndex, manualMappings);
-  }, [mappingMod, manualMappings, statLookupIndex]);
+  }, [
+    mappingMod,
+    manualMappings,
+    statLookupIndex,
+    allActiveRollableUniqueStats,
+    selectedUnique,
+    resolvedUniqueStatByLineId,
+  ]);
 
   // Handlers
   const handleCategoryChange = (newCategoryId: string) => {
@@ -1414,6 +1706,254 @@ export default function App() {
     setMappingMod(mod);
   }, []);
 
+  // === UNIQUE MODE HANDLERS ===
+  const buildAutoSelectedStatsForUnique = useCallback(
+    (unique: UniqueItemRecord, variantIndex: number): SelectedUniqueStatConfig[] => {
+      const { rollableImplicits, rollableExplicits } = getActiveUniqueLines(unique, variantIndex);
+      const baseLookup = buildCategoryBaseModLookup(database.modsByCategory[unique.categoryId]);
+      const allRollable = [...rollableImplicits, ...rollableExplicits];
+      const next: SelectedUniqueStatConfig[] = [];
+      for (const stat of allRollable) {
+        const res = resolveUniqueStatTradeId(
+          stat,
+          unique.categoryId,
+          baseLookup,
+          statLookupIndex,
+          manualMappings
+        );
+        if (res.statId) {
+          next.push({
+            statLineId: stat.id,
+            multiplier: 1.0,
+            direction: stat.defaultDirection,
+            required: false,
+            reqValue: '',
+          });
+        }
+      }
+      return next;
+    },
+    [database.modsByCategory, statLookupIndex, manualMappings]
+  );
+
+  const handleSelectUnique = useCallback(
+    (unique: UniqueItemRecord) => {
+      const variant = unique.defaultVariant;
+      setSelectedUniqueId(unique.id);
+      setSelectedUniqueVariant(variant);
+      setSelectedUniqueStats(buildAutoSelectedStatsForUnique(unique, variant));
+      setUniqueVaalMods([]);
+      setUniqueVaalCountGroupMins({});
+      setUniqueManualMinOverride('');
+      setUniqueIsMinCleared(false);
+      setUniqueQuickFilters((prev) => ({
+        ...prev,
+        rarity: 'unique',
+        sort: adaptSortOptionForContext(prev.sort, unique.categoryId, 'all'),
+      }));
+    },
+    [buildAutoSelectedStatsForUnique]
+  );
+
+  const handleSelectUniqueVariant = useCallback(
+    (variantIndex: number) => {
+      if (!selectedUnique) return;
+      setSelectedUniqueVariant(variantIndex);
+      setSelectedUniqueStats(buildAutoSelectedStatsForUnique(selectedUnique, variantIndex));
+      setUniqueManualMinOverride('');
+      setUniqueIsMinCleared(false);
+    },
+    [selectedUnique, buildAutoSelectedStatsForUnique]
+  );
+
+  const handleToggleUniqueStat = useCallback(
+    (statLineId: string) => {
+      setSelectedUniqueStats((prev) => {
+        if (prev.some((s) => s.statLineId === statLineId)) {
+          return prev.filter((s) => s.statLineId !== statLineId);
+        }
+        const line = allActiveRollableUniqueStats.find((l) => l.id === statLineId);
+        return [
+          ...prev,
+          {
+            statLineId,
+            multiplier: 1.0,
+            direction: line?.defaultDirection ?? 'up',
+            required: false,
+            reqValue: '',
+          },
+        ];
+      });
+    },
+    [allActiveRollableUniqueStats]
+  );
+
+  const handleSelectAllUniqueRollable = useCallback(() => {
+    if (!selectedUnique) return;
+    setSelectedUniqueStats(
+      allActiveRollableUniqueStats.map((stat) => {
+        const existing = selectedUniqueStatMap.get(stat.id);
+        return (
+          existing ?? {
+            statLineId: stat.id,
+            multiplier: 1.0,
+            direction: stat.defaultDirection,
+            required: false,
+            reqValue: '',
+          }
+        );
+      })
+    );
+  }, [selectedUnique, allActiveRollableUniqueStats, selectedUniqueStatMap]);
+
+  const handleClearAllUniqueRollable = useCallback(() => {
+    setSelectedUniqueStats([]);
+  }, []);
+
+  const handleToggleUniqueStatDirection = useCallback(
+    (statLineId: string) => {
+      setSelectedUniqueStats((prev) => {
+        const exists = prev.some((s) => s.statLineId === statLineId);
+        if (exists) {
+          return prev.map((s) =>
+            s.statLineId === statLineId
+              ? { ...s, direction: s.direction === 'down' ? 'up' : 'down' }
+              : s
+          );
+        }
+        const line = allActiveRollableUniqueStats.find((l) => l.id === statLineId);
+        const flipped = (line?.defaultDirection ?? 'up') === 'down' ? 'up' : 'down';
+        return [
+          ...prev,
+          { statLineId, multiplier: 1.0, direction: flipped, required: false, reqValue: '' },
+        ];
+      });
+    },
+    [allActiveRollableUniqueStats]
+  );
+
+  const handleUniqueStatMultiplierChange = useCallback(
+    (statLineId: string, rawValue: string) => {
+      const parsed = Number(rawValue);
+      const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+      setSelectedUniqueStats((prev) =>
+        prev.map((s) =>
+          s.statLineId === statLineId
+            ? { ...s, multiplier: numeric, rawMultiplier: rawValue }
+            : s
+        )
+      );
+    },
+    []
+  );
+
+  const handleToggleUniqueStatRequired = useCallback((statLineId: string) => {
+    setSelectedUniqueStats((prev) =>
+      prev.map((s) =>
+        s.statLineId === statLineId ? { ...s, required: !s.required } : s
+      )
+    );
+  }, []);
+
+  const handleUniqueStatReqValueChange = useCallback((statLineId: string, rawValue: string) => {
+    setSelectedUniqueStats((prev) =>
+      prev.map((s) =>
+        s.statLineId === statLineId ? { ...s, required: true, reqValue: rawValue } : s
+      )
+    );
+  }, []);
+
+  const handleOpenUniqueStatMapper = useCallback(
+    (stat: UniqueStatLine) => {
+      if (!selectedUnique) return;
+      const syntheticMod: ModDefinition = {
+        id: getUniqueStatMappingKey(selectedUnique.categoryId, stat),
+        group: `Unique::${selectedUnique.id}`,
+        categoryId: selectedUnique.categoryId,
+        text: stat.normalizedTemplate,
+        affixType: stat.section === 'implicit' ? 'implicit' : 'prefix',
+        pool: 'base',
+        isRangeMod: stat.isDualRange,
+        isLocal: false,
+        tiers: [
+          {
+            id: stat.id,
+            name: selectedUnique.name,
+            tierNumber: 1,
+            requiredLevel: 1,
+            values:
+              stat.min !== undefined && stat.max !== undefined
+                ? [{ min: stat.min, max: stat.max }]
+                : [{ min: 1, max: 1 }],
+          },
+        ],
+      };
+      setMappingMod(syntheticMod);
+    },
+    [selectedUnique]
+  );
+
+  const handleToggleUniqueVaalMod = useCallback((modId: string) => {
+    setUniqueVaalMods((prev) => {
+      if (prev.some((m) => m.modId === modId)) {
+        return prev.filter((m) => m.modId !== modId);
+      }
+      return [...prev, { modId, multiplier: 1.0, mode: 'weighted', required: false, reqMin: '' }];
+    });
+  }, []);
+
+  const handleUniqueVaalMultiplierChange = useCallback((modId: string, rawValue: string) => {
+    const parsed = Number(rawValue);
+    const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+    setUniqueVaalMods((prev) => {
+      if (prev.some((m) => m.modId === modId)) {
+        return prev.map((m) =>
+          m.modId === modId ? { ...m, multiplier: numeric, rawMultiplier: rawValue } : m
+        );
+      }
+      return [
+        ...prev,
+        { modId, multiplier: numeric, rawMultiplier: rawValue, mode: 'weighted', required: false, reqMin: '' },
+      ];
+    });
+  }, []);
+
+  const handleUniqueVaalCycleMode = useCallback((modId: string) => {
+    setUniqueVaalMods((prev) => {
+      const next = getNextModConstraintState(prev, modId);
+      return prev.map((m) =>
+        m.modId === modId
+          ? {
+              ...m,
+              mode: next.mode,
+              countGroup: next.countGroup,
+              required: next.mode === 'req',
+            }
+          : m
+      );
+    });
+  }, []);
+
+  const handleUniqueVaalReqMinChange = useCallback((modId: string, rawValue: string) => {
+    setUniqueVaalMods((prev) =>
+      prev.map((m) => {
+        if (m.modId !== modId) return m;
+        const resolved = resolveModConstraintMode(m);
+        if (resolved.mode === 'count') {
+          return { ...m, mode: 'count', countGroup: resolved.countGroup, required: false, reqMin: rawValue };
+        }
+        return { ...m, mode: 'req', countGroup: undefined, required: true, reqMin: rawValue };
+      })
+    );
+  }, []);
+
+  const handleUniqueVaalCountGroupMinChange = useCallback((group: number, min: number) => {
+    setUniqueVaalCountGroupMins((prev) => ({
+      ...prev,
+      [group]: Math.max(1, Math.floor(min)),
+    }));
+  }, []);
+
   const handleOpenAddCustomModModal = useCallback(() => {
     setAddCustomModModalOpen(true);
   }, []);
@@ -1461,6 +2001,7 @@ export default function App() {
     setLeagueState(result.nextState);
     if (result.nextSelectedLeague !== quickFilters.league) {
       setQuickFilters((prev) => ({ ...prev, league: result.nextSelectedLeague }));
+      setUniqueQuickFilters((prev) => ({ ...prev, league: result.nextSelectedLeague }));
     }
     showLeagueToast(
       'success',
@@ -1498,6 +2039,7 @@ export default function App() {
     if (!clean) return;
     setLeagueState((prev) => addCustomLeagueToState(prev, clean));
     setQuickFilters((prev) => ({ ...prev, league: clean }));
+    setUniqueQuickFilters((prev) => ({ ...prev, league: clean }));
     showLeagueToast('success', `Added and selected custom league "${clean}".`, 3000);
   };
 
@@ -1701,32 +2243,90 @@ export default function App() {
     }
   };
 
+  const buildCurrentUniqueConfig = (): SavedUniqueConfig | undefined => {
+    if (!selectedUnique) return undefined;
+    const activeVaalMins: CountGroupMins = {};
+    for (const info of uniqueDeltaCalc.activeVaalCountGroups) {
+      activeVaalMins[info.group] = info.effectiveMin;
+    }
+    const cleanVaal = normalizeSavedSelectedMods(uniqueVaalMods);
+    return {
+      uniqueId: selectedUnique.id,
+      uniqueName: selectedUnique.name,
+      baseType: selectedUnique.baseType,
+      variant: selectedUniqueVariant,
+      selectedStats: selectedUniqueStats.map((s) => ({
+        statLineId: s.statLineId,
+        multiplier: s.multiplier,
+        direction: s.direction,
+        ...(s.required ? { required: true } : {}),
+        ...(s.required && s.reqValue?.trim() ? { reqValue: s.reqValue.trim() } : {}),
+      })),
+      ...(cleanVaal.length > 0 ? { vaalMods: cleanVaal } : {}),
+      ...(Object.keys(activeVaalMins).length > 0 ? { vaalCountGroupMins: activeVaalMins } : {}),
+      perfectionPct: uniquePerfectionPct,
+      ...(uniqueManualMinOverride.trim() !== ''
+        ? { manualMinOverride: uniqueManualMinOverride.trim() }
+        : {}),
+      ...(uniqueIsMinCleared ? { isMinCleared: true } : {}),
+    };
+  };
+
   const handleSavePreset = (name: string, folderId: string | null, note: string = '') => {
     const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
+    const uniqueConfig = itemMode === 'unique' ? buildCurrentUniqueConfig() : undefined;
+    const isSavingUnique = itemMode === 'unique' && Boolean(uniqueConfig);
+
     const activeCountMins: CountGroupMins = {};
     for (const info of activeCountGroups) {
       activeCountMins[info.group] = info.effectiveMin;
     }
-    const newPreset: SavedPreset = {
-      id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name,
-      note: cleanNote,
-      folderId,
-      order: 0,
-      createdAt: now,
-      updatedAt: now,
-      categoryId: activeCategory.id,
-      defenseSubtype,
-      baseType,
-      maxIlvl,
-      selectedMods: normalizeSavedSelectedMods(selectedMods),
-      ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
-      threshold: { ...thresholdSettings },
-      filters: { ...quickFilters },
-      ...(holisticTarget.mode !== 'off' ? { holisticTarget: { ...holisticTarget } } : {}),
-      tradeUrl,
-    };
+
+    const newPreset: SavedPreset = isSavingUnique
+      ? {
+          id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          note: cleanNote,
+          folderId,
+          order: 0,
+          createdAt: now,
+          updatedAt: now,
+          itemMode: 'unique',
+          uniqueConfig,
+          categoryId: uniqueActiveCategory.id,
+          defenseSubtype: 'all',
+          baseType: selectedUnique!.baseType,
+          maxIlvl: DEFAULT_MAX_ILVL,
+          selectedMods: uniqueConfig!.vaalMods ?? [],
+          threshold: {
+            targetMatchedMods: 1,
+            targetPerfectionPct: uniquePerfectionPct,
+            manualMinOverride: uniqueManualMinOverride,
+            isMinCleared: uniqueIsMinCleared,
+          },
+          filters: { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false },
+          tradeUrl,
+        }
+      : {
+          id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          note: cleanNote,
+          folderId,
+          order: 0,
+          createdAt: now,
+          updatedAt: now,
+          categoryId: activeCategory.id,
+          defenseSubtype,
+          baseType,
+          maxIlvl,
+          selectedMods: normalizeSavedSelectedMods(selectedMods),
+          ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
+          threshold: { ...thresholdSettings },
+          filters: { ...quickFilters },
+          ...(holisticTarget.mode !== 'off' ? { holisticTarget: { ...holisticTarget } } : {}),
+          tradeUrl,
+        };
     setPresets((prev) => {
       const existingInFolder = getPresetsInFolder(folderId, prev, folders);
       const shiftedOrderMap = new Map<string, number>();
@@ -1742,6 +2342,54 @@ export default function App() {
   };
 
   const handleLoadPreset = (preset: SavedPreset) => {
+    if (preset.itemMode === 'unique' && preset.uniqueConfig) {
+      const cfg = preset.uniqueConfig;
+      const matchedUnique =
+        allUniques.find((u) => u.id === cfg.uniqueId) ??
+        allUniques.find((u) => u.name.toLowerCase() === cfg.uniqueName.toLowerCase());
+      const resolvedUniqueId = matchedUnique?.id ?? cfg.uniqueId;
+      const targetCatId = matchedUnique?.categoryId ?? preset.categoryId;
+      const vaalPool = (database.modsByCategory[targetCatId] ?? []).filter(
+        (m) => m.pool === 'corrupted'
+      );
+      const resolvedVaal = resolveSelectedModsForCategory(
+        normalizeSavedSelectedMods(cfg.vaalMods),
+        vaalPool,
+        manualMappings
+      );
+      const normalizedFilters = normalizeQuickTradeFilters(preset.filters);
+
+      setItemMode('unique');
+      setSelectedUniqueId(resolvedUniqueId);
+      setSelectedUniqueVariant(cfg.variant);
+      setSelectedUniqueStats(
+        cfg.selectedStats.map((st) => ({
+          statLineId: st.statLineId,
+          multiplier: st.multiplier,
+          direction: st.direction,
+          required: Boolean(st.required),
+          reqValue: st.reqValue ?? '',
+        }))
+      );
+      setUniqueVaalMods(resolvedVaal);
+      setUniqueVaalCountGroupMins(normalizeCountGroupMins(cfg.vaalCountGroupMins));
+      setUniquePerfectionPct(cfg.perfectionPct);
+      setUniqueManualMinOverride(cfg.manualMinOverride ?? '');
+      setUniqueIsMinCleared(Boolean(cfg.isMinCleared));
+      setUniqueQuickFilters({
+        ...normalizedFilters,
+        rarity: 'unique',
+        openPrefix: false,
+        openSuffix: false,
+        sort: adaptSortOptionForContext(normalizedFilters.sort, targetCatId, 'all'),
+      });
+      setSharedSetupBannerVisible(false);
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setSidebarOpen(false);
+      }
+      return;
+    }
+
     const normalizedMods = normalizeSavedSelectedMods(preset.selectedMods);
     const snapshotMods = buildCategoryModsSnapshot(
       database,
@@ -1765,6 +2413,7 @@ export default function App() {
         ? preset.baseType
         : '';
 
+    setItemMode('rare');
     setCategoryId(preset.categoryId);
     setDefenseSubtype(preset.defenseSubtype);
     setBaseType(safePresetBase);
@@ -1840,6 +2489,9 @@ export default function App() {
     const trimmed = name.trim() || target.name;
     const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
+    const uniqueConfig = itemMode === 'unique' ? buildCurrentUniqueConfig() : undefined;
+    const isSavingUnique = itemMode === 'unique' && Boolean(uniqueConfig);
+
     const activeCountMins: CountGroupMins = {};
     for (const info of activeCountGroups) {
       activeCountMins[info.group] = info.effectiveMin;
@@ -1847,22 +2499,48 @@ export default function App() {
     setPresets((prev) => {
       let next = prev.map((p) =>
         p.id === presetId
-          ? {
-              ...p,
-              name: trimmed,
-              note: cleanNote,
-              updatedAt: now,
-              categoryId: activeCategory.id,
-              defenseSubtype,
-              baseType,
-              maxIlvl,
-              selectedMods: normalizeSavedSelectedMods(selectedMods),
-              countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
-              threshold: { ...thresholdSettings },
-              filters: { ...quickFilters },
-              holisticTarget: holisticTarget.mode !== 'off' ? { ...holisticTarget } : undefined,
-              tradeUrl,
-            }
+          ? isSavingUnique
+            ? {
+                ...p,
+                name: trimmed,
+                note: cleanNote,
+                updatedAt: now,
+                itemMode: 'unique' as const,
+                uniqueConfig,
+                categoryId: uniqueActiveCategory.id,
+                defenseSubtype: 'all' as const,
+                baseType: selectedUnique!.baseType,
+                maxIlvl: DEFAULT_MAX_ILVL,
+                selectedMods: uniqueConfig!.vaalMods ?? [],
+                countGroupMins: undefined,
+                threshold: {
+                  targetMatchedMods: 1,
+                  targetPerfectionPct: uniquePerfectionPct,
+                  manualMinOverride: uniqueManualMinOverride,
+                  isMinCleared: uniqueIsMinCleared,
+                },
+                filters: { ...uniqueQuickFilters, rarity: 'unique' as const, openPrefix: false, openSuffix: false },
+                holisticTarget: undefined,
+                tradeUrl,
+              }
+            : {
+                ...p,
+                name: trimmed,
+                note: cleanNote,
+                updatedAt: now,
+                itemMode: undefined,
+                uniqueConfig: undefined,
+                categoryId: activeCategory.id,
+                defenseSubtype,
+                baseType,
+                maxIlvl,
+                selectedMods: normalizeSavedSelectedMods(selectedMods),
+                countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
+                threshold: { ...thresholdSettings },
+                filters: { ...quickFilters },
+                holisticTarget: holisticTarget.mode !== 'off' ? { ...holisticTarget } : undefined,
+                tradeUrl,
+              }
           : p
       );
       if ((target.folderId ?? null) !== (folderId ?? null)) {
@@ -1922,23 +2600,51 @@ export default function App() {
   };
 
   const handleShareSetup = async () => {
-    const activeCountMins: CountGroupMins = {};
-    for (const info of activeCountGroups) {
-      activeCountMins[info.group] = info.effectiveMin;
+    let hash: string;
+    if (itemMode === 'unique' && selectedUnique) {
+      const uniqueConfig = buildCurrentUniqueConfig()!;
+      const vaalModMap = new Map<string, ModDefinition>(
+        uniqueCategoryVaalMods.map((m) => [m.id, m])
+      );
+      hash = encodeSharedSetupToHash({
+        itemMode: 'unique',
+        uniqueConfig,
+        categoryId: uniqueActiveCategory.id,
+        defenseSubtype: 'all',
+        baseType: selectedUnique.baseType,
+        maxIlvl: DEFAULT_MAX_ILVL,
+        selectedMods: uniqueVaalMods,
+        countGroupMins: uniqueConfig.vaalCountGroupMins,
+        categoryModById: vaalModMap,
+        manualMappings,
+        threshold: {
+          targetMatchedMods: 1,
+          targetPerfectionPct: uniquePerfectionPct,
+          manualMinOverride: uniqueManualMinOverride,
+          isMinCleared: uniqueIsMinCleared,
+        },
+        filters: { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false },
+      });
+    } else {
+      const activeCountMins: CountGroupMins = {};
+      for (const info of activeCountGroups) {
+        activeCountMins[info.group] = info.effectiveMin;
+      }
+      hash = encodeSharedSetupToHash({
+        itemMode: 'rare',
+        categoryId: activeCategory.id,
+        defenseSubtype,
+        baseType,
+        maxIlvl,
+        selectedMods,
+        countGroupMins: activeCountMins,
+        categoryModById,
+        manualMappings,
+        threshold: thresholdSettings,
+        filters: quickFilters,
+        holisticTarget,
+      });
     }
-    const hash = encodeSharedSetupToHash({
-      categoryId: activeCategory.id,
-      defenseSubtype,
-      baseType,
-      maxIlvl,
-      selectedMods,
-      countGroupMins: activeCountMins,
-      categoryModById,
-      manualMappings,
-      threshold: thresholdSettings,
-      filters: quickFilters,
-      holisticTarget,
-    });
     const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
     try {
       await navigator.clipboard.writeText(shareUrl);
@@ -2196,7 +2902,7 @@ export default function App() {
 
               <div
                 data-testid="header-db-badge"
-                title={`${database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'} · ${totalDbMods.toLocaleString()} mods · Updated: ${formatUpdatedTimestamp(database.updatedAt)}`}
+                title={`${database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'} · ${totalDbMods.toLocaleString()} mods · ${totalDbUniques.toLocaleString()} uniques · Updated: ${formatUpdatedTimestamp(database.updatedAt)}`}
                 className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#171720] border border-[#272734] text-[11px] text-[#9c9990] whitespace-nowrap shrink-0"
               >
                 <span className={database.source === 'starter' ? 'text-[#e0b455] font-medium' : 'text-[#34d399] font-medium'}>
@@ -2423,225 +3129,359 @@ export default function App() {
 
           {/* Center Scrollable Mod Builder Workspace */}
           <main className="flex-1 min-w-0 px-3 py-2.5 space-y-2.5">
-              {/* Top Item Selection Bar */}
+              {/* Top Item Selection Bar with Mode Switcher (`Rare / Craft` | `Unique`) */}
               <section
                 aria-label="Item Selection Controls"
                 className="rounded-lg border border-[#272731] bg-[#131318] p-3 space-y-2.5"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
-                  {/* Item Category */}
-                  <div className="lg:col-span-3">
-                    <label htmlFor="item-category-select" className="block text-xs text-[#b7b4aa] mb-1">
-                      Item Category
-                    </label>
-                    <select
-                      id="item-category-select"
-                      value={activeCategory.id}
-                      onChange={(e) => handleCategoryChange(e.target.value)}
-                      className="w-full px-2.5 py-2 text-sm rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+                <div className="flex flex-col xl:flex-row xl:items-end gap-2.5">
+                  {/* Segmented Mode Switcher: Rare / Craft | Unique */}
+                  <div className="shrink-0">
+                    <span className="block text-xs text-[#b7b4aa] mb-1">Mode</span>
+                    <div
+                      role="group"
+                      aria-label="Item Mode"
+                      data-testid="item-mode-switcher"
+                      className="inline-grid grid-cols-2 p-0.5 h-[38px] rounded-md bg-[#0e0e13] border border-[#2a2a36]"
                     >
-                      {groupedCategories.map((grp) => (
-                        <optgroup key={grp.group} label={grp.label}>
-                          {grp.items.map((cat) => {
-                            const count =
-                              (database.modsByCategory[cat.id] ?? []).length +
-                              (customModCountByCategory[cat.id] ?? 0);
-                            return (
-                              <option key={cat.id} value={cat.id}>
-                                {cat.label} ({count})
-                              </option>
-                            );
-                          })}
-                        </optgroup>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Base Type (Custom PoE 2 Dropdown with Full Hover Tooltip) */}
-                  <div className="lg:col-span-3">
-                    <label htmlFor="base-type-select" className="block text-xs text-[#b7b4aa] mb-1">
-                      Base Type
-                    </label>
-                    <BaseTypeDropdown
-                      id="base-type-select"
-                      value={baseType}
-                      items={availableBaseItems}
-                      categoryLabel={activeCategory.label}
-                      showDefenseBadge={Boolean(
-                        activeCategory.hasDefenseSubtypes && defenseSubtype === 'all'
-                      )}
-                      onChange={setBaseType}
-                    />
-                  </div>
-
-                  {/* Max ilvl Slider + Numeric Input */}
-                  <div className="lg:col-span-3">
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="max-ilvl-number" className="text-xs text-[#b7b4aa] inline-flex items-center gap-1.5">
-                        <SlidersHorizontal className="w-3.5 h-3.5 text-[#c89b3c]" />
-                        <span>Max ilvl</span>
-                      </label>
-                      <input
-                        id="max-ilvl-number"
-                        type="number"
-                        min="1"
-                        max="85"
-                        value={maxIlvl}
-                        onChange={(e) => {
-                          const v = Math.max(1, Math.min(85, Number(e.target.value) || 1));
-                          setMaxIlvl(v);
-                        }}
-                        className="w-14 px-2 py-0.5 text-right text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#e0b455] focus:border-[#c89b3c] focus:outline-none"
-                      />
+                      <button
+                        type="button"
+                        data-testid="mode-btn-rare"
+                        aria-pressed={itemMode === 'rare'}
+                        onClick={() => setItemMode('rare')}
+                        className={`px-2.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          itemMode === 'rare'
+                            ? 'bg-[#262420] text-[#f2e8cf] border border-[#c89b3c]/60 shadow-xs'
+                            : 'text-[#8f8c83] hover:text-[#ecebe6] border border-transparent'
+                        }`}
+                      >
+                        Rare / Craft
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mode-btn-unique"
+                        aria-pressed={itemMode === 'unique'}
+                        onClick={() => setItemMode('unique')}
+                        className={`px-3 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          itemMode === 'unique'
+                            ? 'bg-[#2a190e] text-[#f4b06b] border border-[#ea580c]/65 shadow-xs'
+                            : 'text-[#8f8c83] hover:text-[#f4b06b] border border-transparent'
+                        }`}
+                      >
+                        Unique
+                      </button>
                     </div>
-                    <input
-                      aria-label="Max item level slider"
-                      type="range"
-                      min="1"
-                      max="85"
-                      value={maxIlvl}
-                      onChange={(e) => setMaxIlvl(Number(e.target.value))}
-                      className="w-full h-2 rounded-lg appearance-none bg-[#23232e] accent-[#c89b3c] cursor-pointer"
-                    />
                   </div>
 
-                  {/* Quick Mod Search */}
-                  <div className="lg:col-span-3">
-                    <label htmlFor="mod-search-input" className="block text-xs text-[#b7b4aa] mb-1">
-                      Filter Mods
-                    </label>
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-[#7a7870] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="mod-search-input"
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search life, res, speed..."
-                        className="w-full pl-8 pr-7 py-2 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
-                      />
-                      {searchQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setSearchQuery('')}
-                          aria-label="Clear mod search"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[#85827a] hover:text-[#ecebe6] cursor-pointer"
+                  {itemMode === 'rare' ? (
+                    <div className="flex-1 min-w-0 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+                      {/* Item Category */}
+                      <div className="lg:col-span-3">
+                        <label htmlFor="item-category-select" className="block text-xs text-[#b7b4aa] mb-1">
+                          Item Category
+                        </label>
+                        <select
+                          id="item-category-select"
+                          value={activeCategory.id}
+                          onChange={(e) => handleCategoryChange(e.target.value)}
+                          className="w-full px-2.5 py-2 text-sm rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
                         >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                          {groupedCategories.map((grp) => (
+                            <optgroup key={grp.group} label={grp.label}>
+                              {grp.items.map((cat) => {
+                                const count =
+                                  (database.modsByCategory[cat.id] ?? []).length +
+                                  (customModCountByCategory[cat.id] ?? 0);
+                                return (
+                                  <option key={cat.id} value={cat.id}>
+                                    {cat.label} ({count})
+                                  </option>
+                                );
+                              })}
+                            </optgroup>
+                          ))}
+                        </select>
+                      </div>
 
-                {/* Defense Base (Armour & Shields) + Paste Item (Ctrl+C) Action */}
-                <div className="pt-2.5 border-t border-[#22222c] flex flex-wrap items-center justify-between gap-2">
-                  {activeCategory.hasDefenseSubtypes ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-[#9c9990] mr-1">Defense Base:</span>
-                      <div className="flex flex-wrap items-center gap-1">
-                        {DEFENSE_SUBTYPES.map((def) => {
-                          const active = defenseSubtype === def.id;
-                          return (
+                      {/* Base Type (Custom PoE 2 Dropdown with Full Hover Tooltip) */}
+                      <div className="lg:col-span-3">
+                        <label htmlFor="base-type-select" className="block text-xs text-[#b7b4aa] mb-1">
+                          Base Type
+                        </label>
+                        <BaseTypeDropdown
+                          id="base-type-select"
+                          value={baseType}
+                          items={availableBaseItems}
+                          categoryLabel={activeCategory.label}
+                          showDefenseBadge={Boolean(
+                            activeCategory.hasDefenseSubtypes && defenseSubtype === 'all'
+                          )}
+                          onChange={setBaseType}
+                        />
+                      </div>
+
+                      {/* Max ilvl Slider + Numeric Input */}
+                      <div className="lg:col-span-3">
+                        <div className="flex items-center justify-between mb-1">
+                          <label htmlFor="max-ilvl-number" className="text-xs text-[#b7b4aa] inline-flex items-center gap-1.5">
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#c89b3c]" />
+                            <span>Max ilvl</span>
+                          </label>
+                          <input
+                            id="max-ilvl-number"
+                            type="number"
+                            min="1"
+                            max="85"
+                            value={maxIlvl}
+                            onChange={(e) => {
+                              const v = Math.max(1, Math.min(85, Number(e.target.value) || 1));
+                              setMaxIlvl(v);
+                            }}
+                            className="w-14 px-2 py-0.5 text-right text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#e0b455] focus:border-[#c89b3c] focus:outline-none"
+                          />
+                        </div>
+                        <input
+                          aria-label="Max item level slider"
+                          type="range"
+                          min="1"
+                          max="85"
+                          value={maxIlvl}
+                          onChange={(e) => setMaxIlvl(Number(e.target.value))}
+                          className="w-full h-2 rounded-lg appearance-none bg-[#23232e] accent-[#c89b3c] cursor-pointer"
+                        />
+                      </div>
+
+                      {/* Quick Mod Search */}
+                      <div className="lg:col-span-3">
+                        <label htmlFor="mod-search-input" className="block text-xs text-[#b7b4aa] mb-1">
+                          Filter Mods
+                        </label>
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-[#7a7870] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            id="mod-search-input"
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Search life, res, speed..."
+                            className="w-full pl-8 pr-7 py-2 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
+                          />
+                          {searchQuery && (
                             <button
-                              key={def.id}
                               type="button"
-                              onClick={() => handleDefenseSubtypeChange(def.id)}
-                              aria-pressed={active}
-                              title={def.label}
-                              className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                                active
-                                  ? 'bg-[#c89b3c]/20 border-[#c89b3c] text-[#f2e8cf] font-semibold'
-                                  : 'bg-[#0e0e13] border-[#262632] text-[#9c9990] hover:text-[#ecebe6] hover:border-[#38384a]'
-                              }`}
+                              onClick={() => setSearchQuery('')}
+                              aria-label="Clear mod search"
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#85827a] hover:text-[#ecebe6] cursor-pointer"
                             >
-                              {def.shortLabel}
+                              <X className="w-3.5 h-3.5" />
                             </button>
-                          );
-                        })}
+                          )}
+                        </div>
                       </div>
                     </div>
                   ) : (
-                    <span className="text-[11px] text-[#7f7d75]">
-                      Press <span className="font-mono text-[#b7b4aa]">Ctrl+V</span> anywhere to evaluate or load a copied PoE 2 item
-                    </span>
-                  )}
+                    /* Unique Mode Top Controls: Searchable Unique Selector + Optional Variant + Paste Item */
+                    <div className="flex-1 min-w-0 flex flex-wrap sm:flex-nowrap items-end gap-2.5">
+                      <div className="flex-1 min-w-[220px]">
+                        <label htmlFor="unique-item-select" className="block text-xs text-[#b7b4aa] mb-1">
+                          Unique Item
+                        </label>
+                        <UniqueSelectorDropdown
+                          id="unique-item-select"
+                          uniques={allUniques}
+                          selectedUnique={selectedUnique}
+                          onSelect={handleSelectUnique}
+                        />
+                      </div>
 
-                  <button
-                    type="button"
-                    data-testid="paste-item-open-btn"
-                    onClick={() => {
-                      setPasteItemInitialText('');
-                      setPasteItemModalOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-[#1b1b25] border border-[#c89b3c]/45 text-[#f0e6cc] hover:bg-[#c89b3c]/20 hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap ml-auto"
-                  >
-                    <ClipboardPaste className="w-3.5 h-3.5 text-[#c89b3c]" />
-                    <span>Paste Item (Ctrl+C)</span>
-                  </button>
+                      {selectedUnique && selectedUnique.variants.length >= 2 && (
+                        <div className="w-full sm:w-44 shrink-0">
+                          <label
+                            htmlFor="unique-variant-select"
+                            className="block text-xs text-[#b7b4aa] mb-1"
+                          >
+                            Variant
+                          </label>
+                          <select
+                            id="unique-variant-select"
+                            data-testid="unique-variant-select"
+                            value={selectedUniqueVariant}
+                            onChange={(e) => handleSelectUniqueVariant(Number(e.target.value))}
+                            className="w-full h-[38px] px-2.5 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+                          >
+                            {selectedUnique.variants.map((label, idx) => (
+                              <option key={idx + 1} value={idx + 1}>
+                                {label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="paste-item-open-btn"
+                        onClick={() => {
+                          setPasteItemInitialText('');
+                          setPasteItemModalOpen(true);
+                        }}
+                        className="h-[38px] inline-flex items-center gap-1.5 px-2.5 rounded text-xs font-medium bg-[#1b1b25] border border-[#c89b3c]/45 text-[#f0e6cc] hover:bg-[#c89b3c]/20 hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5 text-[#c89b3c]" />
+                        <span>Paste Item (Ctrl+C)</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
+
+                {/* Rare / Craft Mode Row 2: Defense Base + Paste Item (Ctrl+C) Action */}
+                {itemMode === 'rare' && (
+                  <div className="pt-2.5 border-t border-[#22222c] flex flex-wrap items-center justify-between gap-2">
+                    {activeCategory.hasDefenseSubtypes ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-[#9c9990] mr-1">Defense Base:</span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {DEFENSE_SUBTYPES.map((def) => {
+                            const active = defenseSubtype === def.id;
+                            return (
+                              <button
+                                key={def.id}
+                                type="button"
+                                onClick={() => handleDefenseSubtypeChange(def.id)}
+                                aria-pressed={active}
+                                title={def.label}
+                                className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                                  active
+                                    ? 'bg-[#c89b3c]/20 border-[#c89b3c] text-[#f2e8cf] font-semibold'
+                                    : 'bg-[#0e0e13] border-[#262632] text-[#9c9990] hover:text-[#ecebe6] hover:border-[#38384a]'
+                                }`}
+                              >
+                                {def.shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-[#7f7d75]">
+                        Press <span className="font-mono text-[#b7b4aa]">Ctrl+V</span> anywhere to evaluate or load a copied PoE 2 item
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid="paste-item-open-btn"
+                      onClick={() => {
+                        setPasteItemInitialText('');
+                        setPasteItemModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-[#1b1b25] border border-[#c89b3c]/45 text-[#f0e6cc] hover:bg-[#c89b3c]/20 hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap ml-auto"
+                    >
+                      <ClipboardPaste className="w-3.5 h-3.5 text-[#c89b3c]" />
+                      <span>Paste Item (Ctrl+C)</span>
+                    </button>
+                  </div>
+                )}
               </section>
 
-              {/* Holistic Defence / Weapon DPS Target Bar (between Category/Defense Base card & Selected Mods) */}
-              <HolisticTargetBar
-                state={holisticTarget}
-                result={holisticResult}
-                excludedRuneStats={excludedHolisticRuneStats}
-                onChange={(patch) =>
-                  setHolisticTarget((prev) => ({ ...prev, ...patch }))
-                }
-                onExcludeLocalMods={(modIds) => {
-                  const toRemove = new Set(modIds);
-                  setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
-                }}
-              />
+              {itemMode === 'unique' ? (
+                <UniqueWorkspace
+                  uniques={allUniques}
+                  selectedUnique={selectedUnique}
+                  rollableImplicits={activeUniqueLines.rollableImplicits}
+                  rollableExplicits={activeUniqueLines.rollableExplicits}
+                  fixedLines={activeUniqueLines.fixedLines}
+                  selectedStatMap={selectedUniqueStatMap}
+                  resolvedStatByLineId={resolvedUniqueStatByLineId}
+                  perStatWeightById={uniqueDeltaCalc.perStatWeightById}
+                  vaalMods={uniqueCategoryVaalMods}
+                  selectedVaalMap={uniqueSelectedVaalMap}
+                  vaalResolvedTradeByModId={uniqueVaalResolvedTradeByModId}
+                  statIndex={statLookupIndex}
+                  manualMappings={manualMappings}
+                  vmaxOverrides={vmaxOverrides}
+                  maxIlvl={DEFAULT_MAX_ILVL}
+                  onSelectUnique={handleSelectUnique}
+                  onToggleStat={handleToggleUniqueStat}
+                  onSelectAllRollable={handleSelectAllUniqueRollable}
+                  onClearAllRollable={handleClearAllUniqueRollable}
+                  onDirectionToggle={handleToggleUniqueStatDirection}
+                  onMultiplierChange={handleUniqueStatMultiplierChange}
+                  onToggleRequired={handleToggleUniqueStatRequired}
+                  onReqValueChange={handleUniqueStatReqValueChange}
+                  onOpenUniqueStatMapper={handleOpenUniqueStatMapper}
+                  onToggleVaalMod={handleToggleUniqueVaalMod}
+                  onVaalMultiplierChange={handleUniqueVaalMultiplierChange}
+                  onVaalCycleMode={handleUniqueVaalCycleMode}
+                  onVaalReqMinChange={handleUniqueVaalReqMinChange}
+                  onOpenVaalMapper={handleOpenMapper}
+                  onSetVmaxOverride={handleSetVmaxOverride}
+                  onClearVmaxOverride={handleClearVmaxOverride}
+                />
+              ) : (
+                <>
+                  {/* Holistic Defence / Weapon DPS Target Bar (between Category/Defense Base card & Selected Mods) */}
+                  <HolisticTargetBar
+                    state={holisticTarget}
+                    result={holisticResult}
+                    excludedRuneStats={excludedHolisticRuneStats}
+                    onChange={(patch) =>
+                      setHolisticTarget((prev) => ({ ...prev, ...patch }))
+                    }
+                    onExcludeLocalMods={(modIds) => {
+                      const toRemove = new Set(modIds);
+                      setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
+                    }}
+                  />
 
-              {/* Compact Selected Mods Strip */}
-              <SelectedModsStrip
-                selectedItems={resolvedSelectedMods}
-                maxIlvl={maxIlvl}
-                vmaxOverrides={vmaxOverrides}
-                resistanceConflict={resistanceConflict}
-                onUncheckOverlappingResists={() => {
-                  const toRemove = new Set(resistanceConflict.overlappingModIds);
-                  setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
-                }}
-                onMultiplierChange={handleMultiplierChange}
-                onCycleMode={handleCycleModMode}
-                onReqMinChange={handleReqMinChange}
-                onRemove={handleToggleMod}
-                onClearAll={() => {
-                  setSelectedMods([]);
-                  setCountGroupMins({});
-                }}
-                onOpenMapper={handleOpenMapper}
-              />
+                  {/* Compact Selected Mods Strip */}
+                  <SelectedModsStrip
+                    selectedItems={resolvedSelectedMods}
+                    maxIlvl={maxIlvl}
+                    vmaxOverrides={vmaxOverrides}
+                    resistanceConflict={resistanceConflict}
+                    onUncheckOverlappingResists={() => {
+                      const toRemove = new Set(resistanceConflict.overlappingModIds);
+                      setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
+                    }}
+                    onMultiplierChange={handleMultiplierChange}
+                    onCycleMode={handleCycleModMode}
+                    onReqMinChange={handleReqMinChange}
+                    onRemove={handleToggleMod}
+                    onClearAll={() => {
+                      setSelectedMods([]);
+                      setCountGroupMins({});
+                    }}
+                    onOpenMapper={handleOpenMapper}
+                  />
 
-              {/* Vertically Grouped Mod List (PSEUDO MODS -> BASE MODS -> DESECRATED -> ESSENCE -> VAAL) */}
-              <ModListSections
-                mods={visibleMods}
-                maxIlvl={maxIlvl}
-                searchQuery={searchQuery}
-                totalPseudoAvailable={totalPseudoAvailable}
-                categoryLabel={activeCategory.label}
-                essenceSource={database.essenceSource}
-                statIndex={statLookupIndex}
-                resolvedTradeStatByModId={resolvedTradeStatByModId}
-                selectedMap={selectedMap}
-                manualMappings={manualMappings}
-                vmaxOverrides={vmaxOverrides}
-                holisticLocalModIds={holisticResult.isActive ? holisticResult.localModIds : undefined}
-                onToggleMod={handleToggleMod}
-                onMultiplierChange={handleMultiplierChange}
-                onCycleMode={handleCycleModMode}
-                onReqMinChange={handleReqMinChange}
-                onOpenMapper={handleOpenMapper}
-                onOpenAddCustomMod={handleOpenAddCustomModModal}
-                onOpenBulkPasteModal={handleOpenBulkPasteModal}
-                onSetVmaxOverride={handleSetVmaxOverride}
-                onClearVmaxOverride={handleClearVmaxOverride}
-                onDeleteCustomMod={handleDeleteCustomMod}
-              />
+                  {/* Vertically Grouped Mod List (PSEUDO MODS -> BASE MODS -> DESECRATED -> ESSENCE -> VAAL) */}
+                  <ModListSections
+                    mods={visibleMods}
+                    maxIlvl={maxIlvl}
+                    searchQuery={searchQuery}
+                    totalPseudoAvailable={totalPseudoAvailable}
+                    categoryLabel={activeCategory.label}
+                    essenceSource={database.essenceSource}
+                    statIndex={statLookupIndex}
+                    resolvedTradeStatByModId={resolvedTradeStatByModId}
+                    selectedMap={selectedMap}
+                    manualMappings={manualMappings}
+                    vmaxOverrides={vmaxOverrides}
+                    holisticLocalModIds={holisticResult.isActive ? holisticResult.localModIds : undefined}
+                    onToggleMod={handleToggleMod}
+                    onMultiplierChange={handleMultiplierChange}
+                    onCycleMode={handleCycleModMode}
+                    onReqMinChange={handleReqMinChange}
+                    onOpenMapper={handleOpenMapper}
+                    onOpenAddCustomMod={handleOpenAddCustomModModal}
+                    onOpenBulkPasteModal={handleOpenBulkPasteModal}
+                    onSetVmaxOverride={handleSetVmaxOverride}
+                    onClearVmaxOverride={handleClearVmaxOverride}
+                    onDeleteCustomMod={handleDeleteCustomMod}
+                  />
+                </>
+              )}
           </main>
 
           {/* Desktop Center-Column Footer (keeps Left & Right Sidebars anchored full-height top-0 to bottom-0) */}
@@ -2656,21 +3496,60 @@ export default function App() {
           data-testid="right-trade-panel-wrapper"
         >
           <TradeFiltersPanel
-            category={activeCategory}
-            defenseSubtype={defenseSubtype}
-            holisticAutoFields={holisticAutoFields}
-            weightedSumTierEstimate={weightedSumTierEstimate}
-            maxIlvl={maxIlvl}
-            mappedSelectedCount={activeMappedCount}
-            weightedModCount={mappedSelectedEntries.length}
-            requiredModCount={constraintGroupData.requiredModCount}
-            notModCount={constraintGroupData.notModCount}
-            countModCount={constraintGroupData.countModCount}
-            activeCountGroups={activeCountGroups}
-            totalSelectedCount={resolvedSelectedMods.length}
+            itemMode={itemMode}
+            uniqueCalc={uniqueDeltaCalc}
+            uniquePerfectionPct={uniquePerfectionPct}
+            uniqueManualMinOverride={uniqueManualMinOverride}
+            uniqueIsMinCleared={uniqueIsMinCleared}
+            onUniquePerfectionChange={(patch) => {
+              if (patch.perfectionPct !== undefined) setUniquePerfectionPct(patch.perfectionPct);
+              if (patch.manualMinOverride !== undefined)
+                setUniqueManualMinOverride(patch.manualMinOverride);
+              if (patch.isMinCleared !== undefined) setUniqueIsMinCleared(patch.isMinCleared);
+            }}
+            category={itemMode === 'unique' ? uniqueActiveCategory : activeCategory}
+            defenseSubtype={itemMode === 'unique' ? 'all' : defenseSubtype}
+            holisticAutoFields={itemMode === 'unique' ? undefined : holisticAutoFields}
+            weightedSumTierEstimate={itemMode === 'unique' ? null : weightedSumTierEstimate}
+            maxIlvl={itemMode === 'unique' ? DEFAULT_MAX_ILVL : maxIlvl}
+            mappedSelectedCount={
+              itemMode === 'unique' ? uniqueDeltaCalc.mappedActiveCount : activeMappedCount
+            }
+            weightedModCount={
+              itemMode === 'unique'
+                ? uniqueDeltaCalc.weightedStatCount
+                : mappedSelectedEntries.length
+            }
+            requiredModCount={
+              itemMode === 'unique'
+                ? uniqueDeltaCalc.requiredStatCount
+                : constraintGroupData.requiredModCount
+            }
+            notModCount={
+              itemMode === 'unique'
+                ? uniqueDeltaCalc.notStatCount
+                : constraintGroupData.notModCount
+            }
+            countModCount={
+              itemMode === 'unique'
+                ? uniqueDeltaCalc.countStatCount
+                : constraintGroupData.countModCount
+            }
+            activeCountGroups={
+              itemMode === 'unique' ? uniqueDeltaCalc.activeVaalCountGroups : activeCountGroups
+            }
+            totalSelectedCount={
+              itemMode === 'unique'
+                ? selectedUniqueStats.length + uniqueVaalMods.length
+                : resolvedSelectedMods.length
+            }
             thresholdSettings={thresholdSettings}
             thresholdCalc={thresholdCalc}
-            filters={effectiveQuickFilters}
+            filters={
+              itemMode === 'unique'
+                ? { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false }
+                : effectiveQuickFilters
+            }
             availableLeagues={availableLeagues}
             isRefreshingLeagues={isRefreshingLeagues}
             leagueFeedback={leagueFeedback}
@@ -2681,8 +3560,19 @@ export default function App() {
             onThresholdChange={(patch) =>
               setThresholdSettings((prev) => ({ ...prev, ...patch }))
             }
-            onCountGroupMinChange={handleCountGroupMinChange}
+            onCountGroupMinChange={
+              itemMode === 'unique'
+                ? handleUniqueVaalCountGroupMinChange
+                : handleCountGroupMinChange
+            }
             onFiltersChange={(patch) => {
+              if (itemMode === 'unique') {
+                setUniqueQuickFilters((prev) => ({ ...prev, ...patch, rarity: 'unique' }));
+                if ('league' in patch && patch.league) {
+                  setQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+                }
+                return;
+              }
               // If user manually edits an equipment field driven by Holistic Target, release Holistic cleanly
               const editedAutoField = (Object.keys(patch) as EquipmentFilterField[]).some((k) =>
                 holisticAutoFields.has(k)
@@ -2691,6 +3581,9 @@ export default function App() {
                 setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
               }
               setQuickFilters((prev) => ({ ...prev, ...patch }));
+              if ('league' in patch && patch.league) {
+                setUniqueQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+              }
               if ('maxReqLvl' in patch) {
                 const nextRawLvl = patch.maxReqLvl ?? '';
                 if (nextRawLvl.trim() === '') {
@@ -2758,17 +3651,32 @@ export default function App() {
         isOpen={Boolean(presetModalState)}
         mode={presetModalState?.mode ?? 'create'}
         targetPreset={presetModalState?.preset ?? null}
+        itemMode={itemMode}
+        uniqueSummary={
+          itemMode === 'unique' && selectedUnique
+            ? {
+                uniqueName: selectedUnique.name,
+                baseType: selectedUnique.baseType,
+                statCount: selectedUniqueStats.length,
+                perfectionPct: uniquePerfectionPct,
+              }
+            : null
+        }
         folders={folders}
         category={
           presetModalState?.mode === 'edit' && presetModalState.preset
             ? database.categories.find((c) => c.id === presetModalState.preset!.categoryId) ??
               activeCategory
-            : activeCategory
+            : itemMode === 'unique'
+              ? uniqueActiveCategory
+              : activeCategory
         }
         defenseSubtype={defenseSubtype}
-        baseType={baseType}
+        baseType={itemMode === 'unique' ? selectedUnique?.baseType ?? '' : baseType}
         maxIlvl={maxIlvl}
-        selectedCount={resolvedSelectedMods.length}
+        selectedCount={
+          itemMode === 'unique' ? selectedUniqueStats.length : resolvedSelectedMods.length
+        }
         onClose={() => setPresetModalState(null)}
         onSave={(name, folderId, note) => {
           if (presetModalState?.mode === 'edit' && presetModalState.preset) {

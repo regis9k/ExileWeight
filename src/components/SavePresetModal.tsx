@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BookmarkPlus, Pencil, RefreshCw, X } from 'lucide-react';
-import { DefenseSubtype, ItemCategoryMeta, PresetFolder, SavedPreset } from '../types/poe2';
+import {
+  AppItemMode,
+  DefenseSubtype,
+  ItemCategoryMeta,
+  PresetFolder,
+  SavedPreset,
+} from '../types/poe2';
 import { flattenFoldersForSelect } from '../utils/folderTree';
 import { MAX_PRESET_NOTE_LENGTH } from '../utils/presetsStorage';
 
@@ -10,6 +16,13 @@ interface SavePresetModalProps {
   isOpen: boolean;
   mode?: PresetModalMode;
   targetPreset?: SavedPreset | null;
+  itemMode?: AppItemMode;
+  uniqueSummary?: {
+    uniqueName: string;
+    baseType: string;
+    statCount: number;
+    perfectionPct: number;
+  } | null;
   folders: PresetFolder[];
   category: ItemCategoryMeta;
   defenseSubtype: DefenseSubtype;
@@ -25,6 +38,8 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
   isOpen,
   mode = 'create',
   targetPreset = null,
+  itemMode = 'rare',
+  uniqueSummary = null,
   folders,
   category,
   defenseSubtype,
@@ -157,12 +172,37 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
             {mode === 'overwrite' && (
               <span className="text-[#34d399] font-medium mr-1.5">New setup:</span>
             )}
-            {category.label}
-            {mode !== 'edit' && category.hasDefenseSubtypes
-              ? ` (${defenseSubtype.toUpperCase()})`
-              : ''}
-            {summaryBase?.trim() ? ` · ${summaryBase.trim()}` : ''} · Max iLvl {summaryIlvl} ·{' '}
-            {summaryModCount} selected {summaryModCount === 1 ? 'mod' : 'mods'}
+            {mode === 'edit' && targetPreset?.itemMode === 'unique' && targetPreset.uniqueConfig ? (
+              <>
+                <span className="px-1 py-0 mr-1.5 rounded text-[9.5px] font-mono font-bold uppercase bg-[#2b170c] border border-[#ea580c]/60 text-[#fb923c]">
+                  UNIQUE
+                </span>
+                <span className="text-[#f4b06b] font-medium">
+                  {targetPreset.uniqueConfig.uniqueName}
+                </span>{' '}
+                · {targetPreset.uniqueConfig.baseType} ·{' '}
+                {targetPreset.uniqueConfig.selectedStats.length} stats ·{' '}
+                {targetPreset.uniqueConfig.perfectionPct}%
+              </>
+            ) : mode !== 'edit' && itemMode === 'unique' && uniqueSummary ? (
+              <>
+                <span className="px-1 py-0 mr-1.5 rounded text-[9.5px] font-mono font-bold uppercase bg-[#2b170c] border border-[#ea580c]/60 text-[#fb923c]">
+                  UNIQUE
+                </span>
+                <span className="text-[#f4b06b] font-medium">{uniqueSummary.uniqueName}</span> ·{' '}
+                {uniqueSummary.baseType} · {uniqueSummary.statCount}{' '}
+                {uniqueSummary.statCount === 1 ? 'stat' : 'stats'} · {uniqueSummary.perfectionPct}%
+              </>
+            ) : (
+              <>
+                {category.label}
+                {mode !== 'edit' && category.hasDefenseSubtypes
+                  ? ` (${defenseSubtype.toUpperCase()})`
+                  : ''}
+                {summaryBase?.trim() ? ` · ${summaryBase.trim()}` : ''} · Max iLvl {summaryIlvl} ·{' '}
+                {summaryModCount} selected {summaryModCount === 1 ? 'mod' : 'mods'}
+              </>
+            )}
           </div>
 
           <div>
@@ -178,7 +218,11 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
                 setName(e.target.value);
                 setError(null);
               }}
-              placeholder={`e.g. Endgame ${category.label} Search`}
+              placeholder={
+                itemMode === 'unique' && uniqueSummary
+                  ? `e.g. ${uniqueSummary.uniqueName} (${uniqueSummary.perfectionPct}%+)`
+                  : `e.g. Endgame ${category.label} Search`
+              }
               className="w-full px-3 py-2 text-sm rounded bg-[#0c0c10] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
             />
             {error && <p className="mt-1 text-xs text-[#f87171]">{error}</p>}

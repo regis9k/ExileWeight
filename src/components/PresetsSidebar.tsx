@@ -522,6 +522,14 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1 min-w-0">
+                {preset.itemMode === 'unique' && preset.uniqueConfig && (
+                  <span
+                    data-testid={`preset-unique-badge-${preset.id}`}
+                    className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#2b170c] border border-[#ea580c]/60 text-[#fb923c] shrink-0"
+                  >
+                    UNIQUE
+                  </span>
+                )}
                 <span
                   className="text-xs font-medium text-[#ecebe6] truncate leading-snug"
                   title={hasNote ? undefined : preset.name}
@@ -536,18 +544,33 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
                   />
                 )}
               </div>
-              <div
-                className="text-[10.5px] text-[#8f8c83] truncate mt-0.5"
-                title={
-                  !hasNote && preset.baseType?.trim()
-                    ? `${getCategoryLabel(preset.categoryId)} · ${preset.baseType.trim()} · iLvl ${preset.maxIlvl} · ${preset.selectedMods.length} ${preset.selectedMods.length === 1 ? 'mod' : 'mods'}`
-                    : undefined
-                }
-              >
-                {getCategoryLabel(preset.categoryId)}
-                {preset.baseType?.trim() ? ` · ${preset.baseType.trim()}` : ''} · iLvl {preset.maxIlvl} ·{' '}
-                {preset.selectedMods.length} {preset.selectedMods.length === 1 ? 'mod' : 'mods'}
-              </div>
+              {preset.itemMode === 'unique' && preset.uniqueConfig ? (
+                <div
+                  className="text-[10.5px] text-[#9b8c7c] truncate mt-0.5"
+                  title={
+                    !hasNote
+                      ? `${preset.uniqueConfig.uniqueName} (${preset.uniqueConfig.baseType}) · ${preset.uniqueConfig.selectedStats.length} ${preset.uniqueConfig.selectedStats.length === 1 ? 'stat' : 'stats'} · ${preset.uniqueConfig.perfectionPct}%`
+                      : undefined
+                  }
+                >
+                  {preset.uniqueConfig.uniqueName} · {preset.uniqueConfig.selectedStats.length}{' '}
+                  {preset.uniqueConfig.selectedStats.length === 1 ? 'stat' : 'stats'} ·{' '}
+                  {preset.uniqueConfig.perfectionPct}%
+                </div>
+              ) : (
+                <div
+                  className="text-[10.5px] text-[#8f8c83] truncate mt-0.5"
+                  title={
+                    !hasNote && preset.baseType?.trim()
+                      ? `${getCategoryLabel(preset.categoryId)} · ${preset.baseType.trim()} · iLvl ${preset.maxIlvl} · ${preset.selectedMods.length} ${preset.selectedMods.length === 1 ? 'mod' : 'mods'}`
+                      : undefined
+                  }
+                >
+                  {getCategoryLabel(preset.categoryId)}
+                  {preset.baseType?.trim() ? ` · ${preset.baseType.trim()}` : ''} · iLvl {preset.maxIlvl} ·{' '}
+                  {preset.selectedMods.length} {preset.selectedMods.length === 1 ? 'mod' : 'mods'}
+                </div>
+              )}
             </div>
           </div>
 

@@ -6,6 +6,7 @@ import {
   PresetFolder,
   QuickTradeFilters,
   SavedPreset,
+  SavedUniqueConfig,
   ThresholdSettings,
   VmaxOverrides,
 } from '../types/poe2';
@@ -161,6 +162,68 @@ export const MAX_PRESET_NOTE_LENGTH = 280;
 export function normalizePresetNote(raw?: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw.trim().slice(0, MAX_PRESET_NOTE_LENGTH);
+}
+
+export function normalizeSavedUniqueConfig(
+  raw?: Partial<SavedUniqueConfig> | null
+): SavedUniqueConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const uniqueName = typeof raw.uniqueName === 'string' ? raw.uniqueName.trim() : '';
+  const baseType = typeof raw.baseType === 'string' ? raw.baseType.trim() : '';
+  const uniqueId =
+    typeof raw.uniqueId === 'string' && raw.uniqueId.trim()
+      ? raw.uniqueId.trim()
+      : uniqueName && baseType
+        ? `${uniqueName.toLowerCase()}::${baseType.toLowerCase()}`
+        : '';
+  if (!uniqueId || !uniqueName) return undefined;
+
+  const variant =
+    typeof raw.variant === 'number' && Number.isFinite(raw.variant) && raw.variant >= 1
+      ? Math.round(raw.variant)
+      : 1;
+
+  const selectedStats = Array.isArray(raw.selectedStats)
+    ? raw.selectedStats
+        .filter((s): s is NonNullable<typeof s> => Boolean(s) && typeof s.statLineId === 'string')
+        .map((s) => {
+          const safeMult =
+            typeof s.multiplier === 'number' && Number.isFinite(s.multiplier) && s.multiplier >= 0
+              ? s.multiplier
+              : 1.0;
+          const direction: 'up' | 'down' = s.direction === 'down' ? 'down' : 'up';
+          const reqVal = typeof s.reqValue === 'string' ? s.reqValue.trim() : '';
+          return {
+            statLineId: s.statLineId,
+            multiplier: safeMult,
+            direction,
+            ...(s.required ? { required: true } : {}),
+            ...(s.required && reqVal !== '' ? { reqValue: reqVal } : {}),
+          };
+        })
+    : [];
+
+  const vaalMods = normalizeSavedSelectedMods(raw.vaalMods);
+  const vaalCountGroupMins = normalizeCountGroupMins(raw.vaalCountGroupMins);
+  const perfectionPct =
+    typeof raw.perfectionPct === 'number' && Number.isFinite(raw.perfectionPct)
+      ? Math.max(0, Math.min(100, Math.round(raw.perfectionPct)))
+      : 80;
+  const manualMinOverride =
+    typeof raw.manualMinOverride === 'string' ? raw.manualMinOverride.trim() : '';
+
+  return {
+    uniqueId,
+    uniqueName,
+    baseType,
+    variant,
+    selectedStats,
+    ...(vaalMods.length > 0 ? { vaalMods } : {}),
+    ...(Object.keys(vaalCountGroupMins).length > 0 ? { vaalCountGroupMins } : {}),
+    perfectionPct,
+    ...(manualMinOverride !== '' ? { manualMinOverride } : {}),
+    ...(raw.isMinCleared ? { isMinCleared: true } : {}),
+  };
 }
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -331,6 +394,9 @@ export function loadInitialFoldersAndPresets(
       ? parsedPresets.map((preset, idx) => {
           const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
           const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
+          const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
+          const itemMode: 'rare' | 'unique' | undefined =
+            preset.itemMode === 'unique' && cleanUnique ? 'unique' : undefined;
           return {
             ...preset,
             note: normalizePresetNote(preset.note),
@@ -340,6 +406,7 @@ export function loadInitialFoldersAndPresets(
             selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
             ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
             ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
+            ...(itemMode ? { itemMode, uniqueConfig: cleanUnique } : { itemMode: undefined, uniqueConfig: undefined }),
             filters: normalizeQuickTradeFilters(preset.filters),
           };
         })
@@ -378,6 +445,9 @@ export function loadPresets(): SavedPreset[] {
   return stored.map((preset, idx) => {
     const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
     const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
+    const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
+    const itemMode: 'rare' | 'unique' | undefined =
+      preset.itemMode === 'unique' && cleanUnique ? 'unique' : undefined;
     return {
       ...preset,
       note: normalizePresetNote(preset.note),
@@ -386,6 +456,7 @@ export function loadPresets(): SavedPreset[] {
       selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
       ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
       ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
+      ...(itemMode ? { itemMode, uniqueConfig: cleanUnique } : { itemMode: undefined, uniqueConfig: undefined }),
       filters: normalizeQuickTradeFilters(preset.filters),
     };
   });
@@ -644,10 +715,14 @@ export function parseBackupJson(rawText: string): BackupPayload {
     presets: candidate.presets.map((preset, idx) => {
       const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
       const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
+      const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
+      const itemMode: 'rare' | 'unique' | undefined =
+        preset.itemMode === 'unique' && cleanUnique ? 'unique' : undefined;
       return {
         ...preset,
         note: normalizePresetNote(preset.note),
         baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
+        ...(itemMode ? { itemMode, uniqueConfig: cleanUnique } : { itemMode: undefined, uniqueConfig: undefined }),
         order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
         selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
         ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),

@@ -300,6 +300,7 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
     (sum, arr) => sum + arr.length,
     0
   );
+  const totalIndexedUniques = database.uniques?.length ?? 0;
 
   return (
     <div
@@ -319,7 +320,8 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
               </h2>
               <p className="text-xs text-[#9c9990]">
                 {database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'} ·{' '}
-                {totalIndexedMods.toLocaleString()} mods · {database.tradeStats.length.toLocaleString()} trade stats
+                {totalIndexedMods.toLocaleString()} mods · {totalIndexedUniques.toLocaleString()} uniques ·{' '}
+                {database.tradeStats.length.toLocaleString()} trade stats
               </p>
             </div>
           </div>
@@ -611,6 +613,18 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
 
                   {diagnosticsOpen && (
                     <div className="px-3 pb-3 pt-2 border-t border-[#1e1e28] text-[11px] text-[#9c9990] space-y-2">
+                      {/* PoB2 Uniques Diagnostics */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#1b1b24]">
+                        <span>PoB2 Uniques indexed:</span>
+                        <span className="font-mono text-[#f4b06b]">
+                          {totalIndexedUniques.toLocaleString()} uniques
+                          {diag?.pob2Uniques
+                            ? ` (${diag.pob2Uniques.filesFetched} files${diag.pob2Uniques.branchUsed ? ` · ${diag.pob2Uniques.branchUsed}` : ''})`
+                            : database.source === 'starter'
+                              ? ' (starter)'
+                              : ''}
+                        </span>
+                      </div>
                       {pob2 && (
                         <>
                           <div className="flex flex-wrap items-center justify-between gap-2">

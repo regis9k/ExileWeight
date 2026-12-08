@@ -19,6 +19,7 @@ export interface WeightedFilterEntry {
 export interface RequiredFilterEntry {
   statId: string;
   min?: number;
+  max?: number;
 }
 
 export interface NotFilterEntry {
@@ -38,7 +39,9 @@ export interface CountStatGroupInput {
 
 export interface BuildTradePayloadInput {
   category: ItemCategoryMeta;
+  uniqueName?: string;
   baseType?: string;
+  allowSignedWeights?: boolean;
   weightedFilters: WeightedFilterEntry[];
   requiredFilters?: RequiredFilterEntry[];
   notFilters?: NotFilterEntry[];
@@ -97,7 +100,9 @@ export function deriveMaxIlvlFromCharLevel(rawLevel: string): number | null {
 export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePayload {
   const {
     category,
+    uniqueName,
     baseType,
+    allowSignedWeights = false,
     weightedFilters,
     requiredFilters = [],
     notFilters = [],
@@ -109,15 +114,28 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     emptySuffixStatId,
   } = input;
 
+  const cleanUniqueName = (uniqueName ?? '').trim();
+  const isUniqueQuery = cleanUniqueName.length > 0;
+
   // Deduplicate by stat_id so the same Trade stat is never sent twice in Weighted Sum
   const deduplicatedFilters = new Map<string, number>();
   for (const wf of weightedFilters) {
-    if (!wf.statId || !Number.isFinite(wf.weight) || wf.weight <= 0) continue;
+    if (!wf.statId || !Number.isFinite(wf.weight)) continue;
+    if (allowSignedWeights) {
+      if (wf.weight === 0) continue;
+    } else if (wf.weight <= 0) {
+      continue;
+    }
     const prev = deduplicatedFilters.get(wf.statId);
     if (prev !== undefined) {
-      deduplicatedFilters.set(wf.statId, Math.round((prev + wf.weight) * 1000) / 1000);
+      const summed = Math.round((prev + wf.weight) * 1000) / 1000;
+      if (summed === 0) {
+        deduplicatedFilters.delete(wf.statId);
+      } else {
+        deduplicatedFilters.set(wf.statId, summed);
+      }
     } else {
-      deduplicatedFilters.set(wf.statId, wf.weight);
+      deduplicatedFilters.set(wf.statId, Math.round(wf.weight * 1000) / 1000);
     }
   }
 
@@ -125,11 +143,13 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   const stats: TradeStatGroup[] = [];
 
   if (hasWeightedFilters) {
+    const emitMin =
+      minWeightSum !== undefined &&
+      Number.isFinite(minWeightSum) &&
+      (allowSignedWeights ? true : minWeightSum > 0);
     const weightGroup: TradeStatGroup = {
       type: 'weight',
-      ...(minWeightSum !== undefined && Number.isFinite(minWeightSum) && minWeightSum > 0
-        ? { value: { min: minWeightSum } }
-        : {}),
+      ...(emitMin ? { value: { min: minWeightSum } } : {}),
       filters: Array.from(deduplicatedFilters.entries()).map(([statId, weight]) => ({
         id: statId,
         value: {
@@ -140,37 +160,55 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     stats.push(weightGroup);
   }
 
-  // Hard Required (AND) filters + Open Prefix / Open Suffix crafting filters
-  const deduplicatedAnd = new Map<string, number | undefined>();
-  const upsertAndFilter = (statId: string, min?: number) => {
+  // Hard Required (AND) filters + Open Prefix / Open Suffix crafting filters (Rare mode only)
+  const deduplicatedAnd = new Map<string, { min?: number; max?: number }>();
+  const upsertAndFilter = (statId: string, min?: number, max?: number) => {
     if (!statId) return;
     const validMin = min !== undefined && Number.isFinite(min) ? min : undefined;
-    if (!deduplicatedAnd.has(statId)) {
-      deduplicatedAnd.set(statId, validMin);
+    const validMax = max !== undefined && Number.isFinite(max) ? max : undefined;
+    const existing = deduplicatedAnd.get(statId);
+    if (!existing) {
+      deduplicatedAnd.set(statId, {
+        ...(validMin !== undefined ? { min: validMin } : {}),
+        ...(validMax !== undefined ? { max: validMax } : {}),
+      });
       return;
     }
-    const existing = deduplicatedAnd.get(statId);
-    if (validMin !== undefined && (existing === undefined || validMin > existing)) {
-      deduplicatedAnd.set(statId, validMin);
+    if (validMin !== undefined && (existing.min === undefined || validMin > existing.min)) {
+      existing.min = validMin;
+    }
+    if (validMax !== undefined && (existing.max === undefined || validMax < existing.max)) {
+      existing.max = validMax;
     }
   };
 
   for (const rf of requiredFilters) {
-    upsertAndFilter(rf.statId, rf.min);
+    upsertAndFilter(rf.statId, rf.min, rf.max);
   }
-  if (filters.openPrefix && emptyPrefixStatId) {
+  if (!isUniqueQuery && filters.openPrefix && emptyPrefixStatId) {
     upsertAndFilter(emptyPrefixStatId, 1);
   }
-  if (filters.openSuffix && emptySuffixStatId) {
+  if (!isUniqueQuery && filters.openSuffix && emptySuffixStatId) {
     upsertAndFilter(emptySuffixStatId, 1);
   }
 
   if (deduplicatedAnd.size > 0) {
     stats.push({
       type: 'and',
-      filters: Array.from(deduplicatedAnd.entries()).map(([statId, min]) =>
-        min !== undefined ? { id: statId, value: { min } } : { id: statId }
-      ),
+      filters: Array.from(deduplicatedAnd.entries()).map(([statId, bounds]) => {
+        const hasMin = bounds.min !== undefined;
+        const hasMax = bounds.max !== undefined;
+        if (hasMin || hasMax) {
+          return {
+            id: statId,
+            value: {
+              ...(hasMin ? { min: bounds.min } : {}),
+              ...(hasMax ? { max: bounds.max } : {}),
+            },
+          };
+        }
+        return { id: statId };
+      }),
     });
   }
 
@@ -229,18 +267,24 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
 
   const queryFilters: Poe2TradePayload['query']['filters'] = {
     type_filters: {
-      filters: {
-        category: {
-          option: category.id,
-        },
-        ...(filters.rarity && filters.rarity !== 'any'
-          ? {
-              rarity: {
-                option: filters.rarity,
-              },
-            }
-          : {}),
-      },
+      filters: isUniqueQuery
+        ? {
+            rarity: {
+              option: 'unique',
+            },
+          }
+        : {
+            category: {
+              option: category.id,
+            },
+            ...(filters.rarity && filters.rarity !== 'any'
+              ? {
+                  rarity: {
+                    option: filters.rarity,
+                  },
+                }
+              : {}),
+          },
     },
   };
 
@@ -390,6 +434,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
       status: {
         option: filters.status,
       },
+      ...(cleanUniqueName ? { name: cleanUniqueName } : {}),
       ...(cleanBaseType ? { type: cleanBaseType } : {}),
       stats,
       filters: queryFilters,

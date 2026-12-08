@@ -8,6 +8,7 @@ import {
 } from './presetsStorage';
 import {
   fetchPob2EssenceLua,
+  fetchPob2Uniques,
   fetchRepoeEssences,
   fetchRepoeSkillDisplayNames,
   fetchRepoeStatTranslations,
@@ -28,9 +29,10 @@ export const AUTO_FETCH_STEP_LABELS = [
   'Fetch mods.min.json (RePoE)',
   'Auto-detect & fetch stat translations (RePoE)',
   'Fetch Essence mappings (PoB2 Essence.lua)',
+  'Fetch PoE 2 Uniques (PoB2 Uniques/*.lua)',
   'Fetch PoE 2 Trade Stat IDs (Mirror)',
   'Fetch active PoE 2 Trade leagues',
-  'Index equipment pools & save to IndexedDB',
+  'Index equipment & unique pools to IndexedDB',
 ] as const;
 
 /**
@@ -57,7 +59,9 @@ export function databaseNeedsBaseTypesMigration(db: ModDatabase | null | undefin
   if (!db || db.source !== 'repoe') return false;
   if ((db.version ?? 1) < CURRENT_REPOE_SCHEMA_VERSION) return true;
   if (!db.basesByCategory || typeof db.basesByCategory !== 'object') return true;
-  return Object.keys(db.basesByCategory).length === 0;
+  if (Object.keys(db.basesByCategory).length === 0) return true;
+  if (!Array.isArray(db.uniques)) return true;
+  return false;
 }
 
 export interface FullAutoFetchOptions {
@@ -166,8 +170,22 @@ export async function runFullDatabaseAutoFetch(
     if (pob2Result.warning) warnings.push(pob2Result.warning);
   }
 
-  // 5. Auto-discover & fetch Exiled Exchange 2 Trade Stats Mirror
+  // 5. Fetch PoE 2 Uniques from PathOfBuilding-PoE2 (non-fatal)
   onStep?.({ index: 4, state: 'loading' });
+  const pob2UniquesResult = await fetchPob2Uniques();
+  if (pob2UniquesResult.files.length > 0) {
+    onStep?.({
+      index: 4,
+      state: 'done',
+      detail: `${pob2UniquesResult.filesFetched} Lua files (${pob2UniquesResult.branchUsed ?? 'dev'})`,
+    });
+  } else {
+    onStep?.({ index: 4, state: 'warning', detail: 'Kept existing uniques' });
+    if (pob2UniquesResult.warning) warnings.push(pob2UniquesResult.warning);
+  }
+
+  // 6. Auto-discover & fetch Exiled Exchange 2 Trade Stats Mirror
+  onStep?.({ index: 5, state: 'loading' });
   let tradeStats = existingDb.tradeStats;
   let emptyPrefixStatId = existingDb.emptyPrefixStatId;
   let emptySuffixStatId = existingDb.emptySuffixStatId;
@@ -180,31 +198,31 @@ export async function runFullDatabaseAutoFetch(
     emptySuffixStatId = mirrorResult.parsed.emptySuffixStatId ?? emptySuffixStatId;
     tradeSourceLabel = mirrorResult.sourceLabel ?? tradeStatsUrl.trim();
     onStep?.({
-      index: 4,
+      index: 5,
       state: 'done',
       detail: `${tradeStats.length.toLocaleString()} stats`,
     });
   } else {
-    onStep?.({ index: 4, state: 'warning', detail: 'Skipped — use Plan B' });
+    onStep?.({ index: 5, state: 'warning', detail: 'Skipped — use Plan B' });
     if (mirrorResult.warning) warnings.push(mirrorResult.warning);
   }
 
-  // 6. Auto-fetch active PoE 2 trade leagues (non-fatal if blocked by CORS)
-  onStep?.({ index: 5, state: 'loading' });
+  // 7. Auto-fetch active PoE 2 trade leagues (non-fatal if blocked by CORS)
+  onStep?.({ index: 6, state: 'loading' });
   const leaguesResult = await fetchActivePoe2Leagues();
   if (leaguesResult.leagues && leaguesResult.leagues.length > 0) {
     onStep?.({
-      index: 5,
+      index: 6,
       state: 'done',
       detail: `${leaguesResult.leagues.length} leagues (${leaguesResult.leagues[0]})`,
     });
   } else {
-    onStep?.({ index: 5, state: 'warning', detail: 'Cached list kept (CORS)' });
+    onStep?.({ index: 6, state: 'warning', detail: 'Cached list kept (CORS)' });
     if (leaguesResult.warning) warnings.push(leaguesResult.warning);
   }
 
-  // 7. Parse & Save to IndexedDB
-  onStep?.({ index: 6, state: 'loading' });
+  // 8. Parse & Save to IndexedDB
+  onStep?.({ index: 7, state: 'loading' });
   const newDb = parseRepoeToDatabase({
     baseItems,
     mods,
@@ -218,6 +236,15 @@ export async function runFullDatabaseAutoFetch(
       totalModMappings: pob2Result.totalModMappings,
       warning: pob2Result.warning,
     },
+    pob2UniquesFiles: pob2UniquesResult.files,
+    pob2UniquesMeta: {
+      sourceLabel: pob2UniquesResult.sourceLabel,
+      branchUsed: pob2UniquesResult.branchUsed,
+      filesFetched: pob2UniquesResult.filesFetched,
+      filesFailed: pob2UniquesResult.filesFailed,
+      warning: pob2UniquesResult.warning,
+    },
+    existingUniques: existingDb.uniques,
     repoeDiagnostics: repoeEssencesResult.diagnostics,
     skillDisplayNames,
     tradeStats,
@@ -237,6 +264,15 @@ export async function runFullDatabaseAutoFetch(
     });
   }
 
+  const uniquesCount = newDb.uniques?.length ?? 0;
+  if (pob2UniquesResult.files.length > 0) {
+    onStep?.({
+      index: 4,
+      state: 'done',
+      detail: `${uniquesCount.toLocaleString()} uniques (${pob2UniquesResult.filesFetched} files)`,
+    });
+  }
+
   await saveDatabaseToIndexedDB(newDb);
 
   const totalMods = Object.values(newDb.modsByCategory).reduce((acc, arr) => acc + arr.length, 0);
@@ -246,9 +282,9 @@ export async function runFullDatabaseAutoFetch(
   );
 
   onStep?.({
-    index: 6,
+    index: 7,
     state: 'done',
-    detail: `${totalMods.toLocaleString()} mods across ${newDb.categories.length} categories`,
+    detail: `${totalMods.toLocaleString()} mods · ${uniquesCount.toLocaleString()} uniques`,
   });
 
   return {
