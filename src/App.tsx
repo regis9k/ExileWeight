@@ -186,6 +186,7 @@ import {
   getUniqueStatMappingKey,
   resolveUniqueStatTradeId,
 } from './utils/uniqueParser';
+import { generateDefaultPresetMeta } from './utils/presetMetaGenerator';
 import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
 import { BaseTypeDropdown } from './components/BaseTypeDropdown';
@@ -1459,6 +1460,73 @@ export default function App() {
       uniqueIsMinCleared,
     ]
   );
+
+  // Smart Default Preset Name & Note (computed ONLY when opening Save Preset modal for a new preset)
+  const defaultPresetMeta = useMemo(() => {
+    if (presetModalState?.mode !== 'create') {
+      return { defaultName: '', defaultNote: '' };
+    }
+    const vaalModById = new Map<string, ModDefinition>(
+      uniqueCategoryVaalMods.map((m) => [m.id, m])
+    );
+    const resolvedUniqueVaal = uniqueVaalMods
+      .map((cfg) => {
+        const mod = vaalModById.get(cfg.modId);
+        return mod ? { config: cfg, mod } : null;
+      })
+      .filter((x): x is { config: SelectedModConfig; mod: ModDefinition } => x !== null);
+
+    return generateDefaultPresetMeta({
+      itemMode,
+      category: activeCategory,
+      defenseSubtype,
+      baseType,
+      selectedMods: resolvedSelectedMods.map((r) => ({
+        config: {
+          modId: r.mod.id,
+          multiplier: r.multiplier,
+          mode: r.mode,
+          countGroup: r.countGroup,
+          required: r.required,
+          reqMin: r.reqMin,
+        },
+        mod: r.mod,
+      })),
+      countGroupMins,
+      thresholdSettings,
+      weightedSumTierEstimate,
+      holisticTarget,
+      holisticResult,
+      unique: selectedUnique,
+      uniqueRollableStats: allActiveRollableUniqueStats,
+      uniqueSelectedStats: selectedUniqueStats,
+      uniqueVaalMods: resolvedUniqueVaal,
+      uniqueVaalCountGroupMins,
+      uniquePerfectionPct,
+      filters: itemMode === 'unique' ? uniqueQuickFilters : effectiveQuickFilters,
+    });
+  }, [
+    presetModalState?.mode,
+    itemMode,
+    activeCategory,
+    defenseSubtype,
+    baseType,
+    resolvedSelectedMods,
+    countGroupMins,
+    thresholdSettings,
+    weightedSumTierEstimate,
+    holisticTarget,
+    holisticResult,
+    selectedUnique,
+    allActiveRollableUniqueStats,
+    selectedUniqueStats,
+    uniqueCategoryVaalMods,
+    uniqueVaalMods,
+    uniqueVaalCountGroupMins,
+    uniquePerfectionPct,
+    uniqueQuickFilters,
+    effectiveQuickFilters,
+  ]);
 
   // PoE 2 Trade Payload & Direct URL (Rare / Craft vs Unique)
   const rareTradePayload = useMemo(() => {
@@ -3698,6 +3766,8 @@ export default function App() {
         isOpen={Boolean(presetModalState)}
         mode={presetModalState?.mode ?? 'create'}
         targetPreset={presetModalState?.preset ?? null}
+        defaultName={defaultPresetMeta.defaultName}
+        defaultNote={defaultPresetMeta.defaultNote}
         itemMode={itemMode}
         uniqueSummary={
           itemMode === 'unique' && selectedUnique

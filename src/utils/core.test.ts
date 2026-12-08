@@ -208,6 +208,12 @@ import {
   looksLikePoe2UniqueText,
   parsePastedUniqueItem,
 } from './uniqueClipboardParser';
+import {
+  MAX_DEFAULT_PRESET_NAME_LENGTH,
+  MAX_DEFAULT_PRESET_NOTE_LENGTH,
+  generateDefaultPresetMeta,
+  shortenStatLabelForNote,
+} from './presetMetaGenerator';
 import type { ModDatabase, PresetFolder, SavedPreset, TradeStatEntry } from '../types/poe2';
 import { CustomEssenceMod, ModDefinition } from '../types/poe2';
 
@@ -4083,8 +4089,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.021 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.021');
+  // 3. APP_VERSION bumped to 1.022 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.022');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -9338,6 +9344,222 @@ Time bends to those who seize it.`;
   assert.ok(parsedDay1.matchedStats[1].tradeStat.statId);
   assert.equal(parsedDay1.matchedStats[0].min, 60);
   assert.equal(parsedDay1.matchedStats[0].max, 100);
+});
+
+test('v1.022 generateDefaultPresetMeta: Unique mode (%, Any Roll, Vaal, Mult/REQ, filters) & Rare/Craft mode (Holistic, Weighted, Sorted, constraints, <=48/<=280 caps)', () => {
+  const starterDb = createStarterDatabase();
+  const glovesCat = starterDb.categories.find((c) => c.id === 'armour.gloves')!;
+  const ringCat = starterDb.categories.find((c) => c.id === 'accessory.ring')!;
+  const horrors = (starterDb.uniques ?? []).find((u) => u.name === "Horror's Flight")!;
+  const horrorsLines = getActiveUniqueLines(horrors).rollableExplicits;
+  const glovesMods = starterDb.modsByCategory['armour.gloves'];
+
+  // 0. Shorthand label checks
+  assert.equal(shortenStatLabelForNote('#% increased Evasion Rating'), 'Evasion');
+  assert.equal(shortenStatLabelForNote('#% increased Attack Speed'), 'AS');
+  assert.equal(shortenStatLabelForNote('+# to Dexterity'), 'Dex');
+  assert.equal(shortenStatLabelForNote('Adds # to # Chaos Damage to Attacks'), 'Chaos Dmg');
+
+  // 1. Unique mode with targetPerfectionPct > 0, custom Mult, REQ threshold, Corrupted: No, Max 5 Div
+  const uniqueMeta = generateDefaultPresetMeta({
+    itemMode: 'unique',
+    category: glovesCat,
+    defenseSubtype: 'dex',
+    baseType: horrors.baseType,
+    selectedMods: [],
+    countGroupMins: {},
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    unique: horrors,
+    uniqueRollableStats: horrorsLines,
+    uniqueSelectedStats: [
+      { statLineId: horrorsLines[0].id, multiplier: 1, direction: 'up', required: false, reqValue: '' },
+      { statLineId: horrorsLines[1].id, multiplier: 1, direction: 'up', required: false, reqValue: '' },
+      { statLineId: horrorsLines[2].id, multiplier: 1, direction: 'up', required: false, reqValue: '' },
+      { statLineId: horrorsLines[3].id, multiplier: 0.5, direction: 'up', required: true, reqValue: '16' },
+    ],
+    uniqueVaalMods: [],
+    uniquePerfectionPct: 74,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      corrupted: 'false',
+      maxPrice: '5',
+      currency: 'divine',
+    },
+  });
+  assert.equal(uniqueMeta.defaultName, "Horror's Flight (74%+)");
+  assert.ok(uniqueMeta.defaultName.length <= MAX_DEFAULT_PRESET_NAME_LENGTH);
+  assert.ok(uniqueMeta.defaultNote.includes('Stats: Evasion, Dex, Chaos Dmg, AS (0.5x) >=16'));
+  assert.ok(uniqueMeta.defaultNote.includes('Corrupted: No'));
+  assert.ok(uniqueMeta.defaultNote.includes('Max 5 Div'));
+  assert.ok(uniqueMeta.defaultNote.length <= MAX_DEFAULT_PRESET_NOTE_LENGTH);
+
+  // 2. Unique mode with 0% (Any Roll) + active Vaal Implicit
+  const vaalMockMod: ModDefinition = {
+    id: 'vaal_crit',
+    categoryId: 'armour.gloves',
+    pool: 'corrupted',
+    text: '#% increased Critical Hit Chance',
+    affixType: 'prefix',
+    group: 'VaalCrit',
+    isRangeMod: false,
+    isLocal: false,
+    tiers: [
+      { id: 'vaal_crit_t1', tierNumber: 1, name: 'Vaal', requiredLevel: 1, values: [{ min: 15, max: 25 }] },
+    ],
+  };
+  const uniqueVaalMeta = generateDefaultPresetMeta({
+    itemMode: 'unique',
+    category: glovesCat,
+    defenseSubtype: 'dex',
+    baseType: horrors.baseType,
+    selectedMods: [],
+    countGroupMins: {},
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    unique: horrors,
+    uniqueRollableStats: horrorsLines,
+    uniqueSelectedStats: [{ statLineId: horrorsLines[0].id, multiplier: 1, direction: 'up' }],
+    uniqueVaalMods: [
+      { config: { modId: vaalMockMod.id, multiplier: 1, mode: 'req', reqMin: '20' }, mod: vaalMockMod },
+    ],
+    uniquePerfectionPct: 0,
+    filters: { ...DEFAULT_QUICK_FILTERS, sort: 'price_asc' },
+  });
+  assert.equal(uniqueVaalMeta.defaultName, "Horror's Flight (Any Roll, Vaal)");
+  assert.ok(uniqueVaalMeta.defaultNote.includes('Vaal: REQ Crit Chance >=20'));
+  assert.ok(uniqueVaalMeta.defaultNote.includes('Sort: Price'));
+
+  // 3. Rare / Craft mode: Holistic active + REQ + COUNT + NOT + Open Prefix + weighted threshold
+  const lifeMod = glovesMods.find((m) => m.id.includes('max_life'))!;
+  const fireResMod = glovesMods.find((m) => m.id.includes('fire_res'))!;
+  const coldResMod = glovesMods.find((m) => m.id.includes('cold_res'))!;
+  const asMod = glovesMods.find((m) => m.id.includes('attack_speed'))!;
+
+  const rareHolisticMeta = generateDefaultPresetMeta({
+    itemMode: 'rare',
+    category: glovesCat,
+    defenseSubtype: 'str',
+    baseType: '',
+    selectedMods: [
+      { config: { modId: lifeMod.id, multiplier: 1, mode: 'req', reqMin: '90' }, mod: lifeMod },
+      { config: { modId: fireResMod.id, multiplier: 1, mode: 'count', countGroup: 1 }, mod: fireResMod },
+      { config: { modId: coldResMod.id, multiplier: 1, mode: 'count', countGroup: 1 }, mod: coldResMod },
+      { config: { modId: asMod.id, multiplier: 0, mode: 'not' }, mod: asMod },
+    ],
+    countGroupMins: { 1: 1 },
+    thresholdSettings: {
+      targetMatchedMods: 3,
+      targetPerfectionPct: 80,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    weightedSumTierEstimate: { label: '≈ T2 (high, 76%)', tier: 2, maxTier: 6, tooltip: '' },
+    holisticTarget: {
+      mode: 'ar',
+      perfectionPct: 75,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+      excludeInflatingRunes: true,
+    },
+    holisticResult: {
+      isSupported: true,
+      kind: 'defence',
+      isActive: true,
+      mode: 'ar',
+      availableModes: ['ar'],
+      referenceBaseName: 'Expert Moulded Mitts',
+      isExplicitBase: false,
+      budget: {
+        hardPre: 1,
+        softPre: 0,
+        autoPrefixBudget: 2,
+        effectivePrefixBudget: 2,
+        hardSuf: 0,
+        autoAsBudget: 0,
+        effectiveAsBudget: 0,
+      },
+      stats: [
+        {
+          key: 'ar',
+          shortLabel: 'AR',
+          filterField: 'minArmour',
+          maxCeiling: 980,
+          targetFloor: 875,
+        },
+      ],
+      rollQualityLabel: '≈ T1 (mid, 55%)',
+      rollQualityPct: 75,
+      localModIds: new Set(),
+      overlappingSelectedModIds: [],
+      equipmentOverrides: { minArmour: '875' },
+    },
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      openPrefix: true,
+      minSockets: '2',
+      maxSockets: '2',
+    },
+  });
+  assert.equal(rareHolisticMeta.defaultName, 'Gloves (STR) · 875+ AR · 80%');
+  assert.ok(rareHolisticMeta.defaultName.length <= MAX_DEFAULT_PRESET_NAME_LENGTH);
+  assert.ok(rareHolisticMeta.defaultNote.includes('Holistic: 875+ AR (≈ T1 mid, 2 Pre, No Runes)'));
+  assert.ok(rareHolisticMeta.defaultNote.includes('REQ: Life >=90'));
+  assert.ok(rareHolisticMeta.defaultNote.includes('COUNT 1 (min 1): Fire Res, Cold Res'));
+  assert.ok(rareHolisticMeta.defaultNote.includes('NOT: AS'));
+  assert.ok(rareHolisticMeta.defaultNote.includes('Top-3 ≈ T2 high'));
+  assert.ok(rareHolisticMeta.defaultNote.includes('Open Prefix'));
+  assert.ok(rareHolisticMeta.defaultNote.includes('Sockets 2'));
+  assert.ok(rareHolisticMeta.defaultNote.length <= MAX_DEFAULT_PRESET_NOTE_LENGTH);
+
+  // 4. Rare / Craft mode: Weighted-only with Base Type & Sorted (0%)
+  const rareSortedMeta = generateDefaultPresetMeta({
+    itemMode: 'rare',
+    category: ringCat,
+    defenseSubtype: 'all',
+    baseType: 'Breach Ring',
+    selectedMods: [
+      { config: { modId: lifeMod.id, multiplier: 1, mode: 'weighted' }, mod: lifeMod },
+      { config: { modId: fireResMod.id, multiplier: 1, mode: 'weighted' }, mod: fireResMod },
+    ],
+    countGroupMins: {},
+    thresholdSettings: {
+      targetMatchedMods: 2,
+      targetPerfectionPct: 0,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  assert.equal(rareSortedMeta.defaultName, 'Breach Ring · Sorted (2m)');
+
+  // 5. Length caps strictly enforced even with very long Unique name & many stats
+  const longUnique = {
+    ...horrors,
+    name: 'The Extraordinarily Verbose Chronomancer Sovereign Gauntlets of Eternity',
+  };
+  const longMeta = generateDefaultPresetMeta({
+    itemMode: 'unique',
+    category: glovesCat,
+    defenseSubtype: 'dex',
+    baseType: horrors.baseType,
+    selectedMods: [],
+    countGroupMins: {},
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    unique: longUnique,
+    uniqueRollableStats: horrorsLines,
+    uniqueSelectedStats: Array.from({ length: 20 }, (_, i) => ({
+      statLineId: horrorsLines[i % horrorsLines.length].id,
+      multiplier: 1.5,
+      direction: 'up' as const,
+      required: true,
+      reqValue: '100',
+    })),
+    uniqueVaalMods: [{ config: { modId: vaalMockMod.id, multiplier: 1 }, mod: vaalMockMod }],
+    uniquePerfectionPct: 88,
+    filters: { ...DEFAULT_QUICK_FILTERS, maxPrice: '50', currency: 'divine', corrupted: 'true' },
+  });
+  assert.ok(longMeta.defaultName.length <= MAX_DEFAULT_PRESET_NAME_LENGTH);
+  assert.ok(longMeta.defaultName.endsWith('(88%+, Vaal)'));
+  assert.ok(longMeta.defaultNote.length <= MAX_DEFAULT_PRESET_NOTE_LENGTH);
 });
 
 

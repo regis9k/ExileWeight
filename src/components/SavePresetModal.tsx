@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkPlus, Pencil, RefreshCw, X } from 'lucide-react';
 import {
   AppItemMode,
@@ -16,6 +16,8 @@ interface SavePresetModalProps {
   isOpen: boolean;
   mode?: PresetModalMode;
   targetPreset?: SavedPreset | null;
+  defaultName?: string;
+  defaultNote?: string;
   itemMode?: AppItemMode;
   uniqueSummary?: {
     uniqueName: string;
@@ -38,6 +40,8 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
   isOpen,
   mode = 'create',
   targetPreset = null,
+  defaultName = '',
+  defaultNote = '',
   itemMode = 'rare',
   uniqueSummary = null,
   folders,
@@ -58,6 +62,9 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const noteInputRef = useRef<HTMLTextAreaElement | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
     if ((mode === 'edit' || mode === 'overwrite') && targetPreset) {
@@ -68,8 +75,8 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
       );
       setFolderId(hasFolder ? targetPreset.folderId! : '');
     } else {
-      setName('');
-      setNote('');
+      setName(defaultName);
+      setNote(defaultNote.slice(0, MAX_PRESET_NOTE_LENGTH));
       setFolderId((prev) => {
         if (prev && folders.some((f) => f.id === prev)) return prev;
         return flattenedFolders[0]?.folder.id ?? '';
@@ -78,7 +85,16 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
     setInlineFolderName('');
     setShowNewFolder(false);
     setError(null);
-  }, [isOpen, mode, targetPreset, folders, flattenedFolders]);
+
+    const frameId = window.requestAnimationFrame(() => {
+      const input = nameInputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [isOpen, mode, targetPreset, defaultName, defaultNote, folders, flattenedFolders]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -141,7 +157,8 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="save-preset-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
+      data-testid="save-preset-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
       <div className="w-full max-w-md rounded-xl border border-[#2d2d39] bg-[#131318] shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#24242f]">
@@ -210,7 +227,9 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
               Preset Name
             </label>
             <input
+              ref={nameInputRef}
               id="preset-name-input"
+              data-testid="preset-name-input"
               type="text"
               autoFocus
               value={name}
@@ -273,13 +292,30 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
               <label htmlFor="preset-note-input" className="text-xs text-[#b7b4aa]">
                 Note (optional)
               </label>
-              <span className="text-[10.5px] font-mono tabular-nums text-[#7a7870]">
-                {note.length}/{MAX_PRESET_NOTE_LENGTH}
-              </span>
+              <div className="flex items-center gap-2">
+                {note.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="preset-note-clear-btn"
+                    onClick={() => {
+                      setNote('');
+                      noteInputRef.current?.focus();
+                    }}
+                    className="text-[11px] text-[#9c9990] hover:text-[#f87171] transition-colors cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+                <span className="text-[10.5px] font-mono tabular-nums text-[#7a7870]">
+                  {note.length}/{MAX_PRESET_NOTE_LENGTH}
+                </span>
+              </div>
             </div>
             <textarea
+              ref={noteInputRef}
               id="preset-note-input"
-              rows={2}
+              data-testid="preset-note-input"
+              rows={3}
               maxLength={MAX_PRESET_NOTE_LENGTH}
               value={note}
               onChange={(e) => setNote(e.target.value.slice(0, MAX_PRESET_NOTE_LENGTH))}
@@ -298,7 +334,9 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-md text-xs font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer"
+              data-testid="save-preset-submit-btn"
+              disabled={!name.trim()}
+              className="px-4 py-2 rounded-md text-xs font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               {submitLabel}
             </button>
