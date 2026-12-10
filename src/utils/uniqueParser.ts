@@ -1,6 +1,7 @@
 import { POE2_CATEGORIES } from '../data/categories';
 import {
   BaseItemEntry,
+  ItemCategoryMeta,
   ManualStatMappings,
   ModDefinition,
   TradeStatEntry,
@@ -9,6 +10,7 @@ import {
   UniqueStatLine,
 } from '../types/poe2';
 import {
+  MIN_FULL_TRADE_STATS_FOR_STALE_OVERRIDE_CHECK,
   StatLookupIndex,
   normalizeStatTemplate,
   stripLocalSuffix,
@@ -50,6 +52,8 @@ export const POB2_UNIQUES_FALLBACK_FILES: readonly string[] = [
   'claw.lua',
   'flail.lua',
   'spear.lua',
+  'trap.lua',
+  'traps.lua',
   'charm.lua',
   'jewel.lua',
   'flask.lua',
@@ -86,6 +90,8 @@ const FILENAME_CATEGORY_FALLBACK: Record<string, { categoryId: string; categoryL
   'claw.lua': { categoryId: 'weapon.claw', categoryLabel: 'Claw' },
   'flail.lua': { categoryId: 'weapon.flail', categoryLabel: 'Flail' },
   'spear.lua': { categoryId: 'weapon.spear', categoryLabel: 'Spear' },
+  'trap.lua': { categoryId: 'weapon.trap', categoryLabel: 'Trap' },
+  'traps.lua': { categoryId: 'weapon.trap', categoryLabel: 'Trap' },
   'charm.lua': { categoryId: 'other.charm', categoryLabel: 'Charm' },
   'jewel.lua': { categoryId: 'other.jewel', categoryLabel: 'Jewel' },
   'flask.lua': { categoryId: 'other.flask', categoryLabel: 'Flask' },
@@ -172,12 +178,19 @@ function round3(n: number): number {
  * using the already-indexed RePoE `basesByCategory`.
  */
 export function buildBaseTypeCategoryMap(
-  basesByCategory?: Record<string, BaseItemEntry[]>
+  basesByCategory?: Record<string, BaseItemEntry[]>,
+  categories?: ItemCategoryMeta[]
 ): Map<string, { categoryId: string; categoryLabel: string }> {
   const map = new Map<string, { categoryId: string; categoryLabel: string }>();
   if (!basesByCategory) return map;
+  const labelLookup = new Map<string, string>(CATEGORY_LABEL_BY_ID);
+  if (categories) {
+    for (const cat of categories) {
+      labelLookup.set(cat.id, cat.label);
+    }
+  }
   for (const [categoryId, entries] of Object.entries(basesByCategory)) {
-    const categoryLabel = CATEGORY_LABEL_BY_ID.get(categoryId) ?? categoryId;
+    const categoryLabel = labelLookup.get(categoryId) ?? categoryId;
     for (const entry of entries) {
       if (!entry.name) continue;
       const key = entry.name.trim().toLowerCase();
@@ -946,9 +959,10 @@ export function parsePob2UniquesLua(
  */
 export function parseAllPob2UniquesFiles(
   files: Array<{ fileName: string; luaText: string }>,
-  basesByCategory?: Record<string, BaseItemEntry[]>
+  basesByCategory?: Record<string, BaseItemEntry[]>,
+  categories?: ItemCategoryMeta[]
 ): UniqueItemRecord[] {
-  const baseTypeCategoryMap = buildBaseTypeCategoryMap(basesByCategory);
+  const baseTypeCategoryMap = buildBaseTypeCategoryMap(basesByCategory, categories);
   const byId = new Map<string, UniqueItemRecord>();
 
   for (const file of files) {
@@ -1125,16 +1139,21 @@ export function resolveUniqueStatTradeId(
   const mappingKey = getUniqueStatMappingKey(categoryId, statLine);
   const allCandidates = getUniqueStatCandidates(statLine, statIndex);
 
-  // 1. User manual override
+  // 1. User manual override (verify statId still exists in Trade index when loaded, so removed Patch 1.0 IDs auto-fallback)
   const manual = manualMappings[mappingKey];
   if (manual?.statId) {
-    return {
-      statId: manual.statId,
-      statText: manual.statText,
-      isManual: true,
-      source: 'manual',
-      allSameTextCandidates: allCandidates,
-    };
+    const validateExisting =
+      statIndex.byId.size >= MIN_FULL_TRADE_STATS_FOR_STALE_OVERRIDE_CHECK;
+    const liveEntry = statIndex.byId.get(manual.statId);
+    if (!validateExisting || liveEntry) {
+      return {
+        statId: manual.statId,
+        statText: liveEntry?.text ?? manual.statText,
+        isManual: true,
+        source: 'manual',
+        allSameTextCandidates: allCandidates,
+      };
+    }
   }
 
   const signAgnostic = normalizeSignAgnosticText(statLine.normalizedTemplate);

@@ -28,6 +28,7 @@ import {
   ConcreteDefenseSubtype,
   CountGroupMins,
   CustomEssenceMod,
+  DatabaseUpdateDiff,
   DefenseSubtype,
   FolderColorId,
   FolderIconId,
@@ -82,11 +83,18 @@ import {
   addCustomLeagueToState,
   applyFetchedLeagues,
   buildLeagueDropdownOptions,
+  detectNewChallengeLeague,
   fetchActivePoe2Leagues,
   loadInitialSelectedLeague,
   loadLeagueState,
   saveLeagueState,
 } from './utils/leagues';
+import {
+  formatDatabaseUpdateDiffSummary,
+  hydrateMetaPresetAgainstDb,
+  hydrateRarePresetAgainstDb,
+  hydrateUniquePresetAgainstDb,
+} from './utils/presetHydration';
 import {
   DEFAULT_MAX_ILVL,
   DEFAULT_QUICK_FILTERS,
@@ -391,6 +399,13 @@ export default function App() {
   );
   const [sharedSetupBannerVisible, setSharedSetupBannerVisible] = useState(false);
   const [shareToastMessage, setShareToastMessage] = useState<string | null>(null);
+  const [hydrationWarningToast, setHydrationWarningToast] = useState<string | null>(null);
+  const [dbUpdateDiffToast, setDbUpdateDiffToast] = useState<{
+    headline: string;
+    cachedNotes: string[];
+    hasCachedFallbacks: boolean;
+  } | null>(null);
+  const [newLeaguePrompt, setNewLeaguePrompt] = useState<string | null>(null);
   const [copiedHeaderLink, setCopiedHeaderLink] = useState(false);
   const [sharedHeaderSetup, setSharedHeaderSetup] = useState(false);
 
@@ -514,14 +529,26 @@ export default function App() {
 
         setDatabase(result.database);
         if (result.leaguesResult.leagues && result.leaguesResult.leagues.length > 0) {
+          const detection = detectNewChallengeLeague(
+            leagueStateRef.current.fetchedLeagues,
+            result.leaguesResult.leagues,
+            quickFiltersRef.current.league,
+            leagueStateRef.current.customLeagues
+          );
           const leagueRes = applyFetchedLeagues(
             leagueStateRef.current,
             quickFiltersRef.current.league,
             result.leaguesResult.leagues
           );
           setLeagueState(leagueRes.nextState);
-          if (leagueRes.nextSelectedLeague !== quickFiltersRef.current.league) {
+          if (detection.previousLeagueMissing && detection.autoFallbackLeague) {
+            setQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
+            setUniqueQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
+          } else if (detection.newTopLeague) {
+            setNewLeaguePrompt(detection.newTopLeague);
+          } else if (leagueRes.nextSelectedLeague !== quickFiltersRef.current.league) {
             setQuickFilters((prev) => ({ ...prev, league: leagueRes.nextSelectedLeague }));
+            setUniqueQuickFilters((prev) => ({ ...prev, league: leagueRes.nextSelectedLeague }));
           }
         }
 
@@ -648,7 +675,13 @@ export default function App() {
     if (!dbHydrated || !pendingSharedSetup) return;
 
     if (pendingSharedSetup.itemMode === 'meta' && pendingSharedSetup.metaConfig) {
-      const cfg = pendingSharedSetup.metaConfig;
+      const hydrated = hydrateMetaPresetAgainstDb({
+        presetName: 'Shared Meta-Preset',
+        metaConfig: pendingSharedSetup.metaConfig,
+        database,
+        customMods: customModsRef.current,
+      });
+      const cfg = hydrated.config;
       setItemMode('meta');
       setMetaGearScopeCategories(cfg.gearScopeCategories);
       setMetaDefenseBases(cfg.defenseBases);
@@ -658,6 +691,9 @@ export default function App() {
       setMetaSelectedMods(cfg.selectedMods);
       setMetaSearchQuery('');
       setActiveMetaPresetName(null);
+      if (hydrated.warningMessage) {
+        setHydrationWarningToast(hydrated.warningMessage);
+      }
       setSharedSetupBannerVisible(true);
       setPendingSharedSetup(null);
       return;
@@ -665,25 +701,29 @@ export default function App() {
 
     if (pendingSharedSetup.itemMode === 'unique' && pendingSharedSetup.uniqueConfig) {
       const cfg = pendingSharedSetup.uniqueConfig;
-      const uniquesList = database.uniques ?? [];
-      const matchedUnique =
-        uniquesList.find((u) => u.id === cfg.uniqueId) ??
-        uniquesList.find((u) => u.name.toLowerCase() === cfg.uniqueName.toLowerCase());
-      const resolvedUniqueId = matchedUnique?.id ?? cfg.uniqueId;
-      const targetCatId = matchedUnique?.categoryId ?? pendingSharedSetup.categoryId;
+      const hydrated = hydrateUniquePresetAgainstDb({
+        presetName: 'Shared Unique',
+        uniqueConfig: {
+          ...cfg,
+          vaalMods: pendingSharedSetup.selectedMods,
+        },
+        database,
+      });
+      const resolvedUniqueId = hydrated.unique?.id ?? cfg.uniqueId;
+      const targetCatId = hydrated.unique?.categoryId ?? pendingSharedSetup.categoryId;
       const vaalPool = (database.modsByCategory[targetCatId] ?? []).filter(
         (m) => m.pool === 'corrupted'
       );
       const resolvedVaal = resolveSelectedModsForCategory(
-        pendingSharedSetup.selectedMods,
+        hydrated.config.vaalMods ?? [],
         vaalPool,
         manualMappingsRef.current
       );
       setItemMode('unique');
       setSelectedUniqueId(resolvedUniqueId);
-      setSelectedUniqueVariant(cfg.variant);
+      setSelectedUniqueVariant(hydrated.config.variant);
       setSelectedUniqueStats(
-        cfg.selectedStats.map((st) => ({
+        hydrated.config.selectedStats.map((st) => ({
           statLineId: st.statLineId,
           multiplier: st.multiplier,
           direction: st.direction,
@@ -707,41 +747,50 @@ export default function App() {
         });
         return {
           ...merged,
-          sort: adaptSortOptionForContext(merged.sort, targetCatId, 'all'),
+          sort: adaptSortOptionForContext(merged.sort, targetCatId, 'all', database.categories),
         };
       });
+      if (hydrated.warningMessage) {
+        setHydrationWarningToast(hydrated.warningMessage);
+      }
       setSharedSetupBannerVisible(true);
       setPendingSharedSetup(null);
       return;
     }
 
-    const targetCategory =
-      database.categories.find((c) => c.id === pendingSharedSetup.categoryId)?.id ??
-      (database.modsByCategory[pendingSharedSetup.categoryId]
-        ? pendingSharedSetup.categoryId
-        : database.categories[0]?.id ?? 'armour.gloves');
+    const hydratedRare = hydrateRarePresetAgainstDb({
+      presetName: 'Shared setup',
+      categoryId: pendingSharedSetup.categoryId,
+      defenseSubtype: pendingSharedSetup.defenseSubtype,
+      baseType: pendingSharedSetup.baseType ?? '',
+      maxIlvl: pendingSharedSetup.maxIlvl,
+      selectedMods: pendingSharedSetup.selectedMods,
+      database,
+      customMods: customModsRef.current,
+    });
+    const targetCategory = hydratedRare.categoryId;
 
     const snapshotMods = buildCategoryModsSnapshot(
       database,
       targetCategory,
-      pendingSharedSetup.defenseSubtype,
+      hydratedRare.defenseSubtype,
       pendingSharedSetup.maxIlvl,
       customModsRef.current
     );
 
     const resolvedSelections = resolveSelectedModsForCategory(
-      pendingSharedSetup.selectedMods,
+      hydratedRare.selectedMods,
       snapshotMods,
       manualMappingsRef.current
     );
 
     const safeSharedBase =
-      pendingSharedSetup.baseType && isNormalRareDroppableBase({ name: pendingSharedSetup.baseType })
-        ? pendingSharedSetup.baseType
+      hydratedRare.baseType && isNormalRareDroppableBase({ name: hydratedRare.baseType })
+        ? hydratedRare.baseType
         : '';
     setItemMode('rare');
     setCategoryId(targetCategory);
-    setDefenseSubtype(pendingSharedSetup.defenseSubtype);
+    setDefenseSubtype(hydratedRare.defenseSubtype);
     setBaseType(safeSharedBase);
     setMaxIlvl(pendingSharedSetup.maxIlvl);
     setSelectedMods(resolvedSelections);
@@ -753,7 +802,9 @@ export default function App() {
       mode: adaptHolisticModeForContext(
         restoredHolistic.mode,
         targetCategory,
-        pendingSharedSetup.defenseSubtype
+        hydratedRare.defenseSubtype,
+        false,
+        database.categories
       ),
     });
     setQuickFilters((prev) => {
@@ -767,10 +818,14 @@ export default function App() {
         sort: adaptSortOptionForContext(
           merged.sort,
           targetCategory,
-          pendingSharedSetup.defenseSubtype
+          hydratedRare.defenseSubtype,
+          database.categories
         ),
       };
     });
+    if (hydratedRare.warningMessage) {
+      setHydrationWarningToast(hydratedRare.warningMessage);
+    }
     setSearchQuery('');
     setSharedSetupBannerVisible(true);
     setPendingSharedSetup(null);
@@ -1315,6 +1370,7 @@ export default function App() {
         openSuffix: quickFilters.openSuffix,
         targetMatchedMods: thresholdSettings.targetMatchedMods,
         state: holisticTarget,
+        categories: database.categories,
       }),
     [
       activeCategory.id,
@@ -1331,6 +1387,7 @@ export default function App() {
       countGroupMins,
       thresholdSettings.targetMatchedMods,
       holisticTarget,
+      database.categories,
     ]
   );
 
@@ -1755,6 +1812,7 @@ export default function App() {
       filters: effectiveQuickFilters,
       emptyPrefixStatId: database.emptyPrefixStatId,
       emptySuffixStatId: database.emptySuffixStatId,
+      tradeCategories: database.tradeCategories,
     });
   }, [
     activeCategory,
@@ -1768,6 +1826,7 @@ export default function App() {
     effectiveQuickFilters,
     database.emptyPrefixStatId,
     database.emptySuffixStatId,
+    database.tradeCategories,
   ]);
 
   const uniqueTradePayload = useMemo(() => {
@@ -1787,8 +1846,16 @@ export default function App() {
         openPrefix: false,
         openSuffix: false,
       },
+      tradeCategories: database.tradeCategories,
     });
-  }, [uniqueActiveCategory, selectedUnique, activeUniqueBaseType, uniqueDeltaCalc, uniqueQuickFilters]);
+  }, [
+    uniqueActiveCategory,
+    selectedUnique,
+    activeUniqueBaseType,
+    uniqueDeltaCalc,
+    uniqueQuickFilters,
+    database.tradeCategories,
+  ]);
 
   const tradePayload = itemMode === 'unique' ? uniqueTradePayload : rareTradePayload;
 
@@ -2566,23 +2633,42 @@ export default function App() {
     [applyMetaConfigToSlot, activeCategory.id]
   );
 
-  const handleEditSavedMetaPreset = useCallback((preset: SavedPreset) => {
-    if (!preset.metaConfig) return;
-    const cfg = preset.metaConfig;
-    setItemMode('meta');
-    setMetaGearScopeCategories([...cfg.gearScopeCategories]);
-    setMetaDefenseBases([...cfg.defenseBases]);
-    setMetaMaxIlvl(cfg.maxIlvl);
-    setMetaAutoHolisticArmour(cfg.autoHolisticArmour);
-    setMetaAutoHolisticWeapon(cfg.autoHolisticWeapon);
-    setMetaSelectedMods(cfg.selectedMods.map((m) => ({ ...m })));
-    setMetaSearchQuery('');
-    setActiveMetaPresetName(preset.name);
-    setSharedSetupBannerVisible(false);
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      setSidebarOpen(false);
-    }
+  const showHydrationWarningToast = useCallback((message: string) => {
+    setHydrationWarningToast(message);
+    window.setTimeout(() => {
+      setHydrationWarningToast((current) => (current === message ? null : current));
+    }, 7000);
   }, []);
+
+  const handleEditSavedMetaPreset = useCallback(
+    (preset: SavedPreset) => {
+      if (!preset.metaConfig) return;
+      const hydrated = hydrateMetaPresetAgainstDb({
+        presetName: preset.name,
+        metaConfig: preset.metaConfig,
+        database: databaseRef.current,
+        customMods: customModsRef.current,
+      });
+      const cfg = hydrated.config;
+      setItemMode('meta');
+      setMetaGearScopeCategories([...cfg.gearScopeCategories]);
+      setMetaDefenseBases([...cfg.defenseBases]);
+      setMetaMaxIlvl(cfg.maxIlvl);
+      setMetaAutoHolisticArmour(cfg.autoHolisticArmour);
+      setMetaAutoHolisticWeapon(cfg.autoHolisticWeapon);
+      setMetaSelectedMods(cfg.selectedMods.map((m) => ({ ...m })));
+      setMetaSearchQuery('');
+      setActiveMetaPresetName(preset.name);
+      setSharedSetupBannerVisible(false);
+      if (hydrated.warningMessage) {
+        showHydrationWarningToast(hydrated.warningMessage);
+      }
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setSidebarOpen(false);
+      }
+    },
+    [showHydrationWarningToast]
+  );
 
   const handleOpenAddCustomModModal = useCallback(() => {
     setAddCustomModModalOpen(true);
@@ -2592,12 +2678,21 @@ export default function App() {
     setBulkPasteModalOpen(true);
   }, []);
 
-  const handleDatabaseUpdated = async (newDb: ModDatabase) => {
+  const handleDatabaseUpdated = async (newDb: ModDatabase, diff?: DatabaseUpdateDiff) => {
     await saveDatabaseToIndexedDB(newDb);
     setDatabase(newDb);
     if (!newDb.modsByCategory[categoryId] && newDb.categories[0]) {
       setCategoryId(newDb.categories[0].id);
       setSelectedMods([]);
+    }
+    if (diff) {
+      const summary = formatDatabaseUpdateDiffSummary(diff);
+      setDbUpdateDiffToast(summary);
+      window.setTimeout(() => {
+        setDbUpdateDiffToast((current) =>
+          current?.headline === summary.headline ? null : current
+        );
+      }, 9000);
     }
   };
 
@@ -2627,8 +2722,36 @@ export default function App() {
   };
 
   const handleLeaguesUpdated = (fetchedLeagues: string[], sourceLabel: string) => {
+    const detection = detectNewChallengeLeague(
+      leagueState.fetchedLeagues,
+      fetchedLeagues,
+      quickFilters.league,
+      leagueState.customLeagues
+    );
     const result = applyFetchedLeagues(leagueState, quickFilters.league, fetchedLeagues);
     setLeagueState(result.nextState);
+
+    if (detection.previousLeagueMissing && detection.autoFallbackLeague) {
+      setQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
+      setUniqueQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
+      setNewLeaguePrompt(null);
+      showLeagueToast(
+        'success',
+        `Previous league ended — switched to ${detection.autoFallbackLeague} (${sourceLabel})`,
+        5500
+      );
+      return;
+    }
+
+    if (detection.newTopLeague) {
+      setNewLeaguePrompt(detection.newTopLeague);
+      showLeagueToast(
+        'success',
+        `Synced ${fetchedLeagues.length} PoE 2 leagues via ${sourceLabel} · New league: ${detection.newTopLeague}`
+      );
+      return;
+    }
+
     if (result.nextSelectedLeague !== quickFilters.league) {
       setQuickFilters((prev) => ({ ...prev, league: result.nextSelectedLeague }));
       setUniqueQuickFilters((prev) => ({ ...prev, league: result.nextSelectedLeague }));
@@ -3013,16 +3136,21 @@ export default function App() {
 
     if (preset.itemMode === 'unique' && preset.uniqueConfig) {
       const cfg = preset.uniqueConfig;
-      const matchedUnique =
-        allUniques.find((u) => u.id === cfg.uniqueId) ??
-        allUniques.find((u) => u.name.toLowerCase() === cfg.uniqueName.toLowerCase());
-      const resolvedUniqueId = matchedUnique?.id ?? cfg.uniqueId;
-      const targetCatId = matchedUnique?.categoryId ?? preset.categoryId;
+      const hydrated = hydrateUniquePresetAgainstDb({
+        presetName: preset.name,
+        uniqueConfig: {
+          ...cfg,
+          vaalMods: normalizeSavedSelectedMods(cfg.vaalMods),
+        },
+        database,
+      });
+      const resolvedUniqueId = hydrated.unique?.id ?? cfg.uniqueId;
+      const targetCatId = hydrated.unique?.categoryId ?? preset.categoryId;
       const vaalPool = (database.modsByCategory[targetCatId] ?? []).filter(
         (m) => m.pool === 'corrupted'
       );
       const resolvedVaal = resolveSelectedModsForCategory(
-        normalizeSavedSelectedMods(cfg.vaalMods),
+        hydrated.config.vaalMods ?? [],
         vaalPool,
         manualMappings
       );
@@ -3030,9 +3158,9 @@ export default function App() {
 
       setItemMode('unique');
       setSelectedUniqueId(resolvedUniqueId);
-      setSelectedUniqueVariant(cfg.variant);
+      setSelectedUniqueVariant(hydrated.config.variant);
       setSelectedUniqueStats(
-        cfg.selectedStats.map((st) => ({
+        hydrated.config.selectedStats.map((st) => ({
           statLineId: st.statLineId,
           multiplier: st.multiplier,
           direction: st.direction,
@@ -3050,8 +3178,11 @@ export default function App() {
         rarity: 'unique',
         openPrefix: false,
         openSuffix: false,
-        sort: adaptSortOptionForContext(normalizedFilters.sort, targetCatId, 'all'),
+        sort: adaptSortOptionForContext(normalizedFilters.sort, targetCatId, 'all', database.categories),
       });
+      if (hydrated.warningMessage) {
+        showHydrationWarningToast(hydrated.warningMessage);
+      }
       setSharedSetupBannerVisible(false);
       if (typeof window !== 'undefined' && window.innerWidth < 1024) {
         setSidebarOpen(false);
@@ -3060,16 +3191,26 @@ export default function App() {
     }
 
     const normalizedMods = normalizeSavedSelectedMods(preset.selectedMods);
+    const hydratedRare = hydrateRarePresetAgainstDb({
+      presetName: preset.name,
+      categoryId: preset.categoryId,
+      defenseSubtype: preset.defenseSubtype,
+      baseType: preset.baseType ?? '',
+      maxIlvl: preset.maxIlvl,
+      selectedMods: normalizedMods,
+      database,
+      customMods,
+    });
     const snapshotMods = buildCategoryModsSnapshot(
       database,
-      preset.categoryId,
-      preset.defenseSubtype,
+      hydratedRare.categoryId,
+      hydratedRare.defenseSubtype,
       preset.maxIlvl,
       customMods,
-      new Set(normalizedMods.map((m) => m.modId))
+      new Set(hydratedRare.selectedMods.map((m) => m.modId))
     );
     const resolvedSelections = resolveSelectedModsForCategory(
-      normalizedMods,
+      hydratedRare.selectedMods,
       snapshotMods,
       manualMappings
     );
@@ -3078,13 +3219,13 @@ export default function App() {
     const normalizedFilters = normalizeQuickTradeFilters(preset.filters);
 
     const safePresetBase =
-      preset.baseType && isNormalRareDroppableBase({ name: preset.baseType })
-        ? preset.baseType
+      hydratedRare.baseType && isNormalRareDroppableBase({ name: hydratedRare.baseType })
+        ? hydratedRare.baseType
         : '';
 
     setItemMode('rare');
-    setCategoryId(preset.categoryId);
-    setDefenseSubtype(preset.defenseSubtype);
+    setCategoryId(hydratedRare.categoryId);
+    setDefenseSubtype(hydratedRare.defenseSubtype);
     setBaseType(safePresetBase);
     setMaxIlvl(preset.maxIlvl);
     setSelectedMods(resolvedSelections);
@@ -3094,18 +3235,24 @@ export default function App() {
       ...restoredHolistic,
       mode: adaptHolisticModeForContext(
         restoredHolistic.mode,
-        preset.categoryId,
-        preset.defenseSubtype
+        hydratedRare.categoryId,
+        hydratedRare.defenseSubtype,
+        false,
+        database.categories
       ),
     });
     setQuickFilters({
       ...normalizedFilters,
       sort: adaptSortOptionForContext(
         normalizedFilters.sort,
-        preset.categoryId,
-        preset.defenseSubtype
+        hydratedRare.categoryId,
+        hydratedRare.defenseSubtype,
+        database.categories
       ),
     });
+    if (hydratedRare.warningMessage) {
+      showHydrationWarningToast(hydratedRare.warningMessage);
+    }
     setSearchQuery('');
     setSharedSetupBannerVisible(false);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -3511,16 +3658,17 @@ export default function App() {
     setWelcomeOpenedManually(false);
   };
 
-  // Group categories for clean <optgroup> selector
+  // Group categories for clean <optgroup> selector (includes dynamic Patch 1.0 'other' group)
   const groupedCategories = useMemo(() => {
     const groups: Array<{ group: ItemCategoryMeta['group']; label: string; items: ItemCategoryMeta[] }> = [
       { group: 'armour', label: CATEGORY_GROUP_LABELS.armour, items: [] },
       { group: 'offhand', label: CATEGORY_GROUP_LABELS.offhand, items: [] },
       { group: 'jewellery', label: CATEGORY_GROUP_LABELS.jewellery, items: [] },
       { group: 'weapon', label: CATEGORY_GROUP_LABELS.weapon, items: [] },
+      { group: 'other', label: CATEGORY_GROUP_LABELS.other, items: [] },
     ];
     for (const cat of database.categories) {
-      const target = groups.find((g) => g.group === cat.group);
+      const target = groups.find((g) => g.group === cat.group) ?? groups[groups.length - 1];
       if (target) target.items.push(cat);
     }
     return groups.filter((g) => g.items.length > 0);
@@ -3531,6 +3679,20 @@ export default function App() {
     [database.modsByCategory]
   );
 
+  const dbBadgeTooltip = useMemo(() => {
+    const ts = database.sourceTimestamps;
+    const baseLine = `${database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'} · ${totalDbMods.toLocaleString()} mods · ${totalDbUniques.toLocaleString()} uniques · ${database.categories.length} classes`;
+    const fmt = (iso?: string | null) => (iso ? formatUpdatedTimestamp(iso) : 'not synced');
+    const sourceLines = [
+      `RePoE: ${fmt(ts?.repoe ?? (database.source === 'repoe' ? database.updatedAt : undefined))}`,
+      `Trade Stats: ${fmt(ts?.tradeStats)}`,
+      `Trade Slugs: ${database.tradeCategories?.length ? `${database.tradeCategories.length} live (${fmt(ts?.tradeFilters)})` : 'derived'}`,
+      `PoB2 Uniques: ${fmt(ts?.pob2Uniques)}`,
+      `Leagues: ${fmt(ts?.leagues ?? leagueState.updatedAt ?? undefined)}`,
+    ];
+    return `${baseLine}\n${sourceLines.join(' | ')}`;
+  }, [database, totalDbMods, totalDbUniques, leagueState.updatedAt]);
+
   const dbIsStale = useMemo(
     () => database.source === 'repoe' && isDatabaseStale(database.updatedAt),
     [database.source, database.updatedAt]
@@ -3538,17 +3700,105 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0c0c0e] text-[#ecebe6]">
-      {/* Global Status / Confirmation Toast */}
-      {shareToastMessage && (
-        <div
-          role="status"
-          data-testid="share-toast"
-          className="fixed bottom-14 right-5 z-[60] flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#11261e] border border-[#2c6b50] text-xs font-medium text-[#bbf7d0] shadow-2xl"
-        >
-          <CheckCircle2 className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
-          <span>{shareToastMessage}</span>
-        </div>
-      )}
+      {/* Global Non-Blocking Status / Diff / Hydration / New League Toasts */}
+      <div className="fixed bottom-14 right-5 z-[60] flex flex-col items-end gap-2 max-w-md pointer-events-none">
+        {newLeaguePrompt && (
+          <div
+            role="status"
+            data-testid="new-league-toast"
+            className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-lg bg-[#161a2e] border border-[#3b82f6]/60 text-xs text-[#dbeafe] shadow-2xl"
+          >
+            <span>
+              New league detected: <strong className="text-[#f8fafc]">{newLeaguePrompt}</strong>
+            </span>
+            <button
+              type="button"
+              data-testid="new-league-switch-btn"
+              onClick={() => {
+                setQuickFilters((prev) => ({ ...prev, league: newLeaguePrompt }));
+                setUniqueQuickFilters((prev) => ({ ...prev, league: newLeaguePrompt }));
+                setNewLeaguePrompt(null);
+                showLeagueToast('success', `Switched active league to ${newLeaguePrompt}`, 3500);
+              }}
+              className="px-2 py-0.5 rounded bg-[#2563eb] hover:bg-[#3b82f6] text-[#ffffff] font-semibold text-[11px] cursor-pointer whitespace-nowrap"
+            >
+              Switch
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewLeaguePrompt(null)}
+              aria-label="Dismiss new league alert"
+              className="p-0.5 rounded text-[#93c5fd] hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {dbUpdateDiffToast && (
+          <div
+            role="status"
+            data-testid="db-update-diff-toast"
+            className={`pointer-events-auto flex items-start gap-2 px-3.5 py-2 rounded-lg border text-xs shadow-2xl ${
+              dbUpdateDiffToast.hasCachedFallbacks
+                ? 'bg-[#221a0f] border-[#785722] text-[#fde68a]'
+                : 'bg-[#11261e] border-[#2c6b50] text-[#bbf7d0]'
+            }`}
+          >
+            <CheckCircle2
+              className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                dbUpdateDiffToast.hasCachedFallbacks ? 'text-[#fbbf24]' : 'text-[#34d399]'
+              }`}
+            />
+            <div className="space-y-0.5">
+              <div className="font-medium">{dbUpdateDiffToast.headline}</div>
+              {dbUpdateDiffToast.cachedNotes.length > 0 && (
+                <div className="text-[11px] opacity-90">
+                  {dbUpdateDiffToast.cachedNotes.join(' · ')}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setDbUpdateDiffToast(null)}
+              aria-label="Dismiss database update summary"
+              className="p-0.5 rounded opacity-80 hover:opacity-100 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {hydrationWarningToast && (
+          <div
+            role="status"
+            data-testid="hydration-warning-toast"
+            className="pointer-events-auto flex items-start gap-2 px-3.5 py-2 rounded-lg bg-[#241b0e] border border-[#8a5f1f] text-xs font-medium text-[#fde68a] shadow-2xl"
+          >
+            <AlertCircle className="w-3.5 h-3.5 text-[#fbbf24] mt-0.5 shrink-0" />
+            <span>{hydrationWarningToast}</span>
+            <button
+              type="button"
+              onClick={() => setHydrationWarningToast(null)}
+              aria-label="Dismiss preset hydration notice"
+              className="p-0.5 rounded text-[#fcd34d] hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {shareToastMessage && (
+          <div
+            role="status"
+            data-testid="share-toast"
+            className="pointer-events-auto flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#11261e] border border-[#2c6b50] text-xs font-medium text-[#bbf7d0] shadow-2xl"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+            <span>{shareToastMessage}</span>
+          </div>
+        )}
+      </div>
 
       {/* True Full-Height 3-Column Shell: Left Sidebar | Center + Sticky Top Bar | Right Sidebar */}
       <div className="min-h-screen w-full max-w-[1920px] mx-auto flex flex-col lg:flex-row">
@@ -3617,7 +3867,7 @@ export default function App() {
 
               <div
                 data-testid="header-db-badge"
-                title={`${database.source === 'starter' ? 'Starter Demo' : 'Full RePoE Database'} · ${totalDbMods.toLocaleString()} mods · ${totalDbUniques.toLocaleString()} uniques · Updated: ${formatUpdatedTimestamp(database.updatedAt)}`}
+                title={dbBadgeTooltip}
                 className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#171720] border border-[#272734] text-[11px] text-[#9c9990] whitespace-nowrap shrink-0"
               >
                 <span className={database.source === 'starter' ? 'text-[#e0b455] font-medium' : 'text-[#34d399] font-medium'}>

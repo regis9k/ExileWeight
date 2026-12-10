@@ -48,10 +48,12 @@ import {
   checkNormalRareDroppableRepoeBase,
   collectCasterBaseDebugSamples,
   detectExactDefenseSubtypeFromTags,
+  discoverCategoriesFromBaseItems,
   extractCategoryBaseItems,
   filterBaseItemsForCategory,
   formatBaseTypeOptionLabel,
   humanizeGrantedEffectId,
+  isExcludedNonEquippableItemClass,
   isNormalRareDroppableBase,
   parseRepoeToDatabase,
   resolveCategoryFromEssenceClass,
@@ -70,6 +72,8 @@ import {
   fetchRepoeEssences,
   fetchRepoeStatTranslations,
   fetchTradeStatsMirror,
+  parseTradeCategoryFiltersPayload,
+  withCacheBust,
 } from './repoeFetcher';
 import { parsePob2EssenceLua, stripLuaComments } from './pob2EssenceParser';
 import {
@@ -80,10 +84,12 @@ import {
 import { createStarterDatabase } from '../data/starterDataset';
 import {
   POE2_CATEGORIES,
+  buildTradeCategorySlugIndex,
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
   isSocketableCategory,
+  resolveTradeCategorySlug,
 } from '../data/categories';
 import {
   DEFAULT_MAX_ILVL,
@@ -131,6 +137,7 @@ import {
   applyFetchedLeagues,
   buildLeagueDropdownOptions,
   containsPoe1Poison,
+  detectNewChallengeLeague,
   fetchActivePoe2Leagues,
   loadInitialSelectedLeague,
   loadLeagueState,
@@ -143,6 +150,7 @@ import leaguesProxyHandler, {
   extractPoe2LeaguesFromPoeNinjaPayload,
   extractPoe2LeaguesFromTradePayload,
 } from '../../api/leagues.js';
+import { extractTradeCategoryOptionsFromFiltersPayload } from '../../api/trade-filters.js';
 import { APP_VERSION, formatVersionTooltip } from '../version';
 import {
   MODIFIER_COUNT_PSEUDO_KINDS,
@@ -200,7 +208,12 @@ import {
   normalizeFolders,
   suggestDuplicatePresetName,
 } from './folderTree';
-import { databaseNeedsBaseTypesMigration, isDatabaseStale } from './databaseAutoUpdater';
+import {
+  computeDatabaseUpdateDiff,
+  databaseNeedsBaseTypesMigration,
+  isDatabaseStale,
+  runFullDatabaseAutoFetch,
+} from './databaseAutoUpdater';
 import {
   SHARE_HASH_PREFIX,
   decodeSharedSetupFromHash,
@@ -208,6 +221,7 @@ import {
   resolveSelectedModsForCategory,
 } from './shareSetup';
 import {
+  POB2_UNIQUES_FALLBACK_FILES,
   buildBaseTypeCategoryMap,
   buildCategoryBaseModLookup,
   buildUniqueNameIndex,
@@ -239,6 +253,12 @@ import {
   generateDefaultPresetMeta,
   shortenStatLabelForNote,
 } from './presetMetaGenerator';
+import {
+  formatDatabaseUpdateDiffSummary,
+  hydrateMetaPresetAgainstDb,
+  hydrateRarePresetAgainstDb,
+  hydrateUniquePresetAgainstDb,
+} from './presetHydration';
 import type { ModDatabase, PresetFolder, SavedPreset, TradeStatEntry } from '../types/poe2';
 import { CustomEssenceMod, ModDefinition } from '../types/poe2';
 
@@ -4147,8 +4167,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.026 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.026');
+  // 3. APP_VERSION bumped to 1.027 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.027');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5646,7 +5666,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 8);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 9);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7616,7 +7636,7 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
 });
 
 test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v7', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 8);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 9);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -11046,3 +11066,603 @@ test('v1.026 Native PSEUDO Catalog, Modifier-Count Option A Scoring, Automatic I
   assert.equal(emptyModsRow.reqPassed, true);
   assert.equal(evalWithSuppressed.allReqsPassed, true);
 });
+
+test('v1.027 Dynamic Category Discovery (Traps & Patch 1.0 Classes), Live Trade Category Slugs, Paste Fallback & Holistic Capabilities', () => {
+  // 1. Non-equipment clutter classes are strictly excluded while Traps & new equippable classes pass
+  assert.equal(isExcludedNonEquippableItemClass('Currency'), true);
+  assert.equal(isExcludedNonEquippableItemClass('Waystone'), true);
+  assert.equal(isExcludedNonEquippableItemClass('StackableCurrency'), true);
+  assert.equal(isExcludedNonEquippableItemClass('SoulCore'), true);
+  assert.equal(isExcludedNonEquippableItemClass('Rune'), true);
+  assert.equal(isExcludedNonEquippableItemClass('QuestItem'), true);
+  assert.equal(isExcludedNonEquippableItemClass('LifeFlask'), true);
+  assert.equal(isExcludedNonEquippableItemClass('Charm'), true);
+  assert.equal(isExcludedNonEquippableItemClass('Jewel'), true);
+  assert.equal(isExcludedNonEquippableItemClass('Hidden Item'), true);
+  assert.equal(isExcludedNonEquippableItemClass('HiddenItem'), true);
+  assert.equal(isExcludedNonEquippableItemClass('Trap'), false);
+  assert.equal(isExcludedNonEquippableItemClass('Traps'), false);
+  assert.equal(isExcludedNonEquippableItemClass('Trap Tool'), false);
+
+  // 2. Discover brand-new Patch 1.0 "Trap" class dynamically from RePoE base_items + mods
+  const syntheticBases: Record<string, any> = {
+    'Metadata/Items/Traps/TrapIronEndgame': {
+      name: 'Clockwork Detonator',
+      item_class: 'Trap',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 78,
+      tags: ['trap', 'one_hand_weapon', 'weapon', 'default'],
+      properties: {
+        spirit: 30,
+      },
+      requirements: { level: 78, dex: 120, int: 120 },
+    },
+    'Metadata/Items/Traps/TrapUtilityEndgame': {
+      name: 'Snare Mechanism',
+      item_class: 'Trap',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 65,
+      tags: ['trap', 'default'],
+      properties: {},
+      requirements: { level: 65, dex: 95 },
+    },
+    'Metadata/Items/Currency/ChaosOrb': {
+      name: 'Chaos Orb',
+      item_class: 'StackableCurrency',
+      domain: 'currency',
+      release_state: 'released',
+      tags: ['currency'],
+    },
+    'Metadata/Items/Waystones/WaystoneTier15': {
+      name: 'Waystone (Tier 15)',
+      item_class: 'Map',
+      domain: 'area',
+      release_state: 'released',
+      tags: ['map', 'waystone'],
+    },
+  };
+
+  const syntheticMods: Record<string, any> = {
+    TrapDamageIncreased1: {
+      name: 'Saboteur',
+      domain: 'item',
+      generation_type: 'prefix',
+      groups: ['TrapDamage'],
+      required_level: 72,
+      spawn_weights: [
+        { tag: 'trap', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'trap_damage_+%', min: 35, max: 50 }],
+    },
+    TrapCooldownRecovery1: {
+      name: 'of Readiness',
+      domain: 'item',
+      generation_type: 'suffix',
+      groups: ['TrapCooldown'],
+      required_level: 75,
+      spawn_weights: [
+        { tag: 'trap', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'trap_cooldown_speed_+%', min: 15, max: 25 }],
+    },
+  };
+
+  const discovered = discoverCategoriesFromBaseItems(syntheticBases);
+  const trapCat = discovered.categories.find((c) => c.itemClass === 'Trap');
+  assert.ok(trapCat, 'Expected dynamic Trap category to be discovered from base_items');
+  assert.equal(trapCat!.isDynamic, true);
+  assert.equal(trapCat!.hasArmourDefense, false);
+  assert.equal(trapCat!.hasWeaponDamage, false); // No physical_damage_min/max on these trap bases
+  assert.equal(trapCat!.hasSpirit, true); // Clockwork Detonator has properties.spirit
+  assert.equal(isArmourDefenseCategory(trapCat!), false);
+  assert.equal(isAttackWeaponCategory(trapCat!), false);
+  assert.equal(hasEquipmentSpiritFilter(trapCat!), true);
+  assert.equal(getHolisticKind(trapCat!), null);
+
+  // Verify clutter classes were NOT discovered
+  assert.equal(
+    discovered.categories.some(
+      (c) => /currency|map|waystone/i.test(c.id) || /currency|map|waystone/i.test(c.itemClass ?? '')
+    ),
+    false
+  );
+
+  // 3. Full parseRepoeToDatabase ingests Trap bases + Trap mods + live Trade category filters
+  const liveFiltersPayload = {
+    result: [
+      {
+        id: 'type_filters',
+        title: 'Type Filters',
+        filters: [
+          {
+            id: 'category',
+            text: 'Item Category',
+            option: {
+              options: [
+                { id: null, text: 'Any' },
+                { id: 'armour.chest', text: 'Body Armour' },
+                { id: 'weapon.trap_tool', text: 'Trap' },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const apiExtracted = extractTradeCategoryOptionsFromFiltersPayload(liveFiltersPayload);
+  assert.equal(apiExtracted.length, 2);
+  assert.deepEqual(apiExtracted[1], { id: 'weapon.trap_tool', text: 'Trap' });
+
+  const clientExtracted = parseTradeCategoryFiltersPayload({
+    categories: apiExtracted,
+    source: 'official',
+  });
+  assert.equal(clientExtracted.length, 2);
+
+  const parsedDb = parseRepoeToDatabase({
+    mods: syntheticMods,
+    baseItems: syntheticBases,
+    statTranslations: [],
+    tradeStats: [
+      { id: 'explicit.stat_trap_dmg', text: '#% increased Trap Damage', type: 'explicit' },
+      { id: 'explicit.stat_trap_cdr', text: '#% increased Trap Cooldown Recovery Rate', type: 'explicit' },
+    ],
+    tradeCategories: clientExtracted,
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'test',
+  });
+
+  const dbTrapCat = parsedDb.categories.find((c) => c.itemClass === 'Trap')!;
+  assert.ok(dbTrapCat);
+  assert.equal((parsedDb.basesByCategory?.[dbTrapCat.id] ?? []).length, 2);
+  assert.equal((parsedDb.modsByCategory[dbTrapCat.id] ?? []).length, 2);
+  assert.equal(parsedDb.repoeDiagnostics?.tradeCategoriesCount, 2);
+  assert.ok(
+    parsedDb.repoeDiagnostics?.discoveredCategories?.some(
+      (d) => d.id === dbTrapCat.id && d.isDynamic === true && d.baseCount === 2 && d.modCount === 2
+    )
+  );
+
+  // 4. O(1) live Trade category slug resolution & Trade payload emission
+  const slugIndex = buildTradeCategorySlugIndex(parsedDb.tradeCategories);
+  assert.equal(slugIndex.byNormalizedLabel.get('trap'), 'weapon.trap_tool');
+  assert.equal(resolveTradeCategorySlug(dbTrapCat, parsedDb.tradeCategories), 'weapon.trap_tool');
+
+  const tradePayload = buildTradePayload({
+    category: dbTrapCat,
+    tradeCategories: parsedDb.tradeCategories,
+    baseType: 'Clockwork Detonator',
+    weightedFilters: [{ statId: 'explicit.stat_trap_dmg', weight: 2.0 }],
+    minWeightSum: 80,
+    filters: { ...DEFAULT_QUICK_FILTERS, minSpirit: '25' },
+  });
+  assert.equal(tradePayload.query.filters.type_filters.filters.category?.option, 'weapon.trap_tool');
+  assert.equal(tradePayload.query.type, 'Clockwork Detonator');
+  assert.equal(tradePayload.query.filters.equipment_filters?.filters?.spirit?.min, 25);
+
+  // 5. Cross-app dynamic class wiring: PoB2 Uniques fallback list, Paste Item (direct + baseType fallback), Meta-Preset normalization
+  assert.equal(POB2_UNIQUES_FALLBACK_FILES.includes('trap.lua'), true);
+  assert.equal(POB2_UNIQUES_FALLBACK_FILES.includes('traps.lua'), true);
+
+  const pastedTrapDirect = [
+    'Item Class: Traps',
+    'Rarity: Rare',
+    'Doom Trigger',
+    'Clockwork Detonator',
+    '--------',
+    'Item Level: 80',
+  ].join('\n');
+  const parsedTrapDirect = parsePoe2ItemText(pastedTrapDirect, parsedDb);
+  assert.equal(parsedTrapDirect.categoryId, dbTrapCat.id);
+  assert.equal(parsedTrapDirect.baseType, 'Clockwork Detonator');
+
+  // Secondary fallback via baseType when Item Class is brand-new / renamed
+  const pastedTrapByBaseOnly = [
+    'Item Class: Exotic Contraptions',
+    'Rarity: Rare',
+    'Gilded Snare',
+    'Snare Mechanism',
+    '--------',
+    'Item Level: 76',
+  ].join('\n');
+  const parsedTrapFallback = parsePoe2ItemText(pastedTrapByBaseOnly, parsedDb);
+  assert.equal(parsedTrapFallback.categoryId, dbTrapCat.id);
+  assert.equal(parsedTrapFallback.baseType, 'Snare Mechanism');
+
+  // Meta-Preset preserves dynamic category IDs in gearScopeCategories
+  const normalizedMeta = normalizeSavedMetaConfig({
+    gearScopeCategories: ['armour.chest', dbTrapCat.id],
+    defenseBases: [],
+    maxIlvl: 82,
+    autoHolisticArmour: 'on',
+    autoHolisticWeapon: 'off',
+    selectedMods: [],
+  });
+  assert.ok(normalizedMeta);
+  assert.equal(normalizedMeta!.gearScopeCategories.includes(dbTrapCat.id), true);
+});
+
+test('v1.027 Bulletproof Update Database: Partial-Failure Cache Preservation, Sanity Checks, CORS-Safe Cache Bust & League Detection', async () => {
+  // 1. CORS-safe ?t= cache busting helper
+  const busted = withCacheBust('https://repoe-fork.github.io/poe2/mods.min.json', 1700000000000);
+  assert.equal(busted, 'https://repoe-fork.github.io/poe2/mods.min.json?t=1700000000000');
+  const bustedWithQuery = withCacheBust('https://example.com/data?v=1', 1700000000000);
+  assert.equal(bustedWithQuery, 'https://example.com/data?v=1&t=1700000000000');
+
+  // 2. Build a realistic cached DB (source: 'repoe') with existing mods, bases, tradeStats, uniques
+  const existingDb = createStarterDatabase();
+  existingDb.source = 'repoe';
+  existingDb.updatedAt = '2026-12-01T00:00:00.000Z';
+  existingDb.sourceTimestamps = {
+    repoe: '2026-12-01T00:00:00.000Z',
+    tradeStats: '2026-12-01T00:00:00.000Z',
+    pob2Uniques: '2026-12-01T00:00:00.000Z',
+    leagues: '2026-12-01T00:00:00.000Z',
+  };
+  existingDb.uniques = [
+    {
+      id: 'cached unique::iron ring',
+      name: 'Cached Unique',
+      baseType: 'Iron Ring',
+      categoryId: 'accessory.ring',
+      categoryLabel: 'Ring',
+      sourceFile: 'ring.lua',
+      variants: [],
+      defaultVariant: 1,
+      lines: [],
+    },
+  ];
+
+  // Construct valid RePoE payload (> 100 mods, > 50 bases) and Trade Stats payload (> 500 entries)
+  const bigModsJson: Record<string, any> = {};
+  for (let i = 0; i < 120; i += 1) {
+    bigModsJson[`TestMod_${i}`] = {
+      name: `Mod ${i}`,
+      domain: 'item',
+      generation_type: i % 2 === 0 ? 'prefix' : 'suffix',
+      groups: [`Group_${i}`],
+      required_level: 1 + (i % 80),
+      spawn_weights: [
+        { tag: 'gloves', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: `test_stat_${i}`, min: 10, max: 20 }],
+    };
+  }
+  const bigBasesJson: Record<string, any> = {};
+  for (let i = 0; i < 60; i += 1) {
+    bigBasesJson[`Metadata/Items/Armours/Gloves/GloveBase_${i}`] = {
+      name: `Test Gloves ${i}`,
+      item_class: 'Gloves',
+      domain: 'item',
+      release_state: 'released',
+      drop_level: 10 + i,
+      tags: ['gloves', 'str_armour', 'armour', 'default'],
+      properties: { armour: { min: 50 + i, max: 70 + i } },
+      requirements: { level: 10 + i, str: 20 + i },
+    };
+  }
+  const bigTradeStatsEntries: Array<{ id: string; text: string; type: string }> = [];
+  for (let i = 0; i < 520; i += 1) {
+    bigTradeStatsEntries.push({
+      id: `explicit.stat_${100000 + i}`,
+      text: `+# to Test Stat ${i}`,
+      type: 'explicit',
+    });
+  }
+
+  // Track request headers to assert ZERO non-CORS-safelisted headers on third-party fetches
+  const observedThirdPartyHeaders: Array<{ url: string; headers: HeadersInit | undefined }> = [];
+
+  // Scenario A: RePoE + Trade Stats + Trade Filters succeed, while PoB2 Uniques returns HTTP 403 (rate-limited)
+  const mockFetchPartialFailure: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith('/api/')) {
+      observedThirdPartyHeaders.push({ url, headers: init?.headers });
+    }
+    const jsonResp = (data: unknown, status = 200) =>
+      new Response(JSON.stringify(data), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    if (url.includes('mods.min.json')) return jsonResp(bigModsJson);
+    if (url.includes('base_items.min.json')) return jsonResp(bigBasesJson);
+    if (url.includes('stat_translations')) return jsonResp([]);
+    if (url.includes('/api/trade-filters')) {
+      return jsonResp({
+        categories: [
+          { id: 'armour.gloves', text: 'Gloves' },
+          { id: 'weapon.trap', text: 'Trap' },
+        ],
+        source: 'official',
+      });
+    }
+    if (url.includes('/api/stats') || url.includes('stats.ndjson') || url.includes('stats.json')) {
+      return jsonResp({ result: [{ id: 'explicit', label: 'Explicit', entries: bigTradeStatsEntries }] });
+    }
+    if (url.includes('Uniques') || url.includes('uniques')) {
+      return new Response('rate limit exceeded', { status: 403 });
+    }
+    if (url.includes('/api/leagues')) {
+      return jsonResp({
+        leagues: ['Patch 1.0 Launch', 'Hardcore Patch 1.0 Launch', 'Standard', 'Hardcore'],
+      });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const partialResult = await runFullDatabaseAutoFetch({
+    existingDb,
+    manualMappings: {},
+    forceRefresh: true,
+    fetchFn: mockFetchPartialFailure,
+    skipIndexedDbSave: true,
+    timeoutMs: 5000,
+  });
+
+  // Verify third-party requests had NO Cache-Control / Pragma headers and data file URLs included ?t= cache bust
+  assert.ok(observedThirdPartyHeaders.length > 0);
+  let sawCacheBustedDataUrl = false;
+  for (const req of observedThirdPartyHeaders) {
+    const hdrs = new Headers(req.headers);
+    assert.equal(hdrs.has('cache-control'), false, `Unexpected Cache-Control header on ${req.url}`);
+    assert.equal(hdrs.has('pragma'), false, `Unexpected Pragma header on ${req.url}`);
+    if (req.url.includes('repoe-fork.github.io') || req.url.includes('raw.githubusercontent.com')) {
+      assert.ok(req.url.includes('t='), `Expected ?t= cache bust on ${req.url}`);
+      sawCacheBustedDataUrl = true;
+    }
+  }
+  assert.equal(sawCacheBustedDataUrl, true);
+
+  // RePoE + Trade Stats updated; PoB2 Uniques kept from cache without wiping existing uniques!
+  assert.equal(partialResult.diff.sources.repoe.status, 'updated');
+  assert.equal(partialResult.diff.sources.tradeStats.status, 'updated');
+  assert.equal(partialResult.diff.sources.pob2Uniques.status, 'cached');
+  assert.equal(partialResult.database.uniques?.length, 1);
+  assert.equal(partialResult.database.uniques?.[0].name, 'Cached Unique');
+  assert.equal(partialResult.database.sourceTimestamps?.pob2Uniques, '2026-12-01T00:00:00.000Z');
+  assert.notEqual(partialResult.database.sourceTimestamps?.repoe, '2026-12-01T00:00:00.000Z');
+
+  const diffSummary = formatDatabaseUpdateDiffSummary(partialResult.diff);
+  assert.equal(diffSummary.hasCachedFallbacks, true);
+  assert.ok(diffSummary.cachedNotes.includes('PoB2 Uniques kept from cache'));
+
+  // Scenario B: RePoE returns truncated/corrupt JSON (< 100 mods) -> sanity check rejects overwrite and preserves cached RePoE!
+  const mockFetchCorruptRepoe: typeof fetch = async (input) => {
+    const url = String(input);
+    const jsonResp = (data: unknown, status = 200) =>
+      new Response(JSON.stringify(data), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    if (url.includes('mods.min.json')) return jsonResp({ OnlyOneMod: bigModsJson.TestMod_0 });
+    if (url.includes('base_items.min.json')) return jsonResp({ OnlyOneBase: bigBasesJson['Metadata/Items/Armours/Gloves/GloveBase_0'] });
+    if (url.includes('/api/stats') || url.includes('stats.json')) {
+      return jsonResp({ result: [{ id: 'explicit', label: 'Explicit', entries: bigTradeStatsEntries }] });
+    }
+    if (url.includes('/api/trade-filters')) {
+      return jsonResp({ categories: [{ id: 'armour.gloves', text: 'Gloves' }], source: 'official' });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const corruptResult = await runFullDatabaseAutoFetch({
+    existingDb: partialResult.database,
+    manualMappings: {},
+    forceRefresh: true,
+    fetchFn: mockFetchCorruptRepoe,
+    skipIndexedDbSave: true,
+    timeoutMs: 5000,
+  });
+  assert.equal(corruptResult.diff.sources.repoe.status, 'cached');
+  assert.equal(
+    (corruptResult.database.modsByCategory['armour.gloves'] ?? []).length,
+    (partialResult.database.modsByCategory['armour.gloves'] ?? []).length
+  );
+
+  // 3. Automatic new challenge league detection & vanished league auto-fallback
+  const leagueAlert = detectNewChallengeLeague(
+    ['Fate of the Vaal', 'HC Fate of the Vaal', 'Standard', 'Hardcore'],
+    ['Dawn of 1.0', 'HC Dawn of 1.0', 'Fate of the Vaal', 'Standard', 'Hardcore'],
+    'Fate of the Vaal',
+    []
+  );
+  assert.equal(leagueAlert.newTopLeague, 'Dawn of 1.0');
+  assert.equal(leagueAlert.previousLeagueMissing, false);
+  assert.equal(leagueAlert.autoFallbackLeague, null);
+
+  const leagueVanished = detectNewChallengeLeague(
+    ['Fate of the Vaal', 'Standard', 'Hardcore'],
+    ['Dawn of 1.0', 'HC Dawn of 1.0', 'Standard', 'Hardcore'],
+    'Fate of the Vaal',
+    []
+  );
+  assert.equal(leagueVanished.previousLeagueMissing, true);
+  assert.equal(leagueVanished.autoFallbackLeague, 'Dawn of 1.0');
+
+  // Already on newest league -> no false alert
+  const alreadyLatest = detectNewChallengeLeague(
+    ['Dawn of 1.0', 'Standard'],
+    ['Dawn of 1.0', 'Standard'],
+    'Dawn of 1.0',
+    []
+  );
+  assert.equal(alreadyLatest.newTopLeague, null);
+  assert.equal(alreadyLatest.previousLeagueMissing, false);
+});
+
+test('v1.027 Post-Patch Preset Hydration & Stale manualMappings Safety', () => {
+  const db = createStarterDatabase();
+  const validGloveMod = db.modsByCategory['armour.gloves'][0];
+
+  // 1. Rare preset hydration prunes removed mod IDs, resets removed baseType, and builds clean amber warning
+  const hydratedRare = hydrateRarePresetAgainstDb({
+    presetName: 'Legacy 0.4 Gloves',
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    baseType: 'Removed Patch 0.4 Base',
+    maxIlvl: 82,
+    selectedMods: [
+      { modId: validGloveMod.id, multiplier: 1.0 },
+      { modId: 'removed_patch_04_mod_id', multiplier: 1.5 },
+    ],
+    database: {
+      ...db,
+      basesByCategory: {
+        ...db.basesByCategory,
+        'armour.gloves': [
+          {
+            name: 'Expert Moulded Mitts',
+            dropLevel: 75,
+            defenseSubtype: 'str',
+            sortPower: 150,
+            summary: '150 AR',
+          },
+        ],
+      },
+    },
+    customMods: [],
+  });
+
+  assert.equal(hydratedRare.baseReset, true);
+  assert.equal(hydratedRare.baseType, '');
+  assert.equal(hydratedRare.skippedModCount, 1);
+  assert.equal(hydratedRare.selectedMods.length, 1);
+  assert.equal(hydratedRare.selectedMods[0].modId, validGloveMod.id);
+  assert.ok(hydratedRare.warningMessage?.includes('Removed Patch 0.4 Base'));
+  assert.ok(hydratedRare.warningMessage?.includes('skipped 1 legacy mod'));
+
+  // 2. Unique preset hydration prunes removed stat lines without crashing
+  const sampleUnique = {
+    id: 'test unique::spiral wraps',
+    name: 'Test Unique',
+    baseType: 'Spiral Wraps',
+    categoryId: 'armour.gloves',
+    categoryLabel: 'Gloves',
+    sourceFile: 'gloves.lua',
+    variants: [],
+    defaultVariant: 1,
+    lines: [
+      {
+        id: 'exp::0::+# to maximum Life',
+        rawText: '+(50-80) to maximum Life',
+        normalizedTemplate: '+# to maximum Life',
+        section: 'explicit' as const,
+        isFixed: false,
+        isDualRange: false,
+        min: 50,
+        max: 80,
+        defaultDirection: 'up' as const,
+      },
+    ],
+  };
+  const dbWithUnique: ModDatabase = { ...db, uniques: [sampleUnique] };
+
+  const hydratedUnique = hydrateUniquePresetAgainstDb({
+    presetName: 'Old Unique',
+    uniqueConfig: {
+      uniqueId: sampleUnique.id,
+      uniqueName: sampleUnique.name,
+      baseType: sampleUnique.baseType,
+      variant: 3, // out-of-bounds -> clamped to 1
+      selectedStats: [
+        { statLineId: 'exp::0::+# to maximum Life', multiplier: 1.0, direction: 'up' },
+        { statLineId: 'exp::1::removed_stat_line', multiplier: 1.0, direction: 'up' },
+      ],
+      perfectionPct: 75,
+    },
+    database: dbWithUnique,
+  });
+  assert.equal(hydratedUnique.uniqueMissing, false);
+  assert.equal(hydratedUnique.config.variant, 1);
+  assert.equal(hydratedUnique.skippedStatCount, 1);
+  assert.equal(hydratedUnique.config.selectedStats.length, 1);
+  assert.ok(hydratedUnique.warningMessage?.includes('skipped 1 legacy roll line'));
+
+  // 3. Meta-Preset hydration prunes removed poolKeys & unavailable categories
+  const hydratedMeta = hydrateMetaPresetAgainstDb({
+    presetName: 'Old Build Pool',
+    metaConfig: {
+      gearScopeCategories: ['armour.gloves', 'removed.slot_xyz'],
+      defenseBases: [],
+      maxIlvl: 82,
+      autoHolisticArmour: 'on',
+      autoHolisticWeapon: 'off',
+      selectedMods: [
+        {
+          poolKey: 'base::removed legacy stat text',
+          section: 'base',
+          text: 'Removed Legacy Stat Text',
+          multiplier: 1.0,
+          mode: 'weighted',
+        },
+      ],
+    },
+    database: db,
+    customMods: [],
+  });
+  assert.equal(hydratedMeta.skippedCategoryCount, 1);
+  assert.equal(hydratedMeta.skippedModCount, 1);
+  assert.deepEqual(hydratedMeta.config.gearScopeCategories, ['armour.gloves']);
+  assert.equal(hydratedMeta.config.selectedMods.length, 0);
+  assert.ok(hydratedMeta.warningMessage?.includes('skipped 1 unavailable slot'));
+
+  // 4. Stale manualMappings safety: if GGG removed/renamed a manual statId in a full Trade Stats catalog (>= 500), fall back cleanly to fresh O(1) resolution
+  const freshTradeStats: TradeStatEntry[] = [
+    { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },
+  ];
+  for (let i = 0; i < 510; i += 1) {
+    freshTradeStats.push({
+      id: `explicit.stat_filler_${i}`,
+      text: `+# to Filler Stat ${i}`,
+      type: 'explicit',
+    });
+  }
+  const freshStatIndex = buildStatLookupIndex(freshTradeStats);
+  const lifeMod = db.modsByCategory['armour.gloves'].find((m) =>
+    (m.tradeStatText ?? '').toLowerCase().includes('maximum life')
+  )!;
+  const staleManualMap = {
+    ...(getPrimaryRepoeStatKey(lifeMod)
+      ? {
+          [getRepoeManualMappingKey(getPrimaryRepoeStatKey(lifeMod)!)]: {
+            statId: 'explicit.stat_9999999999_DELETED_BY_GGG',
+            statText: 'Deleted Stat',
+          },
+        }
+      : {}),
+    [lifeMod.id]: {
+      statId: 'explicit.stat_9999999999_DELETED_BY_GGG',
+      statText: 'Deleted Stat',
+    },
+  };
+  const resolvedRare = matchModToTradeStat(lifeMod, freshStatIndex, staleManualMap);
+  assert.equal(resolvedRare.statId, 'explicit.stat_3299347043');
+  assert.equal(resolvedRare.isManual, false);
+
+  const uniqueMappingKey = getUniqueStatMappingKey(sampleUnique.categoryId, sampleUnique.lines[0]);
+  const staleUniqueManualMap = {
+    [uniqueMappingKey]: {
+      statId: 'explicit.stat_9999999999_DELETED_BY_GGG',
+      statText: 'Deleted Stat',
+    },
+  };
+  const glovesBaseLookup = buildCategoryBaseModLookup(db.modsByCategory['armour.gloves']);
+  const resolvedUniqueStat = resolveUniqueStatTradeId(
+    sampleUnique.lines[0],
+    sampleUnique.categoryId,
+    glovesBaseLookup,
+    freshStatIndex,
+    staleUniqueManualMap
+  );
+  assert.equal(resolvedUniqueStat.statId, 'explicit.stat_3299347043');
+  assert.equal(resolvedUniqueStat.isManual, false);
+});
+

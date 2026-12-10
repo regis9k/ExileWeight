@@ -559,7 +559,12 @@ function buildMetaPresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
 
   const catLabelById = new Map(POE2_CATEGORIES.map((c) => [c.id, c.label]));
   const slotLabels = cfg.gearScopeCategories
-    .map((id) => catLabelById.get(id) ?? id)
+    .map((id) => {
+      const known = catLabelById.get(id);
+      if (known) return known;
+      const tail = id.includes('.') ? id.split('.').slice(1).join(' ') : id;
+      return tail.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+    })
     .slice(0, 4);
   const moreSlots = slotCount > slotLabels.length ? ` +${slotCount - slotLabels.length}` : '';
   noteSegments.push(

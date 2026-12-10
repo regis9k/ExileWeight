@@ -1,4 +1,12 @@
-import { POE2_CATEGORIES, getDefenseSubtypeShortLabel } from '../data/categories';
+import {
+  POE2_CATEGORIES,
+  getDefenseSubtypeShortLabel,
+  hasEquipmentSpiritFilter,
+  isArmourDefenseCategory,
+  isAttackWeaponCategory,
+  isSocketableCategory,
+  resolveTradeCategorySlug,
+} from '../data/categories';
 import {
   AffixType,
   BaseItemDefences,
@@ -7,8 +15,11 @@ import {
   BaseItemWeaponStats,
   BaseStatRange,
   BaseTypeDebugSample,
+  DatabaseSourceTimestamps,
   DefenseSubtype,
+  DiscoveredCategoryDiagnostic,
   EssenceSourceMode,
+  ItemCategoryGroup,
   ItemCategoryMeta,
   ManualStatMappings,
   ModDatabase,
@@ -21,6 +32,7 @@ import {
   RepoeFilesDiagnostics,
   StrippedBaseDebugSample,
   StrippedBasesDiagnostics,
+  TradeCategoryOption,
   TradeStatEntry,
   UniqueItemRecord,
 } from '../types/poe2';
@@ -34,7 +46,7 @@ import {
 } from './statMatcher';
 import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 8;
+export const CURRENT_REPOE_SCHEMA_VERSION = 9;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -311,19 +323,392 @@ const BUILTIN_STAT_FALLBACKS: Record<
 };
 
 /**
- * Resolves a RePoE item_class or essences.min.json mods key (e.g. "Ring", "Body Armour", "one_hand_mace")
- * to an internal PoE 2 category ID.
+ * Non-equipment RePoE `item_class` patterns excluded from gear category discovery
+ * (currency, maps, waystones, tablets, gems, runes, soul cores, omens, catalysts, quest items, etc.).
  */
-export function resolveCategoryFromEssenceClass(itemClass: string): string | null {
+const NON_EQUIPPABLE_ITEM_CLASS_RE =
+  /^(?:stackable\s+currency|currency|socketable|rune|soul\s*core|idol|omen|catalyst|essence|fossil|resonator|oil|delirium|incubator|scarab|splinter|breachstone|emblem|fragment|map\s*fragments?|maps?|waystones?|tablets?|precursor\s*tablets?|quest\s*items?|gems?|active\s*skill\s*gems?|support\s*skill\s*gems?|meta\s*skill\s*gems?|spirit\s*gems?|skill\s*gems?|support\s*gems?|divination\s*cards?|microtransactions?|hideout\s*doodads?|expedition\s*logbooks?|logbooks?|inscribed\s*ultimatums?|ultimatum|trial\s*coins?|barya|djinn\s*barya|relics?|sanctum|vault\s*keys?|keys?|heist|contracts?|blueprints?|trinkets?|corpses?|tinctures?|grafts?|memories?|misc\s*map\s*items?|pinnacle\s*keys?|uncut\s*.*gems?|life\s*flasks?|mana\s*flasks?|hybrid\s*flasks?|utility\s*flasks?|flasks?|charms?|jewels?|abyss\s*jewels?|fishing\s*rods?|unarmed|hidden\s*items?|hiddenitem|dummy\s*items?|debug\s*items?|instance\s*local\s*items?|gold|coins?)$/i;
+
+const NON_EQUIPPABLE_ITEM_CLASS_SUBSTRING_RE =
+  /(?:currency|quest|waystone|tablet|logbook|ultimatum|barya|gem|rune|soul\s*core|omen|catalyst|fragment|splinter|breachstone|scarab|divination|microtransaction|hideout|flask|charm|jewel|relic|pinnacle|vault\s*key|map\s*item|hidden\s*item|hiddenitem|dummy\s*item|debug\s*item|instance\s*local)/i;
+
+export function isExcludedNonEquippableItemClass(itemClass: string): boolean {
+  const trimmed = itemClass.trim();
+  if (!trimmed) return true;
+  if (ITEM_CLASS_TO_CATEGORY[trimmed]) return false;
+  const normalized = trimmed.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (NORMALIZED_CLASS_TO_CATEGORY[normalized]) return false;
+  return (
+    NON_EQUIPPABLE_ITEM_CLASS_RE.test(normalized) ||
+    NON_EQUIPPABLE_ITEM_CLASS_SUBSTRING_RE.test(normalized)
+  );
+}
+
+function normalizeDynamicClassSlug(itemClass: string): string {
+  return itemClass
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function formatDynamicCategoryLabel(itemClass: string): string {
+  const cleaned = itemClass
+    .trim()
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ');
+  return cleaned
+    .split(' ')
+    .map((word) => (word ? word.charAt(0).toUpperCase() + word.slice(1) : ''))
+    .join(' ');
+}
+
+export interface DiscoveredCategoriesResult {
+  categories: ItemCategoryMeta[];
+  itemClassToCategoryId: Map<string, string>;
+  normalizedClassToCategoryId: Map<string, string>;
+}
+
+/**
+ * Dynamically discovers ALL equippable gear categories from RePoE `base_items.min.json`
+ * (including any brand-new Patch 1.0 classes such as Traps, Daggers, Swords, Axes, Flails, Claws),
+ * auto-derives their capability flags (`hasArmourDefense`, `hasWeaponDamage`, `hasSpirit`, `hasSockets`,
+ * `hasDefenseSubtypes`) directly from indexed base item properties, and resolves each category's
+ * live PoE 2 Trade API `type_filters.category.option` slug.
+ */
+export function discoverCategoriesFromBaseItems(
+  baseItems: Record<string, RepoeBaseItem>,
+  tradeCategories?: TradeCategoryOption[]
+): DiscoveredCategoriesResult {
+  const itemClassToCategoryId = new Map<string, string>(Object.entries(ITEM_CLASS_TO_CATEGORY));
+  const normalizedClassToCategoryId = new Map<string, string>(
+    Object.entries(NORMALIZED_CLASS_TO_CATEGORY)
+  );
+
+  // Clone built-in categories so static constants are never mutated
+  const categoryById = new Map<string, ItemCategoryMeta>();
+  const orderedIds: string[] = [];
+  for (const cat of POE2_CATEGORIES) {
+    const cloned: ItemCategoryMeta = {
+      ...cat,
+      defaultTags: [...cat.defaultTags],
+      tradeCategorySlug: resolveTradeCategorySlug(cat, tradeCategories),
+      isDynamic: false,
+    };
+    categoryById.set(cloned.id, cloned);
+    orderedIds.push(cloned.id);
+  }
+
+  interface CapabilityStats {
+    rawClasses: Set<string>;
+    baseCount: number;
+    hasArmourProp: boolean;
+    hasWeaponDamageProp: boolean;
+    hasSpiritProp: boolean;
+    hasSocketPropOrTag: boolean;
+    hasWeaponTag: boolean;
+    hasArmourTag: boolean;
+    hasAccessoryTag: boolean;
+    defenseSubtypes: Set<Exclude<DefenseSubtype, 'all'>>;
+    tagFreq: Map<string, number>;
+  }
+
+  const statsByCatId = new Map<string, CapabilityStats>();
+  const getOrInitStats = (catId: string): CapabilityStats => {
+    let s = statsByCatId.get(catId);
+    if (!s) {
+      s = {
+        rawClasses: new Set(),
+        baseCount: 0,
+        hasArmourProp: false,
+        hasWeaponDamageProp: false,
+        hasSpiritProp: false,
+        hasSocketPropOrTag: false,
+        hasWeaponTag: false,
+        hasArmourTag: false,
+        hasAccessoryTag: false,
+        defenseSubtypes: new Set(),
+        tagFreq: new Map(),
+      };
+      statsByCatId.set(catId, s);
+    }
+    return s;
+  };
+
+  if (baseItems && typeof baseItems === 'object') {
+    for (const [baseId, item] of Object.entries(baseItems)) {
+      if (!item || typeof item.item_class !== 'string') continue;
+      const rawClass = item.item_class.trim();
+      if (!rawClass) continue;
+
+      const droppable = checkNormalRareDroppableRepoeBase(baseId, item);
+      if (!droppable.ok) continue;
+
+      const normalizedClass = rawClass.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+      let catId =
+        itemClassToCategoryId.get(rawClass) ?? normalizedClassToCategoryId.get(normalizedClass);
+
+      if (!catId) {
+        if (isExcludedNonEquippableItemClass(rawClass)) continue;
+
+        const tags = Array.isArray(item.tags) ? item.tags.map((t) => t.toLowerCase()) : [];
+        const props = item.properties;
+        const ar = readRepoePropNumber(props?.armour ?? props?.ar);
+        const ev = readRepoePropNumber(props?.evasion ?? props?.ev);
+        const es = readRepoePropNumber(props?.energy_shield ?? props?.es);
+        const hasDef = ar > 0 || ev > 0 || es > 0 || tags.includes('armour');
+        const hasPhys =
+          readRepoePropNumber(props?.physical_damage_min) > 0 ||
+          readRepoePropNumber(props?.physical_damage_max) > 0;
+        const hasAtkTime =
+          typeof props?.attack_time === 'number' &&
+          Number.isFinite(props.attack_time) &&
+          props.attack_time > 0;
+        const looksWeapon =
+          hasPhys ||
+          hasAtkTime ||
+          tags.includes('weapon') ||
+          tags.includes('one_hand_weapon') ||
+          tags.includes('two_hand_weapon') ||
+          tags.includes('trap') ||
+          /\btrap\b/i.test(rawClass);
+        const looksAccessory =
+          tags.includes('ring') ||
+          tags.includes('amulet') ||
+          tags.includes('belt') ||
+          tags.includes('accessory');
+
+        const liveSlug = resolveTradeCategorySlug(rawClass, tradeCategories);
+        const hasDottedSlug = liveSlug.includes('.');
+        const slugTail = normalizeDynamicClassSlug(rawClass);
+        const inferredGroup: ItemCategoryGroup = hasDef
+          ? 'armour'
+          : looksWeapon
+            ? 'weapon'
+            : looksAccessory
+              ? 'jewellery'
+              : 'other';
+
+        const candidateId = hasDottedSlug
+          ? liveSlug
+          : `${
+              inferredGroup === 'armour'
+                ? 'armour'
+                : inferredGroup === 'weapon'
+                  ? 'weapon'
+                  : inferredGroup === 'jewellery'
+                    ? 'accessory'
+                    : 'other'
+            }.${slugTail}`;
+
+        catId = candidateId;
+        itemClassToCategoryId.set(rawClass, catId);
+        normalizedClassToCategoryId.set(normalizedClass, catId);
+
+        if (!categoryById.has(catId)) {
+          const newCat: ItemCategoryMeta = {
+            id: catId,
+            label: formatDynamicCategoryLabel(rawClass),
+            group: inferredGroup,
+            hasDefenseSubtypes: false,
+            isWeapon: inferredGroup === 'weapon',
+            defaultTags: Array.from(new Set([...tags, 'default'])),
+            itemClass: rawClass,
+            tradeCategorySlug: liveSlug.includes('.') ? liveSlug : catId,
+            isDynamic: true,
+          };
+          categoryById.set(catId, newCat);
+          orderedIds.push(catId);
+        }
+      } else {
+        // Also record exact raw item_class for fast O(1) lookup later
+        itemClassToCategoryId.set(rawClass, catId);
+      }
+
+      const st = getOrInitStats(catId);
+      st.rawClasses.add(rawClass);
+      st.baseCount += 1;
+
+      const props = item.properties;
+      const ar = readRepoePropNumber(props?.armour ?? props?.ar);
+      const ev = readRepoePropNumber(props?.evasion ?? props?.ev);
+      const es = readRepoePropNumber(props?.energy_shield ?? props?.es);
+      if (ar > 0 || ev > 0 || es > 0) {
+        st.hasArmourProp = true;
+      }
+
+      const physMin = readRepoePropNumber(props?.physical_damage_min);
+      const physMax = readRepoePropNumber(props?.physical_damage_max);
+      const atkTime =
+        typeof props?.attack_time === 'number' && Number.isFinite(props.attack_time)
+          ? props.attack_time
+          : 0;
+      if (physMin > 0 || (physMax > 0 && atkTime > 0)) {
+        st.hasWeaponDamageProp = true;
+      }
+
+      if (extractSpiritFromProperties(props) > 0) {
+        st.hasSpiritProp = true;
+      }
+
+      const tags = Array.isArray(item.tags) ? item.tags : [];
+      for (const t of tags) {
+        const lt = t.toLowerCase();
+        st.tagFreq.set(lt, (st.tagFreq.get(lt) ?? 0) + 1);
+        if (lt === 'weapon' || lt === 'one_hand_weapon' || lt === 'two_hand_weapon') {
+          st.hasWeaponTag = true;
+        }
+        if (lt === 'armour' || lt === 'shield') {
+          st.hasArmourTag = true;
+        }
+        if (lt === 'ring' || lt === 'amulet' || lt === 'belt' || lt === 'accessory') {
+          st.hasAccessoryTag = true;
+        }
+        if (
+          lt === 'weapon' ||
+          lt === 'armour' ||
+          lt === 'shield' ||
+          lt === 'focus' ||
+          lt === 'buckler' ||
+          lt === 'one_hand_weapon' ||
+          lt === 'two_hand_weapon' ||
+          lt === 'socketable_equipment'
+        ) {
+          st.hasSocketPropOrTag = true;
+        }
+      }
+
+      const exactDef = detectExactDefenseSubtypeFromTags(tags);
+      if (exactDef) {
+        st.defenseSubtypes.add(exactDef);
+      }
+
+      if (
+        props &&
+        typeof props === 'object' &&
+        (typeof (props as Record<string, unknown>).sockets === 'number' ||
+          typeof (props as Record<string, unknown>).rune_sockets === 'number' ||
+          typeof (props as Record<string, unknown>).max_sockets === 'number')
+      ) {
+        st.hasSocketPropOrTag = true;
+      }
+    }
+  }
+
+  // Finalize auto-derived capabilities for every discovered category with bases
+  const categories: ItemCategoryMeta[] = [];
+  for (const id of orderedIds) {
+    const cat = categoryById.get(id)!;
+    const st = statsByCatId.get(id);
+
+    if (st && st.baseCount > 0) {
+      const firstRawClass = Array.from(st.rawClasses)[0];
+      if (!cat.itemClass && firstRawClass) {
+        cat.itemClass = firstRawClass;
+      }
+
+      const derivedHasArmour = cat.isDynamic
+        ? st.hasArmourProp
+        : st.hasArmourProp || isArmourDefenseCategory(cat);
+      const derivedHasWeaponDamage = cat.isDynamic
+        ? st.hasWeaponDamageProp
+        : st.hasWeaponDamageProp || (cat.isWeapon && st.baseCount > 0 && isAttackWeaponCategory(cat) && !st.hasSpiritProp && cat.id !== 'weapon.wand' && cat.id !== 'weapon.staff' && cat.id !== 'weapon.sceptre');
+
+      // For built-in categories where actual RePoE properties exist (not minimal tag-only unit test fixtures),
+      // let observed properties govern; for dynamic categories, strictly trust observed properties!
+      const anyBaseHasProps = st.hasArmourProp || st.hasWeaponDamageProp || st.hasSpiritProp;
+
+      if (cat.isDynamic) {
+        cat.hasArmourDefense = st.hasArmourProp;
+        cat.hasWeaponDamage = st.hasWeaponDamageProp;
+        cat.hasDefenseSubtypes = st.hasArmourProp && st.defenseSubtypes.size >= 2;
+        cat.isWeapon = st.hasWeaponDamageProp || st.hasWeaponTag || cat.group === 'weapon';
+        cat.hasSpirit = st.hasSpiritProp || st.hasArmourProp;
+        cat.hasSockets = st.hasSocketPropOrTag || st.hasArmourProp || st.hasWeaponDamageProp;
+        if (st.hasArmourProp) {
+          cat.group = 'armour';
+        } else if (cat.isWeapon) {
+          cat.group = 'weapon';
+        } else if (st.hasAccessoryTag) {
+          cat.group = 'jewellery';
+        } else {
+          cat.group = 'other';
+        }
+        // Keep shared tags (present in at least half of bases) for defaultTags
+        const sharedTags: string[] = [];
+        for (const [tag, count] of st.tagFreq.entries()) {
+          if (count * 2 >= st.baseCount) sharedTags.push(tag);
+        }
+        cat.defaultTags = Array.from(new Set([...sharedTags, 'default']));
+      } else if (anyBaseHasProps) {
+        cat.hasArmourDefense = derivedHasArmour;
+        cat.hasWeaponDamage = st.hasWeaponDamageProp;
+        cat.hasSpirit = st.hasSpiritProp || derivedHasArmour || hasEquipmentSpiritFilter(cat);
+        cat.hasSockets = isSocketableCategory(cat) || st.hasSocketPropOrTag;
+      }
+
+      cat.tradeCategorySlug = resolveTradeCategorySlug(cat, tradeCategories);
+    }
+
+    categories.push(cat);
+  }
+
+  return {
+    categories,
+    itemClassToCategoryId,
+    normalizedClassToCategoryId,
+  };
+}
+
+/**
+ * Resolves a RePoE item_class or essences.min.json mods key (e.g. "Ring", "Body Armour", "one_hand_mace", "Trap")
+ * to an internal PoE 2 category ID (checking both static aliases and dynamically discovered classes).
+ */
+export function resolveCategoryFromEssenceClass(
+  itemClass: string,
+  dynamicClassLookup?: {
+    itemClassToCategoryId?: Map<string, string>;
+    normalizedClassToCategoryId?: Map<string, string>;
+    categories?: ItemCategoryMeta[];
+  }
+): string | null {
   if (!itemClass) return null;
   if (CATEGORY_ID_SET.has(itemClass)) return itemClass;
+  if (dynamicClassLookup?.categories?.some((c) => c.id === itemClass)) return itemClass;
+  if (dynamicClassLookup?.itemClassToCategoryId?.has(itemClass)) {
+    return dynamicClassLookup.itemClassToCategoryId.get(itemClass)!;
+  }
   if (ITEM_CLASS_TO_CATEGORY[itemClass]) return ITEM_CLASS_TO_CATEGORY[itemClass];
   const normalized = itemClass
     .toLowerCase()
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return NORMALIZED_CLASS_TO_CATEGORY[normalized] ?? null;
+  if (dynamicClassLookup?.normalizedClassToCategoryId?.has(normalized)) {
+    return dynamicClassLookup.normalizedClassToCategoryId.get(normalized)!;
+  }
+  if (NORMALIZED_CLASS_TO_CATEGORY[normalized]) {
+    return NORMALIZED_CLASS_TO_CATEGORY[normalized];
+  }
+  if (dynamicClassLookup?.categories) {
+    const singular = normalized.endsWith('s') && !normalized.endsWith('ss') ? normalized.slice(0, -1) : normalized;
+    for (const cat of dynamicClassLookup.categories) {
+      const catLabelNorm = cat.label.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const catClassNorm = (cat.itemClass ?? '').toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const catLabelSing = catLabelNorm.endsWith('s') && !catLabelNorm.endsWith('ss') ? catLabelNorm.slice(0, -1) : catLabelNorm;
+      const catClassSing = catClassNorm.endsWith('s') && !catClassNorm.endsWith('ss') ? catClassNorm.slice(0, -1) : catClassNorm;
+      if (
+        normalized === catLabelNorm ||
+        normalized === catClassNorm ||
+        singular === catLabelSing ||
+        (catClassSing && singular === catClassSing)
+      ) {
+        return cat.id;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -599,14 +984,16 @@ export function detectExactDefenseSubtypeFromTags(
  *   never injects synthetic/hardcoded tag sets, and filters armour defense subtypes strictly.
  */
 function buildCategoryBaseProfiles(
-  baseItems: Record<string, RepoeBaseItem>
+  baseItems: Record<string, RepoeBaseItem>,
+  categories: ItemCategoryMeta[] = POE2_CATEGORIES,
+  itemClassToCategoryId?: Map<string, string>
 ): Map<string, CategoryBaseProfiles> {
   const profiles = new Map<string, CategoryBaseProfiles>();
   const seenKeysByCat = new Map<string, Set<string>>();
   const seenKeysByDef = new Map<string, Map<DefenseSubtype, Set<string>>>();
   const categoryById = new Map<string, ItemCategoryMeta>();
 
-  for (const cat of POE2_CATEGORIES) {
+  for (const cat of categories) {
     const byDefense = new Map<DefenseSubtype, Set<string>[]>();
     const defSeen = new Map<DefenseSubtype, Set<string>>();
     for (const defId of PURE_AND_HYBRID_DEFENSE_SUBTYPES) {
@@ -634,7 +1021,7 @@ function buildCategoryBaseProfiles(
     if (item.domain && item.domain !== 'item') continue;
 
     // Rule A: Strict exact item_class lookup (never mix across classes)
-    const catId = ITEM_CLASS_TO_CATEGORY[item.item_class];
+    const catId = itemClassToCategoryId?.get(item.item_class) ?? ITEM_CLASS_TO_CATEGORY[item.item_class];
     if (!catId) continue;
 
     const profile = profiles.get(catId);
@@ -1232,6 +1619,8 @@ export interface ExtractBaseItemsOptions {
     bySingle: Map<string, CompiledEnglishVariant[]>;
   };
   skillDisplayNames?: Record<string, string>;
+  categories?: ItemCategoryMeta[];
+  itemClassToCategoryId?: Map<string, string>;
   onStrippedNonRareBase?: (sample: StrippedBaseDebugSample) => void;
 }
 
@@ -1257,20 +1646,22 @@ export function extractCategoryBaseItems(
     options?.compiledTranslations ??
     (options?.statTranslations ? buildTranslationMap(options.statTranslations) : undefined);
   const skillDisplayNames = options?.skillDisplayNames;
+  const activeCategories = options?.categories ?? POE2_CATEGORIES;
+  const itemClassToCategoryId = options?.itemClassToCategoryId;
 
   const categoryById = new Map<string, ItemCategoryMeta>();
   const dedupByCategory = new Map<
     string,
     Map<string, { entry: BaseItemEntry; hints: string[]; implicitsFull: string[]; spirit: number }>
   >();
-  for (const cat of POE2_CATEGORIES) {
+  for (const cat of activeCategories) {
     categoryById.set(cat.id, cat);
     dedupByCategory.set(cat.id, new Map());
   }
 
   for (const [baseId, item] of Object.entries(baseItems)) {
     if (!item || typeof item.item_class !== 'string') continue;
-    const catId = ITEM_CLASS_TO_CATEGORY[item.item_class];
+    const catId = itemClassToCategoryId?.get(item.item_class) ?? ITEM_CLASS_TO_CATEGORY[item.item_class];
     if (!catId) continue;
 
     const droppableCheck = checkNormalRareDroppableRepoeBase(baseId, item);
@@ -2100,6 +2491,9 @@ export interface RepoeParseInput {
   repoeDiagnostics?: RepoeFilesDiagnostics;
   skillDisplayNames?: Record<string, string>;
   tradeStats: TradeStatEntry[];
+  tradeCategories?: TradeCategoryOption[];
+  tradeCategoriesSource?: string | null;
+  sourceTimestamps?: DatabaseSourceTimestamps;
   manualMappings: ManualStatMappings;
   emptyPrefixStatId?: string;
   emptySuffixStatId?: string;
@@ -2143,20 +2537,31 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     repoeDiagnostics,
     skillDisplayNames,
     tradeStats,
-    manualMappings,
+    tradeCategories,
+    tradeCategoriesSource,
+    sourceTimestamps,
+    manualMappings = {},
     emptyPrefixStatId,
     emptySuffixStatId,
-    repoeBaseUrl,
-    tradeStatsSource,
+    repoeBaseUrl = '',
+    tradeStatsSource = '',
   } = input;
 
   const translations = buildTranslationMap(statTranslations);
-  const baseProfiles = buildCategoryBaseProfiles(baseItems);
+  const discovered = discoverCategoriesFromBaseItems(baseItems, tradeCategories);
+  const allCategories = discovered.categories;
+  const baseProfiles = buildCategoryBaseProfiles(
+    baseItems,
+    allCategories,
+    discovered.itemClassToCategoryId
+  );
   const allStrippedNonRare: StrippedBaseDebugSample[] = [];
   const basesByCategory = extractCategoryBaseItems(baseItems, {
     mods,
     compiledTranslations: translations,
     skillDisplayNames,
+    categories: allCategories,
+    itemClassToCategoryId: discovered.itemClassToCategoryId,
     onStrippedNonRareBase: (sample) => {
       allStrippedNonRare.push(sample);
     },
@@ -2217,7 +2622,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
   const bucketsByCategory = new Map<string, Map<string, ModFamilyBucket>>();
   const categoryById = new Map<string, ItemCategoryMeta>();
-  for (const cat of POE2_CATEGORIES) {
+  for (const cat of allCategories) {
     bucketsByCategory.set(cat.id, new Map());
     categoryById.set(cat.id, cat);
   }
@@ -2377,7 +2782,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       continue;
     }
 
-    for (const cat of POE2_CATEGORIES) {
+    for (const cat of allCategories) {
       const profile = baseProfiles.get(cat.id);
       if (!profile || profile.baseItemTagSets.length === 0) continue;
 
@@ -2450,7 +2855,11 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
       for (const [rawItemClass, modRef] of Object.entries(essence.mods)) {
         const modIds = Array.isArray(modRef) ? modRef : typeof modRef === 'string' ? [modRef] : [];
-        const catId = resolveCategoryFromEssenceClass(rawItemClass);
+        const catId = resolveCategoryFromEssenceClass(rawItemClass, {
+          itemClassToCategoryId: discovered.itemClassToCategoryId,
+          normalizedClassToCategoryId: discovered.normalizedClassToCategoryId,
+          categories: allCategories,
+        });
         if (!catId) {
           unrecognizedSlotSet.add(rawItemClass);
           continue;
@@ -2544,7 +2953,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
   const modsByCategory: Record<string, ModDefinition[]> = {};
   const availableCategories: ItemCategoryMeta[] = [];
 
-  for (const cat of POE2_CATEGORIES) {
+  for (const cat of allCategories) {
     const catMap = bucketsByCategory.get(cat.id)!;
     const list: ModDefinition[] = [];
 
@@ -2637,6 +3046,15 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     }
 
     dedupedList.sort((a, b) => a.text.localeCompare(b.text));
+    const hasRollableExplicitMod = dedupedList.some(
+      (m) => m.pool === 'base' || m.pool === 'desecrated' || m.pool === 'essence'
+    );
+    const baseCount = basesByCategory[cat.id]?.length ?? 0;
+    if (cat.isDynamic && (baseCount === 0 || !hasRollableExplicitMod)) {
+      delete basesByCategory[cat.id];
+      continue;
+    }
+
     modsByCategory[cat.id] = dedupedList;
     if (dedupedList.length > 0) {
       availableCategories.push(cat);
@@ -2654,7 +3072,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
   // Index PoB2 Uniques against the fresh RePoE basesByCategory (preserve existing uniques if fetch failed)
   const parsedUniques: UniqueItemRecord[] =
     pob2UniquesFiles && pob2UniquesFiles.length > 0
-      ? parseAllPob2UniquesFiles(pob2UniquesFiles, basesByCategory)
+      ? parseAllPob2UniquesFiles(pob2UniquesFiles, basesByCategory, availableCategories)
       : existingUniques ?? [];
 
   const pob2UniquesDiag: Pob2UniquesDiagnostics | undefined =
@@ -2670,13 +3088,29 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
         }
       : undefined;
 
+  const finalCategories = availableCategories.length > 0 ? availableCategories : POE2_CATEGORIES;
+  const discoveredCategoriesDiag: DiscoveredCategoryDiagnostic[] = finalCategories.map((cat) => ({
+    id: cat.id,
+    label: cat.label,
+    ...(cat.itemClass ? { itemClass: cat.itemClass } : {}),
+    tradeCategorySlug: resolveTradeCategorySlug(cat, tradeCategories),
+    isDynamic: Boolean(cat.isDynamic),
+    baseCount: basesByCategory[cat.id]?.length ?? 0,
+    modCount: modsByCategory[cat.id]?.length ?? 0,
+    hasArmourDefense: isArmourDefenseCategory(cat),
+    hasWeaponDamage: isAttackWeaponCategory(cat),
+    hasSpirit: hasEquipmentSpiritFilter(cat),
+    hasSockets: isSocketableCategory(cat),
+  }));
+
   const finalDiagnostics: RepoeFilesDiagnostics | undefined =
     repoeDiagnostics ||
     pob2EssenceMeta ||
     hasPob2EssenceMap ||
     pob2UniquesDiag ||
     casterBaseSamples.length > 0 ||
-    strippedNonRareBases
+    strippedNonRareBases ||
+    discoveredCategoriesDiag.length > 0
       ? {
           rootFilesChecked: repoeDiagnostics?.rootFilesChecked ?? false,
           totalRootFiles: repoeDiagnostics?.totalRootFiles ?? 0,
@@ -2685,6 +3119,9 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
           ...(casterBaseSamples.length > 0 ? { casterBaseSamples } : {}),
           ...(strippedNonRareBases ? { strippedNonRareBases } : {}),
           ...(pob2UniquesDiag ? { pob2Uniques: pob2UniquesDiag } : {}),
+          discoveredCategories: discoveredCategoriesDiag,
+          tradeCategoriesCount: tradeCategories?.length ?? 0,
+          tradeCategoriesSource: tradeCategoriesSource ?? null,
           pob2Essence:
             pob2EssenceMeta || hasPob2EssenceMap
               ? {
@@ -2714,11 +3151,13 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     tradeStatsSource,
     essenceSource,
     repoeDiagnostics: finalDiagnostics,
-    categories: availableCategories.length > 0 ? availableCategories : POE2_CATEGORIES,
+    categories: finalCategories,
     modsByCategory,
     basesByCategory,
     uniques: parsedUniques,
     tradeStats,
+    ...(tradeCategories && tradeCategories.length > 0 ? { tradeCategories } : {}),
+    ...(sourceTimestamps ? { sourceTimestamps } : {}),
     emptyPrefixStatId,
     emptySuffixStatId,
   };

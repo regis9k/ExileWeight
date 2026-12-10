@@ -184,6 +184,8 @@ const ITEM_CLASS_TO_CATEGORY_ID: Record<string, string> = {
   claws: 'weapon.claw',
   flails: 'weapon.flail',
   spears: 'weapon.spear',
+  trap: 'weapon.trap',
+  traps: 'weapon.trap',
   charms: 'other.charm',
   charm: 'other.charm',
   jewels: 'other.jewel',

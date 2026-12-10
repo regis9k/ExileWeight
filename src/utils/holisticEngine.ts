@@ -8,6 +8,7 @@ import {
   HolisticPrefixOverride,
   HolisticTargetMode,
   HolisticTargetState,
+  ItemCategoryMeta,
   ModDefinition,
   QuickTradeFilters,
   SelectedModConfig,
@@ -85,8 +86,14 @@ export function normalizeHolisticTarget(
   return { mode, perfectionPct, prefixOverride, asOverride, excludeInflatingRunes };
 }
 
-export function getHolisticKind(categoryId: string): HolisticKind {
-  const meta = CATEGORY_BY_ID.get(categoryId);
+export function getHolisticKind(
+  categoryOrId: string | ItemCategoryMeta,
+  categories?: ItemCategoryMeta[]
+): HolisticKind {
+  const meta =
+    typeof categoryOrId === 'string'
+      ? categories?.find((c) => c.id === categoryOrId) ?? CATEGORY_BY_ID.get(categoryOrId)
+      : categoryOrId;
   if (!meta) return null;
   if (isArmourDefenseCategory(meta)) return 'defence';
   if (isAttackWeaponCategory(meta)) return 'weapon';
@@ -120,9 +127,10 @@ export function getEffectiveDefenseStats(
 
 export function getAvailableHolisticModes(
   categoryId: string,
-  defenseSubtype: DefenseSubtype
+  defenseSubtype: DefenseSubtype,
+  categories?: ItemCategoryMeta[]
 ): Exclude<HolisticTargetMode, 'off'>[] {
-  const kind = getHolisticKind(categoryId);
+  const kind = getHolisticKind(categoryId, categories);
   if (kind === 'weapon') return ['pdps', 'edps', 'dps'];
   if (kind === 'defence') {
     const stats = getEffectiveDefenseStats(categoryId, defenseSubtype);
@@ -136,9 +144,10 @@ export function getAvailableHolisticModes(
 
 export function getDefaultActiveHolisticMode(
   categoryId: string,
-  defenseSubtype: DefenseSubtype
+  defenseSubtype: DefenseSubtype,
+  categories?: ItemCategoryMeta[]
 ): Exclude<HolisticTargetMode, 'off'> | null {
-  const modes = getAvailableHolisticModes(categoryId, defenseSubtype);
+  const modes = getAvailableHolisticModes(categoryId, defenseSubtype, categories);
   return modes.length > 0 ? modes[0] : null;
 }
 
@@ -146,10 +155,11 @@ export function adaptHolisticModeForContext(
   currentMode: HolisticTargetMode,
   categoryId: string,
   defenseSubtype: DefenseSubtype,
-  preserveAcrossCategorySwitch = false
+  preserveAcrossCategorySwitch = false,
+  categories?: ItemCategoryMeta[]
 ): HolisticTargetMode {
   if (currentMode === 'off') return 'off';
-  const available = getAvailableHolisticModes(categoryId, defenseSubtype);
+  const available = getAvailableHolisticModes(categoryId, defenseSubtype, categories);
   if (available.length === 0) return 'off';
 
   const isCurrentDefence =
@@ -159,7 +169,7 @@ export function adaptHolisticModeForContext(
     currentMode === 'both';
   const isCurrentWeapon =
     currentMode === 'pdps' || currentMode === 'edps' || currentMode === 'dps';
-  const kind = getHolisticKind(categoryId);
+  const kind = getHolisticKind(categoryId, categories);
 
   if (kind === 'defence' && !isCurrentDefence) {
     return preserveAcrossCategorySwitch ? available[0] : 'off';
@@ -175,10 +185,11 @@ export function adaptHolisticModeForContext(
 
 export function getAvailableSortOptions(
   categoryId: string,
-  defenseSubtype: DefenseSubtype
+  defenseSubtype: DefenseSubtype,
+  categories?: ItemCategoryMeta[]
 ): SortOption[] {
   const base: SortOption[] = ['weight_desc', 'price_asc'];
-  const kind = getHolisticKind(categoryId);
+  const kind = getHolisticKind(categoryId, categories);
   if (kind === 'weapon') {
     return [...base, 'pdps_desc', 'edps_desc', 'dps_desc'];
   }
@@ -195,9 +206,10 @@ export function getAvailableSortOptions(
 export function adaptSortOptionForContext(
   currentSort: SortOption,
   categoryId: string,
-  defenseSubtype: DefenseSubtype
+  defenseSubtype: DefenseSubtype,
+  categories?: ItemCategoryMeta[]
 ): SortOption {
-  const available = getAvailableSortOptions(categoryId, defenseSubtype);
+  const available = getAvailableSortOptions(categoryId, defenseSubtype, categories);
   return available.includes(currentSort) ? currentSort : 'weight_desc';
 }
 
@@ -634,12 +646,13 @@ export function getActiveHolisticLocalModIds(
   defenseSubtype: DefenseSubtype,
   mode: HolisticTargetMode,
   maxIlvl: number,
-  includeWeaponAs: boolean
+  includeWeaponAs: boolean,
+  categories?: ItemCategoryMeta[]
 ): Set<string> {
   const result = new Set<string>();
   if (mode === 'off') return result;
 
-  const kind = getHolisticKind(categoryId);
+  const kind = getHolisticKind(categoryId, categories);
   if (kind === 'defence') {
     const activeStats: DefenseStatKey[] =
       mode === 'both'
@@ -1001,6 +1014,7 @@ export interface HolisticCalculationInput {
   openSuffix: boolean;
   targetMatchedMods: number;
   state: HolisticTargetState;
+  categories?: ItemCategoryMeta[];
 }
 
 export interface HolisticDefenceCurveMod {
@@ -1099,10 +1113,11 @@ export function calculateHolisticTarget(
     openSuffix,
     targetMatchedMods,
     state,
+    categories,
   } = input;
 
-  const kind = getHolisticKind(categoryId);
-  const availableModes = getAvailableHolisticModes(categoryId, defenseSubtype);
+  const kind = getHolisticKind(categoryId, categories);
+  const availableModes = getAvailableHolisticModes(categoryId, defenseSubtype, categories);
   const isSupported = kind !== null && availableModes.length > 0;
 
   const emptyBudget: LocalSlotBudgetResult = {
@@ -1817,13 +1832,14 @@ export function autoDetectHolisticModeForItem(params: {
   pdps: number;
   edps: number;
   totalDps: number;
+  categories?: ItemCategoryMeta[];
 }): Exclude<HolisticTargetMode, 'off'> | null {
-  const { categoryId, defenseSubtype, armour, evasion, energyShield, pdps, edps, totalDps } = params;
-  const kind = getHolisticKind(categoryId);
+  const { categoryId, defenseSubtype, armour, evasion, energyShield, pdps, edps, totalDps, categories } = params;
+  const kind = getHolisticKind(categoryId, categories);
   if (!kind) return null;
 
   if (kind === 'defence') {
-    const available = getAvailableHolisticModes(categoryId, defenseSubtype);
+    const available = getAvailableHolisticModes(categoryId, defenseSubtype, categories);
     if (available.length === 0) return null;
     if (defenseSubtype !== 'all') {
       return available[0]; // 'both' for hybrid, 'ar'|'ev'|'es' for pure/Focus/Buckler

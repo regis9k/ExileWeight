@@ -3,11 +3,13 @@ import {
   isArmourDefenseCategory,
   isAttackWeaponCategory,
   isSocketableCategory,
+  resolveTradeCategorySlug,
 } from '../data/categories';
 import {
   ItemCategoryMeta,
   Poe2TradePayload,
   QuickTradeFilters,
+  TradeCategoryOption,
   TradeStatGroup,
 } from '../types/poe2';
 
@@ -51,6 +53,7 @@ export interface BuildTradePayloadInput {
   filters: QuickTradeFilters;
   emptyPrefixStatId?: string;
   emptySuffixStatId?: string;
+  tradeCategories?: TradeCategoryOption[];
 }
 
 /**
@@ -112,6 +115,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     filters,
     emptyPrefixStatId,
     emptySuffixStatId,
+    tradeCategories,
   } = input;
 
   const cleanUniqueName = (uniqueName ?? '').trim();
@@ -275,7 +279,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
           }
         : {
             category: {
-              option: category.id,
+              option: resolveTradeCategorySlug(category, tradeCategories),
             },
             ...(filters.rarity && filters.rarity !== 'any'
               ? {

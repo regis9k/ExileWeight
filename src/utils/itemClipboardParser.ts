@@ -347,10 +347,13 @@ function round1(val: number): number {
   return r === 0 ? 0 : r;
 }
 
-function resolvePoe2ItemClass(rawClass: string): string | null {
+function resolvePoe2ItemClass(
+  rawClass: string,
+  categories?: ItemCategoryMeta[]
+): string | null {
   const trimmed = rawClass.trim();
   if (!trimmed) return null;
-  const direct = resolveCategoryFromEssenceClass(trimmed);
+  const direct = resolveCategoryFromEssenceClass(trimmed, { categories });
   if (direct) return direct;
   const lower = trimmed.toLowerCase().replace(/\s+/g, ' ');
   return EXTRA_ITEM_CLASS_ALIASES[lower] ?? null;
@@ -920,20 +923,40 @@ export function parsePoe2ItemText(
     }
   }
 
-  const categoryId = itemClassRaw ? resolvePoe2ItemClass(itemClassRaw) : null;
-  const categoryMeta = categoryId
-    ? database.categories.find((c) => c.id === categoryId) ??
-      POE2_CATEGORIES.find((c) => c.id === categoryId)
-    : undefined;
+  const activeCategories = database.categories.length > 0 ? database.categories : POE2_CATEGORIES;
+  let categoryId = itemClassRaw ? resolvePoe2ItemClass(itemClassRaw, activeCategories) : null;
 
-  const categoryBases = categoryId
+  let categoryBases = categoryId
     ? (database.basesByCategory?.[categoryId] ?? []).filter((b) => isNormalRareDroppableBase(b))
     : [];
-  const { itemName, baseType, matchedBaseEntry } = detectBaseItemFromHeader(
+  let { itemName, baseType, matchedBaseEntry } = detectBaseItemFromHeader(
     headerLines,
     rarity,
     categoryBases
   );
+
+  // Secondary fallback: if Item Class was unrecognized or omitted (e.g. a brand-new Patch 1.0 class),
+  // look up the pasted item's baseType across all indexed categories in `database.basesByCategory`.
+  if (!categoryId && database.basesByCategory) {
+    for (const [candidateCatId, entries] of Object.entries(database.basesByCategory)) {
+      const droppable = entries.filter((b) => isNormalRareDroppableBase(b));
+      if (droppable.length === 0) continue;
+      const detected = detectBaseItemFromHeader(headerLines, rarity, droppable);
+      if (detected.matchedBaseEntry) {
+        categoryId = candidateCatId;
+        categoryBases = droppable;
+        itemName = detected.itemName;
+        baseType = detected.baseType;
+        matchedBaseEntry = detected.matchedBaseEntry;
+        break;
+      }
+    }
+  }
+
+  const categoryMeta = categoryId
+    ? activeCategories.find((c) => c.id === categoryId) ??
+      POE2_CATEGORIES.find((c) => c.id === categoryId)
+    : undefined;
 
   // 2. Scan remaining sections for item metadata (ilvl, sockets, corrupted, quality, defences, weapon DPS) + candidate mod lines
   let itemLevel: number | null = null;
@@ -1276,6 +1299,7 @@ export function parsePoe2ItemText(
   // 5. Compute Holistic Defence & Weapon DPS normalized strictly to 20% Quality, 0 Runes
   const holisticStats = computeNormalizedItemHolisticStats({
     categoryId,
+    categories: activeCategories,
     matchedBaseEntry,
     headerQuality,
     headerArmour,
@@ -1433,6 +1457,7 @@ function sumLocalHolisticLines(lines: string[], isWeapon: boolean): LocalParsedA
 
 function computeNormalizedItemHolisticStats(params: {
   categoryId: string | null;
+  categories?: ItemCategoryMeta[];
   matchedBaseEntry: BaseItemEntry | null;
   headerQuality: number;
   headerArmour: number;
@@ -1447,6 +1472,7 @@ function computeNormalizedItemHolisticStats(params: {
 }): ParsedItemHolisticStats {
   const {
     categoryId,
+    categories,
     matchedBaseEntry,
     headerQuality,
     headerArmour,
@@ -1460,7 +1486,7 @@ function computeNormalizedItemHolisticStats(params: {
     runeLines,
   } = params;
 
-  const holisticKind = categoryId ? getHolisticKind(categoryId) : null;
+  const holisticKind = categoryId ? getHolisticKind(categoryId, categories) : null;
   const isWeapon = holisticKind === 'weapon';
   const localSums = sumLocalHolisticLines(nonRuneModLines, isWeapon);
   const runeSums = sumLocalHolisticLines(runeLines, isWeapon);
@@ -2178,6 +2204,7 @@ export function buildItemLoadPlan(params: {
     pdps: parsed.holisticStats.normalizedPdps,
     edps: parsed.holisticStats.normalizedEdps,
     totalDps: parsed.holisticStats.normalizedTotalDps,
+    categories: database.categories.length > 0 ? database.categories : POE2_CATEGORIES,
   });
   const holisticSupported = detectedHolisticMode !== null;
   const useHolistic = Boolean(options.useHolisticTarget && holisticSupported && detectedHolisticMode);

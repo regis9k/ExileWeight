@@ -1,4 +1,4 @@
-export type ItemCategoryGroup = 'armour' | 'offhand' | 'jewellery' | 'weapon';
+export type ItemCategoryGroup = 'armour' | 'offhand' | 'jewellery' | 'weapon' | 'other';
 
 export type DefenseSubtype =
   | 'all'
@@ -20,6 +20,64 @@ export interface ItemCategoryMeta {
   hasDefenseSubtypes: boolean;
   isWeapon: boolean;
   defaultTags: string[];
+  /** Raw RePoE `item_class` discovered from `base_items.min.json` (e.g. "Trap", "Body Armour") */
+  itemClass?: string;
+  /** Resolved PoE 2 Trade API `type_filters.category.option` slug (e.g. "weapon.trap") */
+  tradeCategorySlug?: string;
+  /** Auto-derived from indexed base items: true if bases carry armour, evasion, or energy_shield */
+  hasArmourDefense?: boolean;
+  /** Auto-derived from indexed base items: true if bases carry attack damage / attack_time */
+  hasWeaponDamage?: boolean;
+  /** Auto-derived from indexed base items: true if bases carry spirit or equipment Spirit filter applies */
+  hasSpirit?: boolean;
+  /** Auto-derived from indexed base items: true if equipment supports augmentable sockets */
+  hasSockets?: boolean;
+  /** True when dynamically discovered from RePoE base_items.min.json rather than built-in static catalog */
+  isDynamic?: boolean;
+}
+
+export interface TradeCategoryOption {
+  id: string; // Official PoE 2 Trade category slug, e.g. 'weapon.bow', 'weapon.trap'
+  text: string; // Official display label, e.g. 'Bow', 'Trap'
+}
+
+export type DatabaseSourceKey = 'repoe' | 'tradeStats' | 'tradeFilters' | 'pob2Uniques' | 'leagues';
+
+export type DatabaseSourceTimestamps = Partial<Record<DatabaseSourceKey, string | null>>;
+
+export interface DatabaseSourceStatus {
+  status: 'updated' | 'cached' | 'failed';
+  detail?: string;
+  reason?: string;
+}
+
+export interface DatabaseUpdateDiff {
+  modsDelta: number;
+  totalMods: number;
+  basesDelta: number;
+  totalBases: number;
+  newCategories: string[]; // Labels of newly discovered categories
+  tradeStatsDelta: number;
+  totalTradeStats: number;
+  tradeCategoriesCount: number;
+  uniquesDelta: number;
+  totalUniques: number;
+  leaguesRefreshed: boolean;
+  sources: Record<DatabaseSourceKey, DatabaseSourceStatus>;
+}
+
+export interface DiscoveredCategoryDiagnostic {
+  id: string;
+  label: string;
+  itemClass?: string;
+  tradeCategorySlug: string;
+  isDynamic: boolean;
+  baseCount: number;
+  modCount: number;
+  hasArmourDefense: boolean;
+  hasWeaponDamage: boolean;
+  hasSpirit: boolean;
+  hasSockets: boolean;
 }
 
 export interface ModTier {
@@ -193,6 +251,9 @@ export interface RepoeFilesDiagnostics {
   pob2Uniques?: Pob2UniquesDiagnostics;
   casterBaseSamples?: BaseTypeDebugSample[];
   strippedNonRareBases?: StrippedBasesDiagnostics;
+  discoveredCategories?: DiscoveredCategoryDiagnostic[];
+  tradeCategoriesCount?: number;
+  tradeCategoriesSource?: string | null;
 }
 
 export interface BaseStatRange {
@@ -350,6 +411,10 @@ export interface ModDatabase {
   basesByCategory?: Record<string, BaseItemEntry[]>;
   uniques?: UniqueItemRecord[];
   tradeStats: TradeStatEntry[];
+  /** Live PoE 2 Trade `type_filters.category` options cached from `/api/trade2/data/filters` */
+  tradeCategories?: TradeCategoryOption[];
+  /** Per-source ISO timestamps for partial-failure resilience & launch-day diagnostics */
+  sourceTimestamps?: DatabaseSourceTimestamps;
   emptyPrefixStatId?: string;
   emptySuffixStatId?: string;
 }

@@ -81,7 +81,6 @@ const VALID_META_SECTIONS = new Set<MetaPresetSection>([
   'corrupted',
 ]);
 const VALID_AUTO_WEAPON = new Set<MetaAutoHolisticWeapon>(['off', 'pdps', 'edps', 'dps']);
-const VALID_CATEGORY_ID_SET = new Set<string>(POE2_CATEGORIES.map((c) => c.id));
 const PSEUDO_ORDER_MAP = new Map<string, number>(PSEUDO_MOD_ORDER.map((k, idx) => [k, idx]));
 
 export function createDefaultMetaPresetConfig(
@@ -741,7 +740,7 @@ export function projectMetaPresetToSlot(
   });
 
   // 4. Determine Auto-Holistic configuration & active local mod IDs to avoid double-counting
-  const holisticKind = getHolisticKind(targetCategory.id);
+  const holisticKind = getHolisticKind(targetCategory, categories);
   const preservedPct =
     currentHolisticTarget.mode !== 'off' &&
     Number.isFinite(currentHolisticTarget.perfectionPct)
@@ -760,7 +759,7 @@ export function projectMetaPresetToSlot(
         ? 'both'
         : effStats.length === 1
           ? effStats[0]
-          : getDefaultActiveHolisticMode(targetCategory.id, nextDefenseSubtype) ?? 'ar';
+          : getDefaultActiveHolisticMode(targetCategory.id, nextDefenseSubtype, categories) ?? 'ar';
     nextHolisticTarget = {
       mode: nextMode,
       perfectionPct: preservedPct,
@@ -786,7 +785,8 @@ export function projectMetaPresetToSlot(
           nextDefenseSubtype,
           nextHolisticTarget.mode,
           rareMaxIlvl,
-          true
+          true,
+          categories
         )
       : new Set<string>();
 

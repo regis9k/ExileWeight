@@ -16,11 +16,18 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { ManualStatMappings, ModDatabase, RepoeFilesDiagnostics } from '../types/poe2';
+import {
+  DatabaseSourceKey,
+  DatabaseUpdateDiff,
+  ManualStatMappings,
+  ModDatabase,
+  RepoeFilesDiagnostics,
+} from '../types/poe2';
 import {
   AUTO_FETCH_STEP_LABELS,
   runFullDatabaseAutoFetch,
 } from '../utils/databaseAutoUpdater';
+import { resolveTradeCategorySlug } from '../data/categories';
 import { loadDatabaseFromIndexedDB } from '../utils/indexedDb';
 import {
   StatLookupIndex,
@@ -48,10 +55,25 @@ interface UpdateDatabaseModalProps {
   statIndex: StatLookupIndex;
   manualMappings: ManualStatMappings;
   onClose: () => void;
-  onDatabaseUpdated: (newDb: ModDatabase) => Promise<void>;
+  onDatabaseUpdated: (newDb: ModDatabase, diff?: DatabaseUpdateDiff) => Promise<void>;
   onLeaguesUpdated?: (leagues: string[], sourceLabel: string) => void;
   onResetToStarter: () => Promise<void>;
   onResetAllManualMappings: () => Promise<number>;
+}
+
+const SOURCE_LABELS: Array<{ key: DatabaseSourceKey; label: string }> = [
+  { key: 'repoe', label: 'RePoE Bases & Mods' },
+  { key: 'tradeStats', label: 'Trade Stat IDs' },
+  { key: 'tradeFilters', label: 'Trade Category Slugs' },
+  { key: 'pob2Uniques', label: 'PoB2 Uniques' },
+  { key: 'leagues', label: 'PoE 2 Leagues' },
+];
+
+function formatSourceFreshness(iso?: string | null): string {
+  if (!iso) return 'Not synced';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
 }
 
 interface FetchStepStatus {
@@ -160,6 +182,7 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
         pob2EssenceUrl: pob2EssenceUrl.trim() || DEFAULT_POB2_ESSENCE_URL,
         existingDb: database,
         manualMappings,
+        forceRefresh: true,
         onStep: (ev) => {
           updateStep(ev.index, {
             state: ev.state,
@@ -179,7 +202,7 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
         setDiagnostics(result.database.repoeDiagnostics);
       }
 
-      await onDatabaseUpdated(result.database);
+      await onDatabaseUpdated(result.database, result.diff);
 
       setWarningMessages(result.warnings);
       setSuccessMessage(
@@ -563,14 +586,17 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
             )}
 
             {/* Collapsible RePoE & PoB2 Files Diagnostics */}
-            {((diagnostics ?? database.repoeDiagnostics) || database.tradeStats.length > 0) && (() => {
+            {(() => {
               const diag = diagnostics ?? database.repoeDiagnostics;
               const pob2 = diag?.pob2Essence;
               const hasPob2Resolved = Boolean(pob2 && pob2.totalEssencesParsed > 0);
+              const liveTradeSlugCount = database.tradeCategories?.length ?? 0;
+              const dynamicCategoriesCount = database.categories.filter((c) => c.isDynamic).length;
               return (
                 <div className="rounded-md bg-[#0e0e13] border border-[#22222c] overflow-hidden">
                   <button
                     type="button"
+                    data-testid="diagnostics-drawer-toggle"
                     onClick={() => setDiagnosticsOpen((prev) => !prev)}
                     aria-expanded={diagnosticsOpen}
                     className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-[#b7b4aa] hover:text-[#ecebe6] hover:bg-[#14141c] transition-colors cursor-pointer"
@@ -614,6 +640,79 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
 
                   {diagnosticsOpen && (
                     <div className="px-3 pb-3 pt-2 border-t border-[#1e1e28] text-[11px] text-[#9c9990] space-y-2">
+                      {/* Per-Source Freshness Timestamps & Live Trade Category Slugs */}
+                      <div
+                        data-testid="diag-source-timestamps"
+                        className="space-y-1 pb-2 border-b border-[#1b1b24]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-medium text-[#b7b4aa]">
+                          <span>Per-Source Freshness:</span>
+                          <span
+                            data-testid="diag-trade-slugs-count"
+                            className="font-mono text-[#93c5fd]"
+                          >
+                            {liveTradeSlugCount > 0
+                              ? `${liveTradeSlugCount} live Trade category slugs`
+                              : 'Derived Trade category slugs'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5 font-mono text-[10px] bg-[#121219] border border-[#242432] rounded px-2 py-1.5">
+                          {SOURCE_LABELS.map(({ key, label }) => {
+                            const ts = database.sourceTimestamps?.[key] ?? (key === 'repoe' && database.source === 'repoe' ? database.updatedAt : undefined);
+                            return (
+                              <div key={key} className="flex items-center justify-between gap-2">
+                                <span className="text-[#8f8c83] truncate">{label}:</span>
+                                <span className={ts ? 'text-[#d4d1c8]' : 'text-[#6c6961]'}>
+                                  {formatSourceFreshness(ts)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Discovered Equipment Categories */}
+                      <div
+                        data-testid="diag-discovered-categories"
+                        className="space-y-1 pb-2 border-b border-[#1b1b24]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-medium text-[#b7b4aa]">
+                          <span>Discovered Equipment Categories:</span>
+                          <span className="font-mono text-[#d4d1c8]">
+                            {database.categories.length} classes
+                            {dynamicCategoriesCount > 0 && (
+                              <span className="ml-1.5 text-[#34d399]">
+                                (+{dynamicCategoriesCount} dynamic)
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[10px] text-[#9c9990] bg-[#121219] border border-[#242432] rounded px-2 py-1.5 max-h-32 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5">
+                          {database.categories.map((cat) => {
+                            const slug = resolveTradeCategorySlug(cat, database.tradeCategories);
+                            const modsCnt = database.modsByCategory[cat.id]?.length ?? 0;
+                            return (
+                              <div
+                                key={cat.id}
+                                className="flex items-center justify-between gap-1.5 leading-snug"
+                              >
+                                <span className="truncate text-[#e6e3da]">
+                                  {cat.label}
+                                  {cat.isDynamic && (
+                                    <span className="ml-1 px-1 rounded text-[8.5px] bg-[#102920] text-[#34d399] border border-[#1f5c43]">
+                                      NEW
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="text-[#7c7971] shrink-0">
+                                  {slug} · {modsCnt}m
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
                       {/* PoB2 Uniques Diagnostics */}
                       <div className="space-y-1.5 pb-1.5 border-b border-[#1b1b24]">
                         <div className="flex flex-wrap items-center justify-between gap-2">

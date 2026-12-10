@@ -838,16 +838,33 @@ function resolveStatHashInIndex(
  * For RePoE-keyed overrides, dynamically projects the numeric stat hash across pools (`explicit.` / `desecrated.` / `implicit.`)
  * when that hash exists in the mod's preferred Trade pool.
  */
+export const MIN_FULL_TRADE_STATS_FOR_STALE_OVERRIDE_CHECK = 500;
+
 export function lookupManualOverrideForMod(
   mod: ModDefinition,
   index: StatLookupIndex,
   manualMappings: ManualStatMappings,
   primaryRepoeStatId?: string
 ): { statId: string; statText: string; isRepoeScoped: boolean } | null {
+  // Only discard missing manual override IDs when a complete live Trade Stats catalog is loaded
+  // (starter DBs and small subsets don't contain every valid GGG Trade stat ID).
+  const validateExisting = index.byId.size >= MIN_FULL_TRADE_STATS_FOR_STALE_OVERRIDE_CHECK;
+
   // 1a. Backwards-compatible legacy or explicit per-mod override keyed by `mod.id`
   const direct = manualMappings[mod.id];
   if (direct && direct.statId) {
-    return { statId: direct.statId, statText: direct.statText, isRepoeScoped: false };
+    if (!validateExisting) {
+      return { statId: direct.statId, statText: direct.statText, isRepoeScoped: false };
+    }
+    const liveDirect = index.byId.get(direct.statId);
+    if (liveDirect) {
+      return {
+        statId: direct.statId,
+        statText: liveDirect.text || direct.statText,
+        isRepoeScoped: false,
+      };
+    }
+    // Stale override whose Trade statId no longer exists after a patch — fall through cleanly
   }
 
   // 1b. Cross-category RePoE stat ID override (`repoe::<statId>`)
@@ -871,6 +888,19 @@ export function lookupManualOverrideForMod(
         isRepoeScoped: true,
       };
     }
+  }
+
+  if (validateExisting) {
+    const liveOverride = index.byId.get(repoeOverride.statId);
+    if (!liveOverride) {
+      // Stale RePoE-scoped override removed by a PoE 2 patch — let auto-resolution take over
+      return null;
+    }
+    return {
+      statId: repoeOverride.statId,
+      statText: liveOverride.text || repoeOverride.statText,
+      isRepoeScoped: true,
+    };
   }
 
   return {
@@ -1003,14 +1033,17 @@ export function matchModToTradeStat(
     const manual = directManual?.statId ? directManual : pseudoKindManual?.statId ? pseudoKindManual : undefined;
     if (manual?.statId) {
       const entry = index.byId.get(manual.statId);
-      return {
-        statId: manual.statId,
-        statText: entry?.text ?? manual.statText,
-        isManual: true,
-        resolutionTier: 'user_override',
-        primaryRepoeStatId,
-        isLocal: false,
-      };
+      const validateExisting = index.byId.size >= MIN_FULL_TRADE_STATS_FOR_STALE_OVERRIDE_CHECK;
+      if (!validateExisting || entry) {
+        return {
+          statId: manual.statId,
+          statText: entry?.text ?? manual.statText,
+          isManual: true,
+          resolutionTier: 'user_override',
+          primaryRepoeStatId,
+          isLocal: false,
+        };
+      }
     }
 
     const nativeId = mod.pseudoMeta?.nativePseudoStatId;

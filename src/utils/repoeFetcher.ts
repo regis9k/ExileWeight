@@ -1,7 +1,47 @@
-import { RepoeFilesDiagnostics } from '../types/poe2';
+import { RepoeFilesDiagnostics, TradeCategoryOption } from '../types/poe2';
 import { parsePob2EssenceLua } from './pob2EssenceParser';
 import { ParsedTradeStatsResult, parseTradeStatsJson } from './statMatcher';
 import { POB2_UNIQUES_FALLBACK_FILES } from './uniqueParser';
+
+export const DEFAULT_FETCH_TIMEOUT_MS = 20000;
+export const VERCEL_TRADE_FILTERS_PROXY_URL = '/api/trade-filters';
+
+export interface FetchSourceOptions {
+  cacheBust?: number;
+  timeoutMs?: number;
+}
+
+/**
+ * Appends a CORS-safe `?t=<timestamp>` (or `&t=<timestamp>`) query parameter for
+ * cache-busting third-party GitHub/RePoE static files without adding non-CORS-safelisted HTTP headers.
+ */
+export function withCacheBust(url: string, bustToken?: number): string {
+  if (!bustToken || !Number.isFinite(bustToken)) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}t=${Math.floor(bustToken)}`;
+}
+
+/**
+ * Fetch wrapper with an `AbortController` timeout (default 20s) so slow or hung
+ * launch-day upstreams never freeze the Update Database flow.
+ */
+export async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS,
+  fetchFn: typeof fetch = fetch
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
 
 export interface RepoeTranslationEntry {
   ids: string[];
@@ -207,14 +247,22 @@ function selectBestGitHubTranslationFiles(files: GitHubContentItem[]): GitHubCon
  */
 export async function fetchRepoeStatTranslations(
   repoeBaseUrl: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: FetchSourceOptions
 ): Promise<StatTranslationsFetchResult> {
   const normalizedBase = repoeBaseUrl.trim().replace(/\/+$/, '') + '/';
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const bust = options?.cacheBust;
 
   // Pass 1: Single-bundle top-level files
   for (const relPath of SINGLE_BUNDLE_TRANSLATION_CANDIDATES) {
     try {
-      const res = await fetchFn(`${normalizedBase}${relPath}`);
+      const res = await fetchWithTimeout(
+        withCacheBust(`${normalizedBase}${relPath}`, bust),
+        undefined,
+        timeoutMs,
+        fetchFn
+      );
       if (res.ok) {
         const parsed = normalizeTranslationJson(await res.json());
         if (parsed.length > 0) {
@@ -245,7 +293,12 @@ export async function fetchRepoeStatTranslations(
       const stem = fileStem(relPath);
       if (fetchedStems.has(stem)) break;
       try {
-        const res = await fetchFn(`${normalizedBase}${relPath}`);
+        const res = await fetchWithTimeout(
+          withCacheBust(`${normalizedBase}${relPath}`, bust),
+          undefined,
+          timeoutMs,
+          fetchFn
+        );
         if (res.ok) {
           const parsed = normalizeTranslationJson(await res.json());
           if (parsed.length > 0) {
@@ -267,9 +320,12 @@ export async function fetchRepoeStatTranslations(
     const discoveredFiles: GitHubContentItem[] = [];
 
     const rootApiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${path}`;
-    const rootRes = await fetchFn(rootApiUrl, {
-      headers: { Accept: 'application/vnd.github+json' },
-    });
+    const rootRes = await fetchWithTimeout(
+      rootApiUrl,
+      { headers: { Accept: 'application/vnd.github+json' } },
+      timeoutMs,
+      fetchFn
+    );
 
     if (rootRes.ok) {
       const rootItems = (await rootRes.json()) as GitHubContentItem[];
@@ -282,9 +338,12 @@ export async function fetchRepoeStatTranslations(
         if (subDir) {
           try {
             const subApiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${subDir.path}`;
-            const subRes = await fetchFn(subApiUrl, {
-              headers: { Accept: 'application/vnd.github+json' },
-            });
+            const subRes = await fetchWithTimeout(
+              subApiUrl,
+              { headers: { Accept: 'application/vnd.github+json' } },
+              timeoutMs,
+              fetchFn
+            );
             if (subRes.ok) {
               const subItems = (await subRes.json()) as GitHubContentItem[];
               if (Array.isArray(subItems)) {
@@ -304,7 +363,12 @@ export async function fetchRepoeStatTranslations(
       const stem = fileStem(file.name);
       if (fetchedStems.has(stem)) continue; // Already loaded in Pass 2
       try {
-        const fileRes = await fetchFn(file.download_url);
+        const fileRes = await fetchWithTimeout(
+          withCacheBust(file.download_url, bust),
+          undefined,
+          timeoutMs,
+          fetchFn
+        );
         if (fileRes.ok) {
           const entries = normalizeTranslationJson(await fileRes.json());
           if (entries.length > 0) {
@@ -420,9 +484,12 @@ export function extractValidEssenceMappings(
  */
 export async function fetchRepoeEssences(
   repoeBaseUrl: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: FetchSourceOptions
 ): Promise<EssencesFetchResult> {
   const normalizedBase = repoeBaseUrl.trim().replace(/\/+$/, '') + '/';
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const bust = options?.cacheBust;
 
   const diagnostics: RepoeFilesDiagnostics = {
     rootFilesChecked: false,
@@ -437,9 +504,12 @@ export async function fetchRepoeEssences(
   try {
     const { owner, repo, path } = inferGitHubContentsBase(normalizedBase);
     const rootApiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${path}`;
-    const rootRes = await fetchFn(rootApiUrl, {
-      headers: { Accept: 'application/vnd.github+json' },
-    });
+    const rootRes = await fetchWithTimeout(
+      rootApiUrl,
+      { headers: { Accept: 'application/vnd.github+json' } },
+      timeoutMs,
+      fetchFn
+    );
     if (rootRes.ok) {
       const items = (await rootRes.json()) as GitHubContentItem[];
       if (Array.isArray(items)) {
@@ -470,7 +540,12 @@ export async function fetchRepoeEssences(
   // Step 2: Try direct essences.min.json / essences.json first
   for (const relPath of ESSENCE_CANDIDATES) {
     try {
-      const res = await fetchFn(`${normalizedBase}${relPath}`);
+      const res = await fetchWithTimeout(
+        withCacheBust(`${normalizedBase}${relPath}`, bust),
+        undefined,
+        timeoutMs,
+        fetchFn
+      );
       if (res.ok) {
         const extracted = extractValidEssenceMappings(await res.json());
         if (extracted) {
@@ -499,7 +574,12 @@ export async function fetchRepoeEssences(
     // If direct essences.min.json failed (e.g. different path), still allow GitHub download_url
     if (triedStems.has(stem) && diagnostics.essenceMappingFileUsed) continue;
     try {
-      const fileRes = await fetchFn(file.download_url);
+      const fileRes = await fetchWithTimeout(
+        withCacheBust(file.download_url, bust),
+        undefined,
+        timeoutMs,
+        fetchFn
+      );
       if (fileRes.ok) {
         const extracted = extractValidEssenceMappings(await fileRes.json());
         if (extracted) {
@@ -534,8 +614,12 @@ export async function fetchRepoeEssences(
  */
 export async function fetchTradeStatsMirror(
   configuredUrl: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: FetchSourceOptions
 ): Promise<TradeMirrorFetchResult> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const bust = options?.cacheBust;
+
   const candidates: string[] = [];
   const trimmed = configuredUrl.trim();
   if (trimmed && !trimmed.endsWith('/')) {
@@ -551,7 +635,7 @@ export async function fetchTradeStatsMirror(
 
   for (const url of candidates) {
     try {
-      const res = await fetchFn(url);
+      const res = await fetchWithTimeout(withCacheBust(url, bust), undefined, timeoutMs, fetchFn);
       if (!res.ok) {
         lastReason = `HTTP ${res.status}`;
         continue;
@@ -574,9 +658,12 @@ export async function fetchTradeStatsMirror(
   for (const branch of ['master', 'main']) {
     try {
       const treeUrl = `https://api.github.com/repos/Kvan7/Exiled-Exchange-2/git/trees/${branch}?recursive=1`;
-      const treeRes = await fetchFn(treeUrl, {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
+      const treeRes = await fetchWithTimeout(
+        treeUrl,
+        { headers: { Accept: 'application/vnd.github+json' } },
+        timeoutMs,
+        fetchFn
+      );
       if (!treeRes.ok) {
         lastReason = `HTTP ${treeRes.status}`;
         continue;
@@ -591,7 +678,7 @@ export async function fetchTradeStatsMirror(
 
       if (match) {
         const rawUrl = `https://raw.githubusercontent.com/Kvan7/Exiled-Exchange-2/${branch}/${match.path}`;
-        const rawRes = await fetchFn(rawUrl);
+        const rawRes = await fetchWithTimeout(withCacheBust(rawUrl, bust), undefined, timeoutMs, fetchFn);
         if (rawRes.ok) {
           const rawText = await rawRes.text();
           const parsed = parseTradeStatsJson(rawText);
@@ -647,8 +734,12 @@ function extractBranchLabelFromRawUrl(url: string): string {
  */
 export async function fetchPob2EssenceLua(
   configuredUrl: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: FetchSourceOptions
 ): Promise<Pob2EssenceFetchResult> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const bust = options?.cacheBust;
+
   const candidates: Array<{ url: string; branch: string }> = [];
   const seenUrls = new Set<string>();
 
@@ -676,7 +767,7 @@ export async function fetchPob2EssenceLua(
     branch: string
   ): Promise<Pob2EssenceFetchResult | null> => {
     try {
-      const res = await fetchFn(url);
+      const res = await fetchWithTimeout(withCacheBust(url, bust), undefined, timeoutMs, fetchFn);
       if (!res.ok) {
         lastReason = `HTTP ${res.status}`;
         return null;
@@ -707,9 +798,11 @@ export async function fetchPob2EssenceLua(
 
   // Last resort: query GitHub Repo API to discover default_branch and locate Essence.lua
   try {
-    const repoRes = await fetchFn(
+    const repoRes = await fetchWithTimeout(
       `https://api.github.com/repos/${POB2_REPO_OWNER}/${POB2_REPO_NAME}`,
-      { headers: { Accept: 'application/vnd.github+json' } }
+      { headers: { Accept: 'application/vnd.github+json' } },
+      timeoutMs,
+      fetchFn
     );
     if (repoRes.ok) {
       const repoJson = (await repoRes.json()) as { default_branch?: string };
@@ -723,9 +816,11 @@ export async function fetchPob2EssenceLua(
         }
 
         // Also scan git tree on default_branch in case Essence.lua moved path
-        const treeRes = await fetchFn(
+        const treeRes = await fetchWithTimeout(
           `https://api.github.com/repos/${POB2_REPO_OWNER}/${POB2_REPO_NAME}/git/trees/${defaultBranch}?recursive=1`,
-          { headers: { Accept: 'application/vnd.github+json' } }
+          { headers: { Accept: 'application/vnd.github+json' } },
+          timeoutMs,
+          fetchFn
         );
         if (treeRes.ok) {
           const treeJson = (await treeRes.json()) as { tree?: GitHubTreeItem[] };
@@ -819,13 +914,21 @@ const SKILL_NAME_CANDIDATES = ['skill_gems.min.json', 'skill_gems.json', 'grante
  */
 export async function fetchRepoeSkillDisplayNames(
   repoeBaseUrl: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: FetchSourceOptions
 ): Promise<Record<string, string>> {
   const normalizedBase = repoeBaseUrl.trim().replace(/\/+$/, '') + '/';
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const bust = options?.cacheBust;
 
   for (const relPath of SKILL_NAME_CANDIDATES) {
     try {
-      const res = await fetchFn(`${normalizedBase}${relPath}`);
+      const res = await fetchWithTimeout(
+        withCacheBust(`${normalizedBase}${relPath}`, bust),
+        undefined,
+        timeoutMs,
+        fetchFn
+      );
       if (!res.ok) continue;
       const json = await res.json();
       const map = buildSkillDisplayNameMap(json);
@@ -859,8 +962,12 @@ const POB2_UNIQUES_DIR_PATH = 'src/Data/Uniques';
  * Always non-fatal — returns whatever files succeeded plus diagnostics.
  */
 export async function fetchPob2Uniques(
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: FetchSourceOptions
 ): Promise<Pob2UniquesFetchResult> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const bust = options?.cacheBust;
+
   let branchUsed = 'dev';
   let fileEntries: Array<{ name: string; url: string }> = [];
   let discoveredViaApi = false;
@@ -868,9 +975,12 @@ export async function fetchPob2Uniques(
   for (const branch of POB2_ESSENCE_FALLBACK_BRANCHES) {
     try {
       const apiUrl = `https://api.github.com/repos/${POB2_REPO_OWNER}/${POB2_REPO_NAME}/contents/${POB2_UNIQUES_DIR_PATH}?ref=${branch}`;
-      const res = await fetchFn(apiUrl, {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
+      const res = await fetchWithTimeout(
+        apiUrl,
+        { headers: { Accept: 'application/vnd.github+json' } },
+        timeoutMs,
+        fetchFn
+      );
       if (!res.ok) continue;
       const list = (await res.json()) as Array<{
         name?: string;
@@ -915,7 +1025,12 @@ export async function fetchPob2Uniques(
     const batch = fileEntries.slice(i, i + BATCH_SIZE);
     const settled = await Promise.allSettled(
       batch.map(async (entry) => {
-        const res = await fetchFn(entry.url);
+        const res = await fetchWithTimeout(
+          withCacheBust(entry.url, bust),
+          undefined,
+          timeoutMs,
+          fetchFn
+        );
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
@@ -954,6 +1069,123 @@ export async function fetchPob2Uniques(
     filesFailed: failedCount,
     warning: null,
   };
+}
+
+export interface TradeCategoryFiltersFetchResult {
+  categories: TradeCategoryOption[] | null;
+  sourceLabel: string | null;
+  warning: string | null;
+}
+
+/**
+ * Extracts `type_filters -> category` options from either our `/api/trade-filters` proxy
+ * (`{ categories: [{ id, text }] }`) or a raw official `/api/trade2/data/filters` payload.
+ */
+export function parseTradeCategoryFiltersPayload(raw: unknown): TradeCategoryOption[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const obj = raw as Record<string, unknown>;
+  const seen = new Set<string>();
+  const out: TradeCategoryOption[] = [];
+
+  const pushOption = (idRaw: unknown, textRaw: unknown) => {
+    const id = typeof idRaw === 'string' ? idRaw.trim() : '';
+    const text = typeof textRaw === 'string' ? textRaw.trim() : '';
+    if (!id || !text) return;
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push({ id, text });
+  };
+
+  if (Array.isArray(obj.categories)) {
+    for (const item of obj.categories) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      pushOption(rec.id, rec.text);
+    }
+    if (out.length > 0) return out;
+  }
+
+  if (Array.isArray(obj.result)) {
+    for (const group of obj.result) {
+      if (!group || typeof group !== 'object') continue;
+      const g = group as Record<string, unknown>;
+      if (g.id !== 'type_filters' || !Array.isArray(g.filters)) continue;
+      for (const filter of g.filters) {
+        if (!filter || typeof filter !== 'object') continue;
+        const f = filter as Record<string, unknown>;
+        if (f.id !== 'category') continue;
+        const optionObj = f.option as Record<string, unknown> | undefined;
+        const options = Array.isArray(optionObj?.options) ? optionObj.options : [];
+        for (const opt of options) {
+          if (!opt || typeof opt !== 'object') continue;
+          const o = opt as Record<string, unknown>;
+          pushOption(o.id, o.text);
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Fetches live PoE 2 Trade API `type_filters -> category` slugs via `/api/trade-filters`.
+ * Always non-fatal: returns `{ categories: null }` if unavailable (e.g. local Vite dev without Vercel functions).
+ */
+export async function fetchPoe2TradeCategoryFilters(
+  fetchFn: typeof fetch = fetch,
+  options?: FetchSourceOptions
+): Promise<TradeCategoryFiltersFetchResult> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const url = withCacheBust(VERCEL_TRADE_FILTERS_PROXY_URL, options?.cacheBust);
+
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      },
+      timeoutMs,
+      fetchFn
+    );
+    const contentType = res.headers?.get?.('content-type') ?? '';
+    if (res.status === 404 || (contentType && !/json/i.test(contentType))) {
+      return {
+        categories: null,
+        sourceLabel: null,
+        warning: 'Trade category filters proxy unavailable in this environment — using derived slugs.',
+      };
+    }
+    if (!res.ok) {
+      return {
+        categories: null,
+        sourceLabel: null,
+        warning: `Trade category filters proxy returned HTTP ${res.status} — using cached/derived slugs.`,
+      };
+    }
+    const json = await res.json();
+    const categories = parseTradeCategoryFiltersPayload(json);
+    if (categories.length === 0) {
+      return {
+        categories: null,
+        sourceLabel: null,
+        warning: 'Trade category filters returned 0 categories — using cached/derived slugs.',
+      };
+    }
+    return {
+      categories,
+      sourceLabel: 'PoE 2 Trade Filters API',
+      warning: null,
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'network error';
+    return {
+      categories: null,
+      sourceLabel: null,
+      warning: `Trade category filters unavailable (${reason}) — using cached/derived slugs.`,
+    };
+  }
 }
 
 

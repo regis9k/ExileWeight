@@ -483,12 +483,70 @@ export function applyFetchedLeagues(
   };
 }
 
-async function fetchResponseWithTimeout(url: string, timeoutMs = 7500): Promise<Response> {
+export interface NewChallengeLeagueDetection {
+  newTopLeague: string | null;
+  previousLeagueMissing: boolean;
+  autoFallbackLeague: string | null;
+}
+
+/**
+ * Pure launch-day league detector comparing previously known leagues vs freshly fetched leagues:
+ * - Detects when the user's currently selected league vanished (and is not a user custom league)
+ *   so the app can safely auto-fallback to the top available league.
+ * - Detects when a brand-new top Softcore challenge league appears so the UI can surface a
+ *   non-blocking 1-click switch prompt.
+ */
+export function detectNewChallengeLeague(
+  prevLeagues: readonly string[],
+  nextLeagues: readonly string[],
+  currentSelectedLeague: string,
+  customLeagues: readonly string[] = []
+): NewChallengeLeagueDetection {
+  if (nextLeagues.length === 0) {
+    return {
+      newTopLeague: null,
+      previousLeagueMissing: false,
+      autoFallbackLeague: null,
+    };
+  }
+
+  const cleanCurrent = stripPoe2DisplayPrefix(currentSelectedLeague);
+  const currentLower = cleanCurrent.toLowerCase();
+  const isUserCustom =
+    Boolean(cleanCurrent) &&
+    customLeagues.some((c) => stripPoe2DisplayPrefix(c).toLowerCase() === currentLower);
+  const existsInNext =
+    Boolean(cleanCurrent) &&
+    nextLeagues.some((l) => stripPoe2DisplayPrefix(l).toLowerCase() === currentLower);
+
+  const previousLeagueMissing = Boolean(cleanCurrent) && !isUserCustom && !existsInNext;
+  const autoFallbackLeague = previousLeagueMissing ? pickDefaultLeague(nextLeagues) : null;
+
+  const prevTop = pickNewestChallengeLeague(prevLeagues);
+  const nextTop = pickNewestChallengeLeague(nextLeagues);
+  const isNewTop =
+    Boolean(nextTop) &&
+    (!prevTop || nextTop!.toLowerCase() !== prevTop.toLowerCase()) &&
+    currentLower !== nextTop!.toLowerCase();
+
+  return {
+    newTopLeague: isNewTop ? nextTop : null,
+    previousLeagueMissing,
+    autoFallbackLeague,
+  };
+}
+
+async function fetchResponseWithTimeout(
+  url: string,
+  timeoutMs = 15000,
+  fetchFn: typeof fetch = fetch
+): Promise<Response> {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    return await fetchFn(url, {
       headers: { Accept: 'application/json' },
+      cache: 'no-store',
       signal: controller.signal,
     });
   } finally {
@@ -531,9 +589,19 @@ export const LEAGUE_REFRESH_UNAVAILABLE_MESSAGE =
  * Keeps technical diagnostics in `diagnosticDetail` for console logging while exposing a clean
  * short user-facing `warning`. Never throws.
  */
-export async function fetchActivePoe2Leagues(): Promise<LeagueFetchResult> {
+export async function fetchActivePoe2Leagues(options?: {
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  cacheBust?: number;
+}): Promise<LeagueFetchResult> {
+  const fetchFn = options?.fetchFn ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? 15000;
+  const url =
+    options?.cacheBust && Number.isFinite(options.cacheBust)
+      ? `${VERCEL_LEAGUES_PROXY_URL}?t=${Math.floor(options.cacheBust)}`
+      : VERCEL_LEAGUES_PROXY_URL;
   try {
-    const res = await fetchResponseWithTimeout(VERCEL_LEAGUES_PROXY_URL);
+    const res = await fetchResponseWithTimeout(url, timeoutMs, fetchFn);
     const contentType = res.headers?.get?.('content-type') ?? '';
     const isNonJson = Boolean(contentType && !/json/i.test(contentType));
 

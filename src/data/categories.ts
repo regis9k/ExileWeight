@@ -246,6 +246,7 @@ export const CATEGORY_GROUP_LABELS: Record<ItemCategoryMeta['group'], string> = 
   offhand: 'Off-Hand',
   jewellery: 'Jewellery',
   weapon: 'Weapons',
+  other: 'Other Equipment',
 };
 
 const ARMOUR_DEFENSE_CATEGORY_IDS = new Set([
@@ -265,30 +266,47 @@ const NON_ATTACK_WEAPON_CATEGORY_IDS = new Set([
 ]);
 
 /**
- * True for martial / attack weapons that deal hit DPS (excludes caster weapons: Wand, Staff, Sceptre).
+ * True for martial / attack weapons that deal hit DPS (excludes caster/utility tools without attack damage).
+ * Prefers data-driven `hasWeaponDamage` derived from indexed RePoE base items when present.
  */
 export function isAttackWeaponCategory(category: ItemCategoryMeta): boolean {
+  if (typeof category.hasWeaponDamage === 'boolean') {
+    return category.hasWeaponDamage;
+  }
   return category.isWeapon && !NON_ATTACK_WEAPON_CATEGORY_IDS.has(category.id);
 }
 
+/**
+ * True for armour/defensive equipment categories carrying Armour, Evasion, or Energy Shield.
+ * Prefers data-driven `hasArmourDefense` derived from indexed RePoE base items when present.
+ */
 export function isArmourDefenseCategory(category: ItemCategoryMeta): boolean {
+  if (typeof category.hasArmourDefense === 'boolean') {
+    return category.hasArmourDefense;
+  }
   return ARMOUR_DEFENSE_CATEGORY_IDS.has(category.id);
 }
 
 /**
  * True for categories that support equipment-level Spirit filtering in PoE 2 Trade
- * (Sceptres + Armour & Defensive Offhands).
+ * (Sceptres, Armour & Defensive Offhands, or any newly discovered class whose bases carry Spirit).
  */
 export function hasEquipmentSpiritFilter(category: ItemCategoryMeta): boolean {
+  if (typeof category.hasSpirit === 'boolean') {
+    return category.hasSpirit;
+  }
   return category.id === 'weapon.sceptre' || isArmourDefenseCategory(category);
 }
 
 /**
  * True for equipment categories that can have Augmentable Sockets (Runes / Soul Cores):
- * Body Armour, Helmet, Gloves, Boots, Shields, Bucklers, Focuses, and all Weapons.
- * Excludes Rings, Amulets, Belts, Quivers, Charms, and Jewels.
+ * Body Armour, Helmet, Gloves, Boots, Shields, Bucklers, Focuses, Weapons, or any dynamic class
+ * whose bases support sockets. Excludes Rings, Amulets, Belts, Quivers, Charms, and Jewels.
  */
 export function isSocketableCategory(category: ItemCategoryMeta): boolean {
+  if (typeof category.hasSockets === 'boolean') {
+    return category.hasSockets;
+  }
   return isArmourDefenseCategory(category) || category.isWeapon;
 }
 
@@ -307,6 +325,247 @@ export function getDefenseSubtypeShortLabel(
   return subtype ? DEFENSE_SHORT_LABELS[subtype] ?? null : null;
 }
 
-export function getCategoryById(id: string, categories: ItemCategoryMeta[] = POE2_CATEGORIES): ItemCategoryMeta | undefined {
+export function getCategoryById(
+  id: string,
+  categories: ItemCategoryMeta[] = POE2_CATEGORIES
+): ItemCategoryMeta | undefined {
   return categories.find((c) => c.id === id);
+}
+
+// ============================================================================
+// O(1) Dynamic PoE 2 Trade Category Slug Resolution
+// ============================================================================
+
+const STATIC_CATEGORY_SLUG_ALIASES: Record<string, string> = {
+  glove: 'armour.gloves',
+  gloves: 'armour.gloves',
+  helmet: 'armour.helmet',
+  helmets: 'armour.helmet',
+  'body armour': 'armour.chest',
+  'body armours': 'armour.chest',
+  chest: 'armour.chest',
+  boot: 'armour.boots',
+  boots: 'armour.boots',
+  shield: 'armour.shield',
+  shields: 'armour.shield',
+  focus: 'armour.focus',
+  foci: 'armour.focus',
+  focuses: 'armour.focus',
+  buckler: 'armour.buckler',
+  bucklers: 'armour.buckler',
+  quiver: 'armour.quiver',
+  quivers: 'armour.quiver',
+  amulet: 'accessory.amulet',
+  amulets: 'accessory.amulet',
+  ring: 'accessory.ring',
+  rings: 'accessory.ring',
+  belt: 'accessory.belt',
+  belts: 'accessory.belt',
+  bow: 'weapon.bow',
+  bows: 'weapon.bow',
+  crossbow: 'weapon.crossbow',
+  crossbows: 'weapon.crossbow',
+  quarterstaff: 'weapon.warstaff',
+  quarterstaves: 'weapon.warstaff',
+  warstaff: 'weapon.warstaff',
+  warstaves: 'weapon.warstaff',
+  spear: 'weapon.spear',
+  spears: 'weapon.spear',
+  'one hand mace': 'weapon.onemace',
+  'one hand maces': 'weapon.onemace',
+  'one-hand mace': 'weapon.onemace',
+  'one-handed mace': 'weapon.onemace',
+  'two hand mace': 'weapon.twomace',
+  'two hand maces': 'weapon.twomace',
+  'two-hand mace': 'weapon.twomace',
+  'two-handed mace': 'weapon.twomace',
+  wand: 'weapon.wand',
+  wands: 'weapon.wand',
+  staff: 'weapon.staff',
+  staves: 'weapon.staff',
+  sceptre: 'weapon.sceptre',
+  sceptres: 'weapon.sceptre',
+  flail: 'weapon.flail',
+  flails: 'weapon.flail',
+  'one hand sword': 'weapon.onesword',
+  'one hand swords': 'weapon.onesword',
+  'one-hand sword': 'weapon.onesword',
+  'one-handed sword': 'weapon.onesword',
+  'two hand sword': 'weapon.twosword',
+  'two hand swords': 'weapon.twosword',
+  'two-hand sword': 'weapon.twosword',
+  'two-handed sword': 'weapon.twosword',
+  'one hand axe': 'weapon.oneaxe',
+  'one hand axes': 'weapon.oneaxe',
+  'one-hand axe': 'weapon.oneaxe',
+  'one-handed axe': 'weapon.oneaxe',
+  'two hand axe': 'weapon.twoaxe',
+  'two hand axes': 'weapon.twoaxe',
+  'two-hand axe': 'weapon.twoaxe',
+  'two-handed axe': 'weapon.twoaxe',
+  dagger: 'weapon.dagger',
+  daggers: 'weapon.dagger',
+  claw: 'weapon.claw',
+  claws: 'weapon.claw',
+  talisman: 'weapon.talisman',
+  talismans: 'weapon.talisman',
+  trap: 'weapon.trap',
+  traps: 'weapon.trap',
+  'trap tool': 'weapon.trap',
+  'trap tools': 'weapon.trap',
+};
+
+function normalizeCategoryLookupKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+function singularizeCategoryKey(key: string): string {
+  if (key.endsWith('staves')) return `${key.slice(0, -6)}staff`;
+  if (key.endsWith('foci')) return `${key.slice(0, -4)}focus`;
+  if (key.endsWith('ies') && key.length > 4) return `${key.slice(0, -3)}y`;
+  if (key.endsWith('ses') || key.endsWith('xes') || key.endsWith('ches') || key.endsWith('shes')) {
+    return key.slice(0, -2);
+  }
+  if (key.endsWith('s') && !key.endsWith('ss') && key.length > 3) {
+    return key.slice(0, -1);
+  }
+  return key;
+}
+
+export interface TradeCategorySlugIndex {
+  byIdLower: Map<string, string>;
+  byNormalizedLabel: Map<string, string>;
+  bySingularLabel: Map<string, string>;
+}
+
+const tradeSlugIndexCache = new WeakMap<readonly { id: string; text: string }[], TradeCategorySlugIndex>();
+
+/**
+ * Builds (and caches per array reference) an O(1) lookup index over official
+ * `/api/trade2/data/filters` `type_filters.category` options (`{ id, text }`).
+ */
+export function buildTradeCategorySlugIndex(
+  cachedTradeCategories?: ReadonlyArray<{ id: string; text: string }>
+): TradeCategorySlugIndex {
+  if (cachedTradeCategories) {
+    const cached = tradeSlugIndexCache.get(cachedTradeCategories);
+    if (cached) return cached;
+  }
+
+  const byIdLower = new Map<string, string>();
+  const byNormalizedLabel = new Map<string, string>();
+  const bySingularLabel = new Map<string, string>();
+
+  if (cachedTradeCategories) {
+    for (const opt of cachedTradeCategories) {
+      const id = opt?.id?.trim();
+      const text = opt?.text?.trim();
+      if (!id) continue;
+      byIdLower.set(id.toLowerCase(), id);
+      if (text) {
+        const norm = normalizeCategoryLookupKey(text);
+        if (norm && !byNormalizedLabel.has(norm)) {
+          byNormalizedLabel.set(norm, id);
+        }
+        const singular = singularizeCategoryKey(norm);
+        if (singular && !bySingularLabel.has(singular)) {
+          bySingularLabel.set(singular, id);
+        }
+        // Also normalize "One-Handed X" <-> "One Hand X" and "Two-Handed X" <-> "Two Hand X"
+        const handNorm = norm
+          .replace(/\bone handed\b/g, 'one hand')
+          .replace(/\btwo handed\b/g, 'two hand');
+        if (handNorm !== norm) {
+          if (!byNormalizedLabel.has(handNorm)) byNormalizedLabel.set(handNorm, id);
+          const handSingular = singularizeCategoryKey(handNorm);
+          if (handSingular && !bySingularLabel.has(handSingular)) {
+            bySingularLabel.set(handSingular, id);
+          }
+        }
+      }
+    }
+  }
+
+  const built: TradeCategorySlugIndex = { byIdLower, byNormalizedLabel, bySingularLabel };
+  if (cachedTradeCategories) {
+    tradeSlugIndexCache.set(cachedTradeCategories, built);
+  }
+  return built;
+}
+
+/**
+ * O(1) resolution of a category (or raw class name) to its official PoE 2 Trade API
+ * `type_filters.category.option` slug:
+ *  1. Exact ID or case-insensitive / singular-plural label match against live cached
+ *     `/api/trade2/data/filters` options (handles Patch 1.0 Traps & any new class automatically).
+ *  2. Category's pre-resolved `tradeCategorySlug` (if present).
+ *  3. Static PoE 2 alias dictionary & built-in category ID fallback.
+ */
+export function resolveTradeCategorySlug(
+  categoryOrName: string | Pick<ItemCategoryMeta, 'id' | 'label' | 'itemClass' | 'tradeCategorySlug'>,
+  cachedTradeCategories?: ReadonlyArray<{ id: string; text: string }>
+): string {
+  const index = buildTradeCategorySlugIndex(cachedTradeCategories);
+
+  const lookupInLiveIndex = (candidate?: string): string | undefined => {
+    if (!candidate || !candidate.trim()) return undefined;
+    const trimmed = candidate.trim();
+    const byId = index.byIdLower.get(trimmed.toLowerCase());
+    if (byId) return byId;
+
+    const norm = normalizeCategoryLookupKey(trimmed)
+      .replace(/\bone handed\b/g, 'one hand')
+      .replace(/\btwo handed\b/g, 'two hand');
+    const exact = index.byNormalizedLabel.get(norm);
+    if (exact) return exact;
+
+    const singular = singularizeCategoryKey(norm);
+    return index.bySingularLabel.get(singular);
+  };
+
+  if (typeof categoryOrName === 'string') {
+    const liveHit = lookupInLiveIndex(categoryOrName);
+    if (liveHit) return liveHit;
+
+    const norm = normalizeCategoryLookupKey(categoryOrName);
+    const aliasHit =
+      STATIC_CATEGORY_SLUG_ALIASES[norm] ??
+      STATIC_CATEGORY_SLUG_ALIASES[singularizeCategoryKey(norm)];
+    if (aliasHit) {
+      return index.byIdLower.get(aliasHit.toLowerCase()) ?? aliasHit;
+    }
+    return categoryOrName.trim();
+  }
+
+  // Object form: try live Trade filters against explicit slug, itemClass, label, and id
+  const liveFromSlug = lookupInLiveIndex(categoryOrName.tradeCategorySlug);
+  if (liveFromSlug) return liveFromSlug;
+
+  const liveFromItemClass = lookupInLiveIndex(categoryOrName.itemClass);
+  if (liveFromItemClass) return liveFromItemClass;
+
+  const liveFromLabel = lookupInLiveIndex(categoryOrName.label);
+  if (liveFromLabel) return liveFromLabel;
+
+  const liveFromId = lookupInLiveIndex(categoryOrName.id);
+  if (liveFromId) return liveFromId;
+
+  if (categoryOrName.tradeCategorySlug && categoryOrName.tradeCategorySlug.trim()) {
+    return categoryOrName.tradeCategorySlug.trim();
+  }
+
+  for (const raw of [categoryOrName.itemClass, categoryOrName.label]) {
+    if (!raw) continue;
+    const norm = normalizeCategoryLookupKey(raw);
+    const aliasHit =
+      STATIC_CATEGORY_SLUG_ALIASES[norm] ??
+      STATIC_CATEGORY_SLUG_ALIASES[singularizeCategoryKey(norm)];
+    if (aliasHit) return aliasHit;
+  }
+
+  return categoryOrName.id;
 }

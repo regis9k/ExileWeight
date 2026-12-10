@@ -254,7 +254,7 @@ const DEFAULT_META_SCOPE_LIST = [
   'accessory.ring',
   'accessory.belt',
 ];
-const VALID_META_CATEGORY_SET = new Set<string>(POE2_CATEGORIES.map((c) => c.id));
+const VALID_CATEGORY_ID_RE = /^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/i;
 const VALID_META_SECTION_SET = new Set<MetaPresetSection>([
   'pseudo',
   'base',
@@ -272,9 +272,10 @@ export function normalizeSavedMetaConfig(
   const gearScopeCategories = Array.isArray(raw.gearScopeCategories)
     ? Array.from(
         new Set(
-          raw.gearScopeCategories.filter(
-            (id): id is string => typeof id === 'string' && VALID_META_CATEGORY_SET.has(id)
-          )
+          raw.gearScopeCategories
+            .filter((id): id is string => typeof id === 'string')
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0 && id.length <= 64 && VALID_CATEGORY_ID_RE.test(id))
         )
       )
     : [...DEFAULT_META_SCOPE_LIST];
