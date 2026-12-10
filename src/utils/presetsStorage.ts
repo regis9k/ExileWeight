@@ -1,10 +1,16 @@
 import {
   BackupPayload,
+  ConcreteDefenseSubtype,
   CustomEssenceMod,
   ManualStatMappings,
+  MetaAutoHolisticArmour,
+  MetaAutoHolisticWeapon,
+  MetaModMode,
+  MetaPresetSection,
   ModDefinition,
   PresetFolder,
   QuickTradeFilters,
+  SavedMetaPresetConfig,
   SavedPreset,
   SavedUniqueConfig,
   ThresholdSettings,
@@ -226,6 +232,170 @@ export function normalizeSavedUniqueConfig(
   };
 }
 
+const ALL_CONCRETE_DEFENSE_LIST: ConcreteDefenseSubtype[] = [
+  'str',
+  'dex',
+  'int',
+  'str_dex',
+  'str_int',
+  'dex_int',
+];
+const VALID_CONCRETE_DEFENSE_SET = new Set<ConcreteDefenseSubtype>(ALL_CONCRETE_DEFENSE_LIST);
+const DEFAULT_META_SCOPE_LIST = [
+  'armour.chest',
+  'armour.helmet',
+  'armour.gloves',
+  'armour.boots',
+  'accessory.amulet',
+  'accessory.ring',
+  'accessory.belt',
+];
+const VALID_META_CATEGORY_SET = new Set<string>(POE2_CATEGORIES.map((c) => c.id));
+const VALID_META_SECTION_SET = new Set<MetaPresetSection>([
+  'pseudo',
+  'base',
+  'desecrated',
+  'essence',
+  'corrupted',
+]);
+const VALID_META_AUTO_WEAPON_SET = new Set<MetaAutoHolisticWeapon>(['off', 'pdps', 'edps', 'dps']);
+
+export function normalizeSavedMetaConfig(
+  raw?: Partial<SavedMetaPresetConfig> | null
+): SavedMetaPresetConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+
+  const gearScopeCategories = Array.isArray(raw.gearScopeCategories)
+    ? Array.from(
+        new Set(
+          raw.gearScopeCategories.filter(
+            (id): id is string => typeof id === 'string' && VALID_META_CATEGORY_SET.has(id)
+          )
+        )
+      )
+    : [...DEFAULT_META_SCOPE_LIST];
+
+  const rawDef = Array.isArray(raw.defenseBases)
+    ? Array.from(
+        new Set(
+          raw.defenseBases.filter((d): d is ConcreteDefenseSubtype =>
+            VALID_CONCRETE_DEFENSE_SET.has(d as ConcreteDefenseSubtype)
+          )
+        )
+      )
+    : [];
+  const defenseBases: ConcreteDefenseSubtype[] =
+    rawDef.length === 0 ? [...ALL_CONCRETE_DEFENSE_LIST] : rawDef;
+
+  const maxIlvl =
+    typeof raw.maxIlvl === 'number' && Number.isFinite(raw.maxIlvl)
+      ? Math.max(1, Math.min(85, Math.round(raw.maxIlvl)))
+      : DEFAULT_MAX_ILVL;
+
+  const autoHolisticArmour: MetaAutoHolisticArmour =
+    raw.autoHolisticArmour === 'on' ? 'on' : 'off';
+
+  const autoHolisticWeapon: MetaAutoHolisticWeapon = VALID_META_AUTO_WEAPON_SET.has(
+    raw.autoHolisticWeapon as MetaAutoHolisticWeapon
+  )
+    ? (raw.autoHolisticWeapon as MetaAutoHolisticWeapon)
+    : 'off';
+
+  const seenKeys = new Set<string>();
+  const selectedMods: SavedMetaPresetConfig['selectedMods'] = [];
+  if (Array.isArray(raw.selectedMods)) {
+    for (const item of raw.selectedMods) {
+      if (!item || typeof item !== 'object') continue;
+      const section: MetaPresetSection | null =
+        typeof item.section === 'string' &&
+        VALID_META_SECTION_SET.has(item.section as MetaPresetSection)
+          ? (item.section as MetaPresetSection)
+          : typeof item.poolKey === 'string' && item.poolKey.includes('::')
+            ? (() => {
+                const candidate = item.poolKey.split('::')[0] as MetaPresetSection;
+                return VALID_META_SECTION_SET.has(candidate) ? candidate : null;
+              })()
+            : null;
+      if (!section) continue;
+      const poolKey = typeof item.poolKey === 'string' ? item.poolKey.trim() : '';
+      if (!poolKey || seenKeys.has(poolKey)) continue;
+      seenKeys.add(poolKey);
+      const text =
+        typeof item.text === 'string' && item.text.trim()
+          ? item.text.trim()
+          : poolKey.split('::').slice(1).join('::');
+      const mult =
+        typeof item.multiplier === 'number' && Number.isFinite(item.multiplier) && item.multiplier >= 0
+          ? item.multiplier
+          : 1.0;
+      const mode: MetaModMode = item.mode === 'not' ? 'not' : 'weighted';
+      selectedMods.push({
+        poolKey,
+        section,
+        text,
+        multiplier: mult,
+        mode,
+      });
+    }
+  }
+
+  return {
+    gearScopeCategories,
+    defenseBases,
+    maxIlvl,
+    autoHolisticArmour,
+    autoHolisticWeapon,
+    selectedMods,
+  };
+}
+
+function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number): SavedPreset {
+  const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
+  const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
+  const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
+  const cleanMeta = normalizeSavedMetaConfig(preset.metaConfig);
+
+  const isMeta = (preset.presetType === 'meta' || preset.itemMode === 'meta') && Boolean(cleanMeta);
+  const isUnique = !isMeta && preset.itemMode === 'unique' && Boolean(cleanUnique);
+
+  const modeFields: Pick<SavedPreset, 'presetType' | 'itemMode' | 'uniqueConfig' | 'metaConfig'> =
+    isMeta
+      ? {
+          presetType: 'meta',
+          itemMode: 'meta',
+          metaConfig: cleanMeta,
+          uniqueConfig: undefined,
+        }
+      : isUnique
+        ? {
+            presetType: 'unique',
+            itemMode: 'unique',
+            uniqueConfig: cleanUnique,
+            metaConfig: undefined,
+          }
+        : {
+            presetType: undefined,
+            itemMode: undefined,
+            uniqueConfig: undefined,
+            metaConfig: undefined,
+          };
+
+  return {
+    ...preset,
+    note: normalizePresetNote(preset.note),
+    baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
+    order:
+      typeof preset.order === 'number' && Number.isFinite(preset.order)
+        ? preset.order
+        : fallbackOrder,
+    selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
+    ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
+    ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
+    ...modeFields,
+    filters: normalizeQuickTradeFilters(preset.filters),
+  };
+}
+
 function safeReadJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -391,25 +561,7 @@ export function loadInitialFoldersAndPresets(
   return {
     folders: Array.isArray(parsedFolders) ? normalizeFolders(parsedFolders) : [],
     presets: Array.isArray(parsedPresets)
-      ? parsedPresets.map((preset, idx) => {
-          const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
-          const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
-          const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
-          const itemMode: 'rare' | 'unique' | undefined =
-            preset.itemMode === 'unique' && cleanUnique ? 'unique' : undefined;
-          return {
-            ...preset,
-            note: normalizePresetNote(preset.note),
-            baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
-            order:
-              typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
-            selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
-            ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
-            ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
-            ...(itemMode ? { itemMode, uniqueConfig: cleanUnique } : { itemMode: undefined, uniqueConfig: undefined }),
-            filters: normalizeQuickTradeFilters(preset.filters),
-          };
-        })
+      ? parsedPresets.map((preset, idx) => normalizeSavedPresetRecord(preset, idx))
       : [],
     seededFirstVisit: false,
   };
@@ -442,24 +594,7 @@ export function saveFolders(folders: PresetFolder[]): void {
 export function loadPresets(): SavedPreset[] {
   const stored = safeReadJson<SavedPreset[]>(PRESETS_KEY, []);
   if (!Array.isArray(stored)) return [];
-  return stored.map((preset, idx) => {
-    const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
-    const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
-    const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
-    const itemMode: 'rare' | 'unique' | undefined =
-      preset.itemMode === 'unique' && cleanUnique ? 'unique' : undefined;
-    return {
-      ...preset,
-      note: normalizePresetNote(preset.note),
-      baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
-      order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
-      selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
-      ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
-      ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
-      ...(itemMode ? { itemMode, uniqueConfig: cleanUnique } : { itemMode: undefined, uniqueConfig: undefined }),
-      filters: normalizeQuickTradeFilters(preset.filters),
-    };
-  });
+  return stored.map((preset, idx) => normalizeSavedPresetRecord(preset, idx));
 }
 
 export function savePresets(presets: SavedPreset[]): void {
@@ -712,24 +847,7 @@ export function parseBackupJson(rawText: string): BackupPayload {
     schemaVersion: typeof candidate.schemaVersion === 'number' ? candidate.schemaVersion : 1,
     exportedAt: typeof candidate.exportedAt === 'string' ? candidate.exportedAt : new Date().toISOString(),
     folders: normalizedFolders,
-    presets: candidate.presets.map((preset, idx) => {
-      const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
-      const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
-      const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
-      const itemMode: 'rare' | 'unique' | undefined =
-        preset.itemMode === 'unique' && cleanUnique ? 'unique' : undefined;
-      return {
-        ...preset,
-        note: normalizePresetNote(preset.note),
-        baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
-        ...(itemMode ? { itemMode, uniqueConfig: cleanUnique } : { itemMode: undefined, uniqueConfig: undefined }),
-        order: typeof preset.order === 'number' && Number.isFinite(preset.order) ? preset.order : idx,
-        selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
-        ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
-        ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
-        filters: normalizeQuickTradeFilters(preset.filters),
-      };
-    }),
+    presets: candidate.presets.map((preset, idx) => normalizeSavedPresetRecord(preset, idx)),
     manualMappings:
       candidate.manualMappings && typeof candidate.manualMappings === 'object'
         ? candidate.manualMappings
@@ -833,19 +951,12 @@ export function mergeImportedBackup(
     const nextOrder = nextOrderByFolder.get(bucketKey) ?? 0;
     nextOrderByFolder.set(bucketKey, nextOrder + 1);
 
-    const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
-    const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
+    const normalized = normalizeSavedPresetRecord(preset, nextOrder);
     return {
-      ...preset,
+      ...normalized,
       id: nextId,
-      note: normalizePresetNote(preset.note),
       folderId: remappedFolderId,
-      baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
       order: nextOrder,
-      selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
-      ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
-      ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
-      filters: normalizeQuickTradeFilters(preset.filters),
     };
   });
 

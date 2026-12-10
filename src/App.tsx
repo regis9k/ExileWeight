@@ -25,6 +25,7 @@ import { createStarterDatabase } from './data/starterDataset';
 import {
   AppItemMode,
   BackupPayload,
+  ConcreteDefenseSubtype,
   CountGroupMins,
   CustomEssenceMod,
   DefenseSubtype,
@@ -33,12 +34,16 @@ import {
   HolisticTargetState,
   ItemCategoryMeta,
   ManualStatMappings,
+  MetaAutoHolisticArmour,
+  MetaAutoHolisticWeapon,
   ModDatabase,
   ModDefinition,
   PresetFolder,
   QuickTradeFilters,
+  SavedMetaPresetConfig,
   SavedPreset,
   SavedUniqueConfig,
+  SelectedMetaModConfig,
   SelectedModConfig,
   SelectedUniqueStatConfig,
   ThresholdSettings,
@@ -190,12 +195,25 @@ import {
   resolveUniqueStatTradeId,
 } from './utils/uniqueParser';
 import { generateDefaultPresetMeta } from './utils/presetMetaGenerator';
+import {
+  ALL_CONCRETE_DEFENSE_BASES,
+  DEFAULT_META_CORE_CATEGORIES,
+  AggregatedMetaModPool,
+  aggregateMetaModPool,
+  computeMetaSlotCoverage,
+  formatDefenseBasesSummary,
+  isAllDefenseBasesSelected,
+  projectMetaPresetToSlot,
+} from './utils/metaPresetEngine';
 import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
 import { BaseTypeDropdown } from './components/BaseTypeDropdown';
 import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
 import { HolisticTargetBar } from './components/HolisticTargetBar';
 import { ImportBackupModal } from './components/ImportBackupModal';
+import { MetaPresetSidebar } from './components/MetaPresetSidebar';
+import { MetaTopRow1Controls, MetaTopSubRows } from './components/MetaTopControls';
+import { MetaWorkspace } from './components/MetaWorkspace';
 import { ModListSections } from './components/ModListSections';
 import { PasteItemModal } from './components/PasteItemModal';
 import { PresetsSidebar } from './components/PresetsSidebar';
@@ -334,6 +352,24 @@ export default function App() {
     rarity: 'unique',
   }));
   const uniqueNameIndexRef = useRef<Map<string, UniqueItemRecord>>(new Map());
+
+  // Meta-Preset (Build Mod Pool) Mode State (isolated from Rare / Craft & Unique working state)
+  const [metaGearScopeCategories, setMetaGearScopeCategories] = useState<string[]>(() => [
+    ...DEFAULT_META_CORE_CATEGORIES,
+  ]);
+  const [metaDefenseBases, setMetaDefenseBases] = useState<ConcreteDefenseSubtype[]>(() => [
+    ...ALL_CONCRETE_DEFENSE_BASES,
+  ]);
+  const [metaMaxIlvl, setMetaMaxIlvl] = useState<number>(DEFAULT_MAX_ILVL);
+  const [metaSearchQuery, setMetaSearchQuery] = useState<string>('');
+  const [metaAutoHolisticArmour, setMetaAutoHolisticArmour] =
+    useState<MetaAutoHolisticArmour>('off');
+  const [metaAutoHolisticWeapon, setMetaAutoHolisticWeapon] =
+    useState<MetaAutoHolisticWeapon>('off');
+  const [metaSelectedMods, setMetaSelectedMods] = useState<SelectedMetaModConfig[]>([]);
+  const [metaEssenceExclusiveOnly, setMetaEssenceExclusiveOnly] = useState<boolean>(false);
+  const [activeMetaPresetName, setActiveMetaPresetName] = useState<string | null>(null);
+  const aggregatedMetaPoolRef = useRef<AggregatedMetaModPool | null>(null);
 
   // Presets & Folders State
   const [folders, setFolders] = useState<PresetFolder[]>(() => initialBootstrap.folders);
@@ -607,6 +643,22 @@ export default function App() {
   // Apply pending shared setup once database hydration / first-visit auto-fetch finishes
   useEffect(() => {
     if (!dbHydrated || !pendingSharedSetup) return;
+
+    if (pendingSharedSetup.itemMode === 'meta' && pendingSharedSetup.metaConfig) {
+      const cfg = pendingSharedSetup.metaConfig;
+      setItemMode('meta');
+      setMetaGearScopeCategories(cfg.gearScopeCategories);
+      setMetaDefenseBases(cfg.defenseBases);
+      setMetaMaxIlvl(cfg.maxIlvl);
+      setMetaAutoHolisticArmour(cfg.autoHolisticArmour);
+      setMetaAutoHolisticWeapon(cfg.autoHolisticWeapon);
+      setMetaSelectedMods(cfg.selectedMods);
+      setMetaSearchQuery('');
+      setActiveMetaPresetName(null);
+      setSharedSetupBannerVisible(true);
+      setPendingSharedSetup(null);
+      return;
+    }
 
     if (pendingSharedSetup.itemMode === 'unique' && pendingSharedSetup.uniqueConfig) {
       const cfg = pendingSharedSetup.uniqueConfig;
@@ -1486,6 +1538,90 @@ export default function App() {
     ]
   );
 
+  // === META-PRESET (BUILD MOD POOL) MEMOIZED ENGINE ===
+  // CRITICAL: aggregatedMetaPool MUST NEVER depend on metaSelectedMods so row clicks stay < 2ms
+  const aggregatedMetaPool = useMemo(
+    () =>
+      aggregateMetaModPool({
+        gearScopeCategories: metaGearScopeCategories,
+        defenseBases: metaDefenseBases,
+        maxIlvl: metaMaxIlvl,
+        database,
+        customMods,
+        essenceExclusiveOnly: metaEssenceExclusiveOnly,
+        statIndex: statLookupIndex,
+      }),
+    [
+      metaGearScopeCategories,
+      metaDefenseBases,
+      metaMaxIlvl,
+      database,
+      customMods,
+      metaEssenceExclusiveOnly,
+      statLookupIndex,
+    ]
+  );
+  aggregatedMetaPoolRef.current = aggregatedMetaPool;
+
+  const metaSelectedMap = useMemo(() => {
+    const map = new Map<string, SelectedMetaModConfig>();
+    for (const sel of metaSelectedMods) {
+      map.set(sel.poolKey, sel);
+    }
+    return map;
+  }, [metaSelectedMods]);
+
+  const metaCounts = useMemo(() => {
+    let weightedCount = 0;
+    let notCount = 0;
+    for (const sel of metaSelectedMods) {
+      if (sel.mode === 'not') notCount += 1;
+      else weightedCount += 1;
+    }
+    return { weightedCount, notCount };
+  }, [metaSelectedMods]);
+
+  const metaSlotCoverage = useMemo(
+    () =>
+      computeMetaSlotCoverage({
+        gearScopeCategories: metaGearScopeCategories,
+        selectedMods: metaSelectedMods,
+        slotKeysByCategory: aggregatedMetaPool.slotKeysByCategory,
+        categories: database.categories,
+      }),
+    [
+      metaGearScopeCategories,
+      metaSelectedMods,
+      aggregatedMetaPool.slotKeysByCategory,
+      database.categories,
+    ]
+  );
+
+  const currentMetaConfig = useMemo<SavedMetaPresetConfig>(
+    () => ({
+      gearScopeCategories: [...metaGearScopeCategories],
+      defenseBases: [...metaDefenseBases],
+      maxIlvl: metaMaxIlvl,
+      autoHolisticArmour: metaAutoHolisticArmour,
+      autoHolisticWeapon: metaAutoHolisticWeapon,
+      selectedMods: metaSelectedMods.map((m) => ({
+        poolKey: m.poolKey,
+        section: m.section,
+        text: m.text,
+        multiplier: m.multiplier,
+        mode: m.mode,
+      })),
+    }),
+    [
+      metaGearScopeCategories,
+      metaDefenseBases,
+      metaMaxIlvl,
+      metaAutoHolisticArmour,
+      metaAutoHolisticWeapon,
+      metaSelectedMods,
+    ]
+  );
+
   // Smart Default Preset Name & Note (computed ONLY when opening Save Preset modal for a new preset)
   const defaultPresetMeta = useMemo(() => {
     if (presetModalState?.mode !== 'create') {
@@ -1528,6 +1664,7 @@ export default function App() {
       uniqueVaalMods: resolvedUniqueVaal,
       uniqueVaalCountGroupMins,
       uniquePerfectionPct,
+      metaConfig: currentMetaConfig,
       filters: itemMode === 'unique' ? uniqueQuickFilters : effectiveQuickFilters,
     });
   }, [
@@ -1549,6 +1686,7 @@ export default function App() {
     uniqueVaalMods,
     uniqueVaalCountGroupMins,
     uniquePerfectionPct,
+    currentMetaConfig,
     uniqueQuickFilters,
     effectiveQuickFilters,
   ]);
@@ -2109,6 +2247,206 @@ export default function App() {
     }));
   }, []);
 
+  // === META-PRESET (BUILD MOD POOL) HANDLERS ===
+  // Stable callbacks using aggregatedMetaPoolRef so clicking a row never re-renders sibling rows
+  const handleToggleMetaMod = useCallback((poolKey: string) => {
+    setMetaSelectedMods((prev) => {
+      if (prev.some((m) => m.poolKey === poolKey)) {
+        return prev.filter((m) => m.poolKey !== poolKey);
+      }
+      const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
+      if (!entry) return prev;
+      return [
+        ...prev,
+        {
+          poolKey: entry.poolKey,
+          section: entry.section,
+          text: entry.text,
+          multiplier: 1.0,
+          mode: 'weighted',
+        },
+      ];
+    });
+  }, []);
+
+  const handleMetaMultiplierChange = useCallback((poolKey: string, rawValue: string) => {
+    const parsed = Number(rawValue);
+    const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+    setMetaSelectedMods((prev) => {
+      if (prev.some((m) => m.poolKey === poolKey)) {
+        return prev.map((m) =>
+          m.poolKey === poolKey
+            ? { ...m, multiplier: numeric, rawMultiplier: rawValue }
+            : m
+        );
+      }
+      const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
+      if (!entry) return prev;
+      return [
+        ...prev,
+        {
+          poolKey: entry.poolKey,
+          section: entry.section,
+          text: entry.text,
+          multiplier: numeric,
+          rawMultiplier: rawValue,
+          mode: 'weighted',
+        },
+      ];
+    });
+  }, []);
+
+  const handleToggleMetaNotMode = useCallback((poolKey: string) => {
+    setMetaSelectedMods((prev) => {
+      if (prev.some((m) => m.poolKey === poolKey)) {
+        return prev.map((m) =>
+          m.poolKey === poolKey
+            ? { ...m, mode: m.mode === 'not' ? 'weighted' : 'not' }
+            : m
+        );
+      }
+      const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
+      if (!entry) return prev;
+      return [
+        ...prev,
+        {
+          poolKey: entry.poolKey,
+          section: entry.section,
+          text: entry.text,
+          multiplier: 1.0,
+          mode: 'not',
+        },
+      ];
+    });
+  }, []);
+
+  const handleRemoveMetaMod = useCallback((poolKey: string) => {
+    setMetaSelectedMods((prev) => prev.filter((m) => m.poolKey !== poolKey));
+  }, []);
+
+  const handleClearAllMetaMods = useCallback(() => {
+    setMetaSelectedMods([]);
+  }, []);
+
+  const handleToggleMetaDefenseBase = useCallback((base: ConcreteDefenseSubtype) => {
+    setMetaDefenseBases((prev) => {
+      if (isAllDefenseBasesSelected(prev)) {
+        return [base];
+      }
+      if (prev.includes(base)) {
+        const next = prev.filter((b) => b !== base);
+        return next.length === 0 ? [...ALL_CONCRETE_DEFENSE_BASES] : next;
+      }
+      const next = ALL_CONCRETE_DEFENSE_BASES.filter((b) => b === base || prev.includes(b));
+      return next;
+    });
+  }, []);
+
+  const handleSelectAllMetaDefenseBases = useCallback(() => {
+    setMetaDefenseBases([...ALL_CONCRETE_DEFENSE_BASES]);
+  }, []);
+
+  const handleToggleMetaGearScope = useCallback((catId: string) => {
+    setMetaGearScopeCategories((prev) =>
+      prev.includes(catId) ? prev.filter((id) => id !== catId) : [...prev, catId]
+    );
+  }, []);
+
+  const showTransientToast = useCallback((message: string, durationMs = 3500) => {
+    setShareToastMessage(message);
+    window.setTimeout(() => {
+      setShareToastMessage((curr) => (curr === message ? null : curr));
+    }, durationMs);
+  }, []);
+
+  const applyMetaConfigToSlot = useCallback(
+    (metaConfig: SavedMetaPresetConfig, targetCategoryId: string, presetName?: string) => {
+      const projected = projectMetaPresetToSlot({
+        metaConfig,
+        metaPresetName: presetName,
+        targetCategoryId,
+        currentCategoryId: categoryId,
+        currentDefenseSubtype: defenseSubtype,
+        currentBaseType: baseType,
+        currentHolisticTarget: holisticTarget,
+        rareMaxIlvl: maxIlvl,
+        database,
+        customMods,
+        statIndex: statLookupIndex,
+      });
+
+      setItemMode('rare');
+      setCategoryId(projected.categoryId);
+      setDefenseSubtype(projected.defenseSubtype);
+      setBaseType(projected.baseType);
+      setSelectedMods(projected.selectedMods);
+      setCountGroupMins({});
+      setHolisticTarget(projected.holisticTarget);
+      setQuickFilters((prev) => ({
+        ...prev,
+        sort: adaptSortOptionForContext(
+          prev.sort,
+          projected.categoryId,
+          projected.defenseSubtype
+        ),
+      }));
+      setSearchQuery('');
+      setSharedSetupBannerVisible(false);
+      showTransientToast(projected.toastMessage, 3500);
+    },
+    [
+      categoryId,
+      defenseSubtype,
+      baseType,
+      holisticTarget,
+      maxIlvl,
+      database,
+      customMods,
+      statLookupIndex,
+      showTransientToast,
+    ]
+  );
+
+  const handleApplyMetaPresetToSlot = useCallback(
+    (targetCategoryId: string) => {
+      applyMetaConfigToSlot(
+        currentMetaConfig,
+        targetCategoryId,
+        activeMetaPresetName ?? undefined
+      );
+    },
+    [applyMetaConfigToSlot, currentMetaConfig, activeMetaPresetName]
+  );
+
+  const handleApplySavedMetaPreset = useCallback(
+    (preset: SavedPreset) => {
+      if (!preset.metaConfig) return;
+      applyMetaConfigToSlot(preset.metaConfig, activeCategory.id, preset.name);
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setSidebarOpen(false);
+      }
+    },
+    [applyMetaConfigToSlot, activeCategory.id]
+  );
+
+  const handleEditSavedMetaPreset = useCallback((preset: SavedPreset) => {
+    if (!preset.metaConfig) return;
+    const cfg = preset.metaConfig;
+    setItemMode('meta');
+    setMetaGearScopeCategories([...cfg.gearScopeCategories]);
+    setMetaDefenseBases([...cfg.defenseBases]);
+    setMetaMaxIlvl(cfg.maxIlvl);
+    setMetaAutoHolisticArmour(cfg.autoHolisticArmour);
+    setMetaAutoHolisticWeapon(cfg.autoHolisticWeapon);
+    setMetaSelectedMods(cfg.selectedMods.map((m) => ({ ...m })));
+    setMetaSearchQuery('');
+    setActiveMetaPresetName(preset.name);
+    setSharedSetupBannerVisible(false);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
   const handleOpenAddCustomModModal = useCallback(() => {
     setAddCustomModModalOpen(true);
   }, []);
@@ -2430,6 +2768,7 @@ export default function App() {
   const handleSavePreset = (name: string, folderId: string | null, note: string = '') => {
     const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
+    const isSavingMeta = itemMode === 'meta';
     const uniqueConfig = itemMode === 'unique' ? buildCurrentUniqueConfig() : undefined;
     const isSavingUnique = itemMode === 'unique' && Boolean(uniqueConfig);
 
@@ -2438,7 +2777,7 @@ export default function App() {
       activeCountMins[info.group] = info.effectiveMin;
     }
 
-    const newPreset: SavedPreset = isSavingUnique
+    const newPreset: SavedPreset = isSavingMeta
       ? {
           id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name,
@@ -2447,41 +2786,66 @@ export default function App() {
           order: 0,
           createdAt: now,
           updatedAt: now,
-          itemMode: 'unique',
-          uniqueConfig,
-          categoryId: uniqueActiveCategory.id,
+          presetType: 'meta',
+          itemMode: 'meta',
+          metaConfig: currentMetaConfig,
+          categoryId: currentMetaConfig.gearScopeCategories[0] ?? activeCategory.id,
           defenseSubtype: 'all',
-          baseType: activeUniqueBaseType || selectedUnique!.baseType,
-          maxIlvl: DEFAULT_MAX_ILVL,
-          selectedMods: uniqueConfig!.vaalMods ?? [],
-          threshold: {
-            targetMatchedMods: 1,
-            targetPerfectionPct: uniquePerfectionPct,
-            manualMinOverride: uniqueManualMinOverride,
-            isMinCleared: uniqueIsMinCleared,
-          },
-          filters: { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false },
-          tradeUrl,
-        }
-      : {
-          id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name,
-          note: cleanNote,
-          folderId,
-          order: 0,
-          createdAt: now,
-          updatedAt: now,
-          categoryId: activeCategory.id,
-          defenseSubtype,
-          baseType,
-          maxIlvl,
-          selectedMods: normalizeSavedSelectedMods(selectedMods),
-          ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
-          threshold: { ...thresholdSettings },
+          baseType: '',
+          maxIlvl: metaMaxIlvl,
+          selectedMods: [],
+          threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
           filters: { ...quickFilters },
-          ...(holisticTarget.mode !== 'off' ? { holisticTarget: { ...holisticTarget } } : {}),
-          tradeUrl,
-        };
+          tradeUrl: '',
+        }
+      : isSavingUnique
+        ? {
+            id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name,
+            note: cleanNote,
+            folderId,
+            order: 0,
+            createdAt: now,
+            updatedAt: now,
+            presetType: 'unique',
+            itemMode: 'unique',
+            uniqueConfig,
+            categoryId: uniqueActiveCategory.id,
+            defenseSubtype: 'all',
+            baseType: activeUniqueBaseType || selectedUnique!.baseType,
+            maxIlvl: DEFAULT_MAX_ILVL,
+            selectedMods: uniqueConfig!.vaalMods ?? [],
+            threshold: {
+              targetMatchedMods: 1,
+              targetPerfectionPct: uniquePerfectionPct,
+              manualMinOverride: uniqueManualMinOverride,
+              isMinCleared: uniqueIsMinCleared,
+            },
+            filters: { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false },
+            tradeUrl,
+          }
+        : {
+            id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name,
+            note: cleanNote,
+            folderId,
+            order: 0,
+            createdAt: now,
+            updatedAt: now,
+            categoryId: activeCategory.id,
+            defenseSubtype,
+            baseType,
+            maxIlvl,
+            selectedMods: normalizeSavedSelectedMods(selectedMods),
+            ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
+            threshold: { ...thresholdSettings },
+            filters: { ...quickFilters },
+            ...(holisticTarget.mode !== 'off' ? { holisticTarget: { ...holisticTarget } } : {}),
+            tradeUrl,
+          };
+    if (isSavingMeta) {
+      setActiveMetaPresetName(name);
+    }
     setPresets((prev) => {
       const existingInFolder = getPresetsInFolder(folderId, prev, folders);
       const shiftedOrderMap = new Map<string, number>();
@@ -2497,6 +2861,11 @@ export default function App() {
   };
 
   const handleLoadPreset = (preset: SavedPreset) => {
+    if ((preset.presetType === 'meta' || preset.itemMode === 'meta') && preset.metaConfig) {
+      handleEditSavedMetaPreset(preset);
+      return;
+    }
+
     if (preset.itemMode === 'unique' && preset.uniqueConfig) {
       const cfg = preset.uniqueConfig;
       const matchedUnique =
@@ -2644,6 +3013,7 @@ export default function App() {
     const trimmed = name.trim() || target.name;
     const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
+    const isSavingMeta = itemMode === 'meta';
     const uniqueConfig = itemMode === 'unique' ? buildCurrentUniqueConfig() : undefined;
     const isSavingUnique = itemMode === 'unique' && Boolean(uniqueConfig);
 
@@ -2654,48 +3024,73 @@ export default function App() {
     setPresets((prev) => {
       let next = prev.map((p) =>
         p.id === presetId
-          ? isSavingUnique
+          ? isSavingMeta
             ? {
                 ...p,
                 name: trimmed,
                 note: cleanNote,
                 updatedAt: now,
-                itemMode: 'unique' as const,
-                uniqueConfig,
-                categoryId: uniqueActiveCategory.id,
-                defenseSubtype: 'all' as const,
-                baseType: activeUniqueBaseType || selectedUnique!.baseType,
-                maxIlvl: DEFAULT_MAX_ILVL,
-                selectedMods: uniqueConfig!.vaalMods ?? [],
-                countGroupMins: undefined,
-                threshold: {
-                  targetMatchedMods: 1,
-                  targetPerfectionPct: uniquePerfectionPct,
-                  manualMinOverride: uniqueManualMinOverride,
-                  isMinCleared: uniqueIsMinCleared,
-                },
-                filters: { ...uniqueQuickFilters, rarity: 'unique' as const, openPrefix: false, openSuffix: false },
-                holisticTarget: undefined,
-                tradeUrl,
-              }
-            : {
-                ...p,
-                name: trimmed,
-                note: cleanNote,
-                updatedAt: now,
-                itemMode: undefined,
+                presetType: 'meta' as const,
+                itemMode: 'meta' as const,
+                metaConfig: currentMetaConfig,
                 uniqueConfig: undefined,
-                categoryId: activeCategory.id,
-                defenseSubtype,
-                baseType,
-                maxIlvl,
-                selectedMods: normalizeSavedSelectedMods(selectedMods),
-                countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
-                threshold: { ...thresholdSettings },
+                categoryId: currentMetaConfig.gearScopeCategories[0] ?? activeCategory.id,
+                defenseSubtype: 'all' as const,
+                baseType: '',
+                maxIlvl: metaMaxIlvl,
+                selectedMods: [],
+                countGroupMins: undefined,
+                threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
                 filters: { ...quickFilters },
-                holisticTarget: holisticTarget.mode !== 'off' ? { ...holisticTarget } : undefined,
-                tradeUrl,
+                holisticTarget: undefined,
+                tradeUrl: '',
               }
+            : isSavingUnique
+              ? {
+                  ...p,
+                  name: trimmed,
+                  note: cleanNote,
+                  updatedAt: now,
+                  presetType: 'unique' as const,
+                  itemMode: 'unique' as const,
+                  uniqueConfig,
+                  metaConfig: undefined,
+                  categoryId: uniqueActiveCategory.id,
+                  defenseSubtype: 'all' as const,
+                  baseType: activeUniqueBaseType || selectedUnique!.baseType,
+                  maxIlvl: DEFAULT_MAX_ILVL,
+                  selectedMods: uniqueConfig!.vaalMods ?? [],
+                  countGroupMins: undefined,
+                  threshold: {
+                    targetMatchedMods: 1,
+                    targetPerfectionPct: uniquePerfectionPct,
+                    manualMinOverride: uniqueManualMinOverride,
+                    isMinCleared: uniqueIsMinCleared,
+                  },
+                  filters: { ...uniqueQuickFilters, rarity: 'unique' as const, openPrefix: false, openSuffix: false },
+                  holisticTarget: undefined,
+                  tradeUrl,
+                }
+              : {
+                  ...p,
+                  name: trimmed,
+                  note: cleanNote,
+                  updatedAt: now,
+                  presetType: undefined,
+                  itemMode: undefined,
+                  uniqueConfig: undefined,
+                  metaConfig: undefined,
+                  categoryId: activeCategory.id,
+                  defenseSubtype,
+                  baseType,
+                  maxIlvl,
+                  selectedMods: normalizeSavedSelectedMods(selectedMods),
+                  countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
+                  threshold: { ...thresholdSettings },
+                  filters: { ...quickFilters },
+                  holisticTarget: holisticTarget.mode !== 'off' ? { ...holisticTarget } : undefined,
+                  tradeUrl,
+                }
           : p
       );
       if ((target.folderId ?? null) !== (folderId ?? null)) {
@@ -2703,6 +3098,9 @@ export default function App() {
       }
       return next;
     });
+    if (isSavingMeta) {
+      setActiveMetaPresetName(trimmed);
+    }
     if (folderId) {
       setFolders((prev) => expandFolderAndAncestors(prev, folderId));
     }
@@ -2756,7 +3154,21 @@ export default function App() {
 
   const handleShareSetup = async () => {
     let hash: string;
-    if (itemMode === 'unique' && selectedUnique) {
+    if (itemMode === 'meta') {
+      hash = encodeSharedSetupToHash({
+        itemMode: 'meta',
+        metaConfig: currentMetaConfig,
+        categoryId: currentMetaConfig.gearScopeCategories[0] ?? activeCategory.id,
+        defenseSubtype: 'all',
+        baseType: '',
+        maxIlvl: metaMaxIlvl,
+        selectedMods: [],
+        categoryModById: new Map(),
+        manualMappings,
+        threshold: DEFAULT_THRESHOLD_SETTINGS,
+        filters: quickFilters,
+      });
+    } else if (itemMode === 'unique' && selectedUnique) {
       const uniqueConfig = buildCurrentUniqueConfig()!;
       const vaalModMap = new Map<string, ModDefinition>(
         uniqueCategoryVaalMods.map((m) => [m.id, m])
@@ -3002,6 +3414,7 @@ export default function App() {
           presets={presets}
           categories={database.categories}
           activeLeague={quickFilters.league}
+          activeRareCategoryLabel={activeCategory.label}
           backupStatus={backupStatus}
           onCloseMobile={() => setSidebarOpen(false)}
           onCollapseDesktop={() => setSidebarOpen(false)}
@@ -3012,6 +3425,8 @@ export default function App() {
           onMoveFolder={handleMoveFolder}
           onMovePreset={handleMovePreset}
           onLoadPreset={handleLoadPreset}
+          onApplyMetaPreset={handleApplySavedMetaPreset}
+          onEditMetaPreset={handleEditSavedMetaPreset}
           onEditPreset={(preset) => setPresetModalState({ mode: 'edit', preset })}
           onOverwritePreset={handleOpenOverwritePresetModal}
           onDuplicatePreset={handleDuplicatePreset}
@@ -3284,20 +3699,20 @@ export default function App() {
 
           {/* Center Scrollable Mod Builder Workspace */}
           <main className="flex-1 min-w-0 px-3 py-2.5 space-y-2.5">
-              {/* Top Item Selection Bar with Mode Switcher (`Rare / Craft` | `Unique`) */}
+              {/* Top Item Selection Bar with Mode Switcher (`Rare / Craft` | `Unique` | `Meta-Preset`) */}
               <section
                 aria-label="Item Selection Controls"
                 className="rounded-lg border border-[#272731] bg-[#131318] p-3 space-y-2.5"
               >
                 <div className="flex flex-col xl:flex-row xl:items-end gap-2.5">
-                  {/* Segmented Mode Switcher: Rare / Craft | Unique */}
+                  {/* Segmented Mode Switcher: Rare / Craft | Unique | Meta-Preset */}
                   <div className="shrink-0">
                     <span className="block text-xs text-[#b7b4aa] mb-1">Mode</span>
                     <div
                       role="group"
                       aria-label="Item Mode"
                       data-testid="item-mode-switcher"
-                      className="inline-grid grid-cols-2 p-0.5 h-[38px] rounded-md bg-[#0e0e13] border border-[#2a2a36]"
+                      className="inline-flex items-stretch p-0.5 h-[38px] rounded-md bg-[#0e0e13] border border-[#2a2a36]"
                     >
                       <button
                         type="button"
@@ -3317,13 +3732,26 @@ export default function App() {
                         data-testid="mode-btn-unique"
                         aria-pressed={itemMode === 'unique'}
                         onClick={() => setItemMode('unique')}
-                        className={`px-3 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`px-2.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
                           itemMode === 'unique'
                             ? 'bg-[#2a190e] text-[#f4b06b] border border-[#ea580c]/65 shadow-xs'
                             : 'text-[#8f8c83] hover:text-[#f4b06b] border border-transparent'
                         }`}
                       >
                         Unique
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mode-btn-meta"
+                        aria-pressed={itemMode === 'meta'}
+                        onClick={() => setItemMode('meta')}
+                        className={`px-2.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          itemMode === 'meta'
+                            ? 'bg-[#241a3d] text-[#ede9fe] border border-[#8b5cf6]/70 shadow-xs'
+                            : 'text-[#8f8c83] hover:text-[#ddd6fe] border border-transparent'
+                        }`}
+                      >
+                        Meta-Preset
                       </button>
                     </div>
                   </div>
@@ -3434,6 +3862,16 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+                  ) : itemMode === 'meta' ? (
+                    <MetaTopRow1Controls
+                      defenseBases={metaDefenseBases}
+                      maxIlvl={metaMaxIlvl}
+                      searchQuery={metaSearchQuery}
+                      onToggleDefenseBase={handleToggleMetaDefenseBase}
+                      onSelectAllDefenseBases={handleSelectAllMetaDefenseBases}
+                      onMaxIlvlChange={setMetaMaxIlvl}
+                      onSearchQueryChange={setMetaSearchQuery}
+                    />
                   ) : (
                     /* Unique Mode Top Controls: Searchable Unique Selector + Optional Variant + Paste Item */
                     <div className="flex-1 min-w-0 flex flex-wrap sm:flex-nowrap items-end gap-2.5">
@@ -3539,6 +3977,26 @@ export default function App() {
                     </button>
                   </div>
                 )}
+
+                {/* Meta-Preset Mode Rows 2 & 3: Build Gear Scope + Auto-Holistic on Apply */}
+                {itemMode === 'meta' && (
+                  <MetaTopSubRows
+                    categories={database.categories}
+                    gearScopeCategories={metaGearScopeCategories}
+                    autoHolisticArmour={metaAutoHolisticArmour}
+                    autoHolisticWeapon={metaAutoHolisticWeapon}
+                    onToggleCategory={handleToggleMetaGearScope}
+                    onSelectCoreCategories={() =>
+                      setMetaGearScopeCategories([...DEFAULT_META_CORE_CATEGORIES])
+                    }
+                    onSelectAllCategories={() =>
+                      setMetaGearScopeCategories(database.categories.map((c) => c.id))
+                    }
+                    onClearCategories={() => setMetaGearScopeCategories([])}
+                    onAutoHolisticArmourChange={setMetaAutoHolisticArmour}
+                    onAutoHolisticWeaponChange={setMetaAutoHolisticWeapon}
+                  />
+                )}
               </section>
 
               {itemMode === 'unique' ? (
@@ -3576,6 +4034,22 @@ export default function App() {
                   onOpenVaalMapper={handleOpenMapper}
                   onSetVmaxOverride={handleSetVmaxOverride}
                   onClearVmaxOverride={handleClearVmaxOverride}
+                />
+              ) : itemMode === 'meta' ? (
+                <MetaWorkspace
+                  pool={aggregatedMetaPool}
+                  maxIlvl={metaMaxIlvl}
+                  searchQuery={metaSearchQuery}
+                  scopedCategoryCount={metaGearScopeCategories.length}
+                  essenceExclusiveOnly={metaEssenceExclusiveOnly}
+                  onEssenceExclusiveOnlyChange={setMetaEssenceExclusiveOnly}
+                  selectedMods={metaSelectedMods}
+                  selectedMap={metaSelectedMap}
+                  onToggleMod={handleToggleMetaMod}
+                  onMultiplierChange={handleMetaMultiplierChange}
+                  onToggleNotMode={handleToggleMetaNotMode}
+                  onRemoveMod={handleRemoveMetaMod}
+                  onClearAll={handleClearAllMetaMods}
                 />
               ) : (
                 <>
@@ -3649,115 +4123,132 @@ export default function App() {
           </div>
         </div>
 
-        {/* Column 3: Right Trade Filters & Weighted Sum Sidebar (full-height from top-0, zero scrollbar on 1080p) */}
+        {/* Column 3: Right Trade Filters & Weighted Sum Sidebar (or Meta-Preset Summary & Slot Coverage) */}
         <div
           className="w-full lg:w-[315px] shrink-0 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto border-t lg:border-t-0 lg:border-l border-[#24242f] bg-[#0f0f14] p-2.5"
           data-testid="right-trade-panel-wrapper"
         >
-          <TradeFiltersPanel
-            itemMode={itemMode}
-            uniqueCalc={uniqueDeltaCalc}
-            uniquePerfectionPct={uniquePerfectionPct}
-            uniqueManualMinOverride={uniqueManualMinOverride}
-            uniqueIsMinCleared={uniqueIsMinCleared}
-            onUniquePerfectionChange={(patch) => {
-              if (patch.perfectionPct !== undefined) setUniquePerfectionPct(patch.perfectionPct);
-              if (patch.manualMinOverride !== undefined)
-                setUniqueManualMinOverride(patch.manualMinOverride);
-              if (patch.isMinCleared !== undefined) setUniqueIsMinCleared(patch.isMinCleared);
-            }}
-            category={itemMode === 'unique' ? uniqueActiveCategory : activeCategory}
-            defenseSubtype={itemMode === 'unique' ? 'all' : defenseSubtype}
-            holisticAutoFields={itemMode === 'unique' ? undefined : holisticAutoFields}
-            weightedSumTierEstimate={itemMode === 'unique' ? null : weightedSumTierEstimate}
-            maxIlvl={itemMode === 'unique' ? DEFAULT_MAX_ILVL : maxIlvl}
-            mappedSelectedCount={
-              itemMode === 'unique' ? uniqueDeltaCalc.mappedActiveCount : activeMappedCount
-            }
-            weightedModCount={
-              itemMode === 'unique'
-                ? uniqueDeltaCalc.weightedStatCount
-                : mappedSelectedEntries.length
-            }
-            requiredModCount={
-              itemMode === 'unique'
-                ? uniqueDeltaCalc.requiredStatCount
-                : constraintGroupData.requiredModCount
-            }
-            notModCount={
-              itemMode === 'unique'
-                ? uniqueDeltaCalc.notStatCount
-                : constraintGroupData.notModCount
-            }
-            countModCount={
-              itemMode === 'unique'
-                ? uniqueDeltaCalc.countStatCount
-                : constraintGroupData.countModCount
-            }
-            activeCountGroups={
-              itemMode === 'unique' ? uniqueDeltaCalc.activeVaalCountGroups : activeCountGroups
-            }
-            totalSelectedCount={
-              itemMode === 'unique'
-                ? selectedUniqueStats.length + uniqueVaalMods.length
-                : resolvedSelectedMods.length
-            }
-            thresholdSettings={thresholdSettings}
-            thresholdCalc={thresholdCalc}
-            filters={
-              itemMode === 'unique'
-                ? { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false }
-                : effectiveQuickFilters
-            }
-            availableLeagues={availableLeagues}
-            isRefreshingLeagues={isRefreshingLeagues}
-            leagueFeedback={leagueFeedback}
-            hasEmptyPrefixStat={Boolean(database.emptyPrefixStatId)}
-            hasEmptySuffixStat={Boolean(database.emptySuffixStatId)}
-            payload={tradePayload}
-            tradeUrl={tradeUrl}
-            onThresholdChange={(patch) =>
-              setThresholdSettings((prev) => ({ ...prev, ...patch }))
-            }
-            onCountGroupMinChange={
-              itemMode === 'unique'
-                ? handleUniqueVaalCountGroupMinChange
-                : handleCountGroupMinChange
-            }
-            onFiltersChange={(patch) => {
-              if (itemMode === 'unique') {
-                setUniqueQuickFilters((prev) => ({ ...prev, ...patch, rarity: 'unique' }));
-                if ('league' in patch && patch.league) {
-                  setQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+          {itemMode === 'meta' ? (
+            <MetaPresetSidebar
+              activeRareCategoryLabel={activeCategory.label}
+              activeRareCategoryId={activeCategory.id}
+              activeMetaPresetName={activeMetaPresetName}
+              weightedCount={metaCounts.weightedCount}
+              notCount={metaCounts.notCount}
+              scopedSlotCount={metaGearScopeCategories.length}
+              defenseBases={metaDefenseBases}
+              autoHolisticArmour={metaAutoHolisticArmour}
+              autoHolisticWeapon={metaAutoHolisticWeapon}
+              slotCoverage={metaSlotCoverage}
+              onApplyToSlot={handleApplyMetaPresetToSlot}
+              onOpenSaveMetaPreset={() => setPresetModalState({ mode: 'create' })}
+            />
+          ) : (
+            <TradeFiltersPanel
+              itemMode={itemMode}
+              uniqueCalc={uniqueDeltaCalc}
+              uniquePerfectionPct={uniquePerfectionPct}
+              uniqueManualMinOverride={uniqueManualMinOverride}
+              uniqueIsMinCleared={uniqueIsMinCleared}
+              onUniquePerfectionChange={(patch) => {
+                if (patch.perfectionPct !== undefined) setUniquePerfectionPct(patch.perfectionPct);
+                if (patch.manualMinOverride !== undefined)
+                  setUniqueManualMinOverride(patch.manualMinOverride);
+                if (patch.isMinCleared !== undefined) setUniqueIsMinCleared(patch.isMinCleared);
+              }}
+              category={itemMode === 'unique' ? uniqueActiveCategory : activeCategory}
+              defenseSubtype={itemMode === 'unique' ? 'all' : defenseSubtype}
+              holisticAutoFields={itemMode === 'unique' ? undefined : holisticAutoFields}
+              weightedSumTierEstimate={itemMode === 'unique' ? null : weightedSumTierEstimate}
+              maxIlvl={itemMode === 'unique' ? DEFAULT_MAX_ILVL : maxIlvl}
+              mappedSelectedCount={
+                itemMode === 'unique' ? uniqueDeltaCalc.mappedActiveCount : activeMappedCount
+              }
+              weightedModCount={
+                itemMode === 'unique'
+                  ? uniqueDeltaCalc.weightedStatCount
+                  : mappedSelectedEntries.length
+              }
+              requiredModCount={
+                itemMode === 'unique'
+                  ? uniqueDeltaCalc.requiredStatCount
+                  : constraintGroupData.requiredModCount
+              }
+              notModCount={
+                itemMode === 'unique'
+                  ? uniqueDeltaCalc.notStatCount
+                  : constraintGroupData.notModCount
+              }
+              countModCount={
+                itemMode === 'unique'
+                  ? uniqueDeltaCalc.countStatCount
+                  : constraintGroupData.countModCount
+              }
+              activeCountGroups={
+                itemMode === 'unique' ? uniqueDeltaCalc.activeVaalCountGroups : activeCountGroups
+              }
+              totalSelectedCount={
+                itemMode === 'unique'
+                  ? selectedUniqueStats.length + uniqueVaalMods.length
+                  : resolvedSelectedMods.length
+              }
+              thresholdSettings={thresholdSettings}
+              thresholdCalc={thresholdCalc}
+              filters={
+                itemMode === 'unique'
+                  ? { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false }
+                  : effectiveQuickFilters
+              }
+              availableLeagues={availableLeagues}
+              isRefreshingLeagues={isRefreshingLeagues}
+              leagueFeedback={leagueFeedback}
+              hasEmptyPrefixStat={Boolean(database.emptyPrefixStatId)}
+              hasEmptySuffixStat={Boolean(database.emptySuffixStatId)}
+              payload={tradePayload}
+              tradeUrl={tradeUrl}
+              onThresholdChange={(patch) =>
+                setThresholdSettings((prev) => ({ ...prev, ...patch }))
+              }
+              onCountGroupMinChange={
+                itemMode === 'unique'
+                  ? handleUniqueVaalCountGroupMinChange
+                  : handleCountGroupMinChange
+              }
+              onFiltersChange={(patch) => {
+                if (itemMode === 'unique') {
+                  setUniqueQuickFilters((prev) => ({ ...prev, ...patch, rarity: 'unique' }));
+                  if ('league' in patch && patch.league) {
+                    setQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+                  }
+                  return;
                 }
-                return;
-              }
-              // If user manually edits an equipment field driven by Holistic Target, release Holistic cleanly
-              const editedAutoField = (Object.keys(patch) as EquipmentFilterField[]).some((k) =>
-                holisticAutoFields.has(k)
-              );
-              if (editedAutoField) {
-                setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
-              }
-              setQuickFilters((prev) => ({ ...prev, ...patch }));
-              if ('league' in patch && patch.league) {
-                setUniqueQuickFilters((prev) => ({ ...prev, league: patch.league! }));
-              }
-              if ('maxReqLvl' in patch) {
-                const nextRawLvl = patch.maxReqLvl ?? '';
-                if (nextRawLvl.trim() === '') {
-                  setMaxIlvl(DEFAULT_MAX_ILVL);
-                } else {
-                  const derived = deriveMaxIlvlFromCharLevel(nextRawLvl);
-                  if (derived !== null) {
-                    setMaxIlvl(derived);
+                // If user manually edits an equipment field driven by Holistic Target, release Holistic cleanly
+                const editedAutoField = (Object.keys(patch) as EquipmentFilterField[]).some((k) =>
+                  holisticAutoFields.has(k)
+                );
+                if (editedAutoField) {
+                  setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
+                }
+                setQuickFilters((prev) => ({ ...prev, ...patch }));
+                if ('league' in patch && patch.league) {
+                  setUniqueQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+                }
+                if ('maxReqLvl' in patch) {
+                  const nextRawLvl = patch.maxReqLvl ?? '';
+                  if (nextRawLvl.trim() === '') {
+                    setMaxIlvl(DEFAULT_MAX_ILVL);
+                  } else {
+                    const derived = deriveMaxIlvlFromCharLevel(nextRawLvl);
+                    if (derived !== null) {
+                      setMaxIlvl(derived);
+                    }
                   }
                 }
-              }
-            }}
-            onRefreshLeagues={handleRefreshLeagues}
-            onAddCustomLeague={handleAddCustomLeague}
-          />
+              }}
+              onRefreshLeagues={handleRefreshLeagues}
+              onAddCustomLeague={handleAddCustomLeague}
+            />
+          )}
         </div>
 
         {/* Mobile / Narrow-Screen Footer (below stacked Right Sidebar) */}
@@ -3823,6 +4314,17 @@ export default function App() {
               }
             : null
         }
+        metaSummary={
+          itemMode === 'meta'
+            ? {
+                modCount: metaSelectedMods.length,
+                weightedCount: metaCounts.weightedCount,
+                notCount: metaCounts.notCount,
+                slotCount: metaGearScopeCategories.length,
+                defenseSummary: formatDefenseBasesSummary(metaDefenseBases, '/'),
+              }
+            : null
+        }
         folders={folders}
         category={
           presetModalState?.mode === 'edit' && presetModalState.preset
@@ -3834,9 +4336,13 @@ export default function App() {
         }
         defenseSubtype={defenseSubtype}
         baseType={itemMode === 'unique' ? activeUniqueBaseType : baseType}
-        maxIlvl={maxIlvl}
+        maxIlvl={itemMode === 'meta' ? metaMaxIlvl : maxIlvl}
         selectedCount={
-          itemMode === 'unique' ? selectedUniqueStats.length : resolvedSelectedMods.length
+          itemMode === 'meta'
+            ? metaSelectedMods.length
+            : itemMode === 'unique'
+              ? selectedUniqueStats.length
+              : resolvedSelectedMods.length
         }
         onClose={() => setPresetModalState(null)}
         onSave={(name, folderId, note) => {
@@ -3883,7 +4389,7 @@ export default function App() {
         thresholdCalc={thresholdCalc}
         activeHolisticTarget={holisticTarget}
         activeHolisticResult={holisticResult}
-        itemMode={itemMode}
+        itemMode={itemMode === 'unique' ? 'unique' : 'rare'}
         uniqueNameIndex={uniqueNameIndex}
         statLookupIndex={statLookupIndex}
         activeUnique={selectedUnique}

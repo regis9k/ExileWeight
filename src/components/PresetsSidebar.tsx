@@ -15,6 +15,8 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
   StickyNote,
   Trash2,
   Upload,
@@ -38,6 +40,7 @@ import {
   PresetDropTarget,
 } from '../utils/folderTree';
 import { getFolderColorTheme, getFolderIconComponent } from '../utils/folderTheme';
+import { formatDefenseBasesSummary } from '../utils/metaPresetEngine';
 import { replaceTradeUrlLeague } from '../utils/tradeUrlBuilder';
 import { FolderCustomizeModal } from './FolderCustomizeModal';
 import { DeleteFolderModal } from './DeleteFolderModal';
@@ -65,6 +68,7 @@ interface PresetsSidebarProps {
   presets: SavedPreset[];
   categories: ItemCategoryMeta[];
   activeLeague: string;
+  activeRareCategoryLabel?: string;
   backupStatus: { type: 'success' | 'error'; message: string } | null;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
@@ -78,6 +82,8 @@ interface PresetsSidebarProps {
   onMoveFolder: (sourceId: string, target: FolderDropTarget) => void;
   onMovePreset: (presetId: string, target: PresetDropTarget) => void;
   onLoadPreset: (preset: SavedPreset) => void;
+  onApplyMetaPreset?: (preset: SavedPreset) => void;
+  onEditMetaPreset?: (preset: SavedPreset) => void;
   onEditPreset: (preset: SavedPreset) => void;
   onOverwritePreset: (presetId: string) => void;
   onDuplicatePreset: (
@@ -98,6 +104,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   presets,
   categories,
   activeLeague,
+  activeRareCategoryLabel,
   backupStatus,
   onCloseMobile,
   onCollapseDesktop,
@@ -108,6 +115,8 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   onMoveFolder,
   onMovePreset,
   onLoadPreset,
+  onApplyMetaPreset,
+  onEditMetaPreset,
   onEditPreset,
   onOverwritePreset,
   onDuplicatePreset,
@@ -477,6 +486,12 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
 
   const renderPresetItem = (preset: SavedPreset) => {
     const hasNote = Boolean(preset.note?.trim());
+    const isMetaPreset =
+      (preset.presetType === 'meta' || preset.itemMode === 'meta') && Boolean(preset.metaConfig);
+    const metaDefSummary =
+      isMetaPreset && preset.metaConfig
+        ? formatDefenseBasesSummary(preset.metaConfig.defenseBases, '/')
+        : '';
     const isDraggingThis = dragItem?.kind === 'preset' && dragItem.id === preset.id;
     const isDropBefore =
       dropIndicator?.kind === 'preset-before' && dropIndicator.targetId === preset.id;
@@ -522,14 +537,21 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1 min-w-0">
-                {preset.itemMode === 'unique' && preset.uniqueConfig && (
+                {isMetaPreset ? (
+                  <span
+                    data-testid={`preset-meta-badge-${preset.id}`}
+                    className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#241a3d] border border-[#7c5cc2]/70 text-[#ddd6fe] shrink-0"
+                  >
+                    META
+                  </span>
+                ) : preset.itemMode === 'unique' && preset.uniqueConfig ? (
                   <span
                     data-testid={`preset-unique-badge-${preset.id}`}
                     className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#2b170c] border border-[#ea580c]/60 text-[#fb923c] shrink-0"
                   >
                     UNIQUE
                   </span>
-                )}
+                ) : null}
                 <span
                   className="text-xs font-medium text-[#ecebe6] truncate leading-snug"
                   title={hasNote ? undefined : preset.name}
@@ -544,7 +566,22 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
                   />
                 )}
               </div>
-              {preset.itemMode === 'unique' && preset.uniqueConfig ? (
+              {isMetaPreset && preset.metaConfig ? (
+                <div
+                  className="text-[10.5px] text-[#a79bc4] truncate mt-0.5"
+                  title={
+                    !hasNote
+                      ? `${preset.metaConfig.selectedMods.length} ${preset.metaConfig.selectedMods.length === 1 ? 'mod' : 'mods'} · ${preset.metaConfig.gearScopeCategories.length} ${preset.metaConfig.gearScopeCategories.length === 1 ? 'slot' : 'slots'} · ${metaDefSummary}`
+                      : undefined
+                  }
+                >
+                  {preset.metaConfig.selectedMods.length}{' '}
+                  {preset.metaConfig.selectedMods.length === 1 ? 'mod' : 'mods'} ·{' '}
+                  {preset.metaConfig.gearScopeCategories.length}{' '}
+                  {preset.metaConfig.gearScopeCategories.length === 1 ? 'slot' : 'slots'} ·{' '}
+                  {metaDefSummary}
+                </div>
+              ) : preset.itemMode === 'unique' && preset.uniqueConfig ? (
                 <div
                   className="text-[10.5px] text-[#9b8c7c] truncate mt-0.5"
                   title={
@@ -626,29 +663,61 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1">
-          <button
-            type="button"
-            onClick={() => onLoadPreset(preset)}
-            aria-label={`Load preset ${preset.name}`}
-            className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#1f1f29] border border-[#2f2f3d] text-[#dcd9d0] hover:border-[#c89b3c]/60 hover:text-[#f5e6c4] transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <RotateCcw className="w-2.5 h-2.5 shrink-0" />
-            <span>Load</span>
-          </button>
+        {isMetaPreset ? (
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              data-testid={`preset-apply-meta-${preset.id}`}
+              onClick={() => (onApplyMetaPreset ? onApplyMetaPreset(preset) : onLoadPreset(preset))}
+              aria-label={`Apply meta-preset ${preset.name}`}
+              title={
+                activeRareCategoryLabel
+                  ? `Project this Meta-Preset onto ${activeRareCategoryLabel} in Rare / Craft mode`
+                  : 'Project this Meta-Preset onto the active Rare / Craft category'
+              }
+              className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-semibold bg-[#c89b3c]/20 border border-[#c89b3c]/50 text-[#f2e8cf] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="w-2.5 h-2.5 shrink-0" />
+              <span>Apply</span>
+            </button>
 
-          <a
-            href={replaceTradeUrlLeague(preset.tradeUrl, activeLeague)}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Open Trade for preset ${preset.name}`}
-            title={`Open in PoE 2 Trade (${activeLeague})`}
-            className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#c89b3c]/15 border border-[#c89b3c]/40 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors whitespace-nowrap"
-          >
-            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-            <span>Open Trade</span>
-          </a>
-        </div>
+            <button
+              type="button"
+              data-testid={`preset-edit-meta-${preset.id}`}
+              onClick={() => (onEditMetaPreset ? onEditMetaPreset(preset) : onLoadPreset(preset))}
+              aria-label={`Edit meta-preset pool ${preset.name}`}
+              title="Open this Meta-Preset in Meta-Preset mode to edit its mod pool"
+              className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#211936] border border-[#6d4db5]/55 text-[#ddd6fe] hover:bg-[#2d214a] hover:border-[#8b5cf6] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
+              <span>Edit</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => onLoadPreset(preset)}
+              aria-label={`Load preset ${preset.name}`}
+              className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#1f1f29] border border-[#2f2f3d] text-[#dcd9d0] hover:border-[#c89b3c]/60 hover:text-[#f5e6c4] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+              <span>Load</span>
+            </button>
+
+            <a
+              href={replaceTradeUrlLeague(preset.tradeUrl, activeLeague)}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open Trade for preset ${preset.name}`}
+              title={`Open in PoE 2 Trade (${activeLeague})`}
+              className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#c89b3c]/15 border border-[#c89b3c]/40 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors whitespace-nowrap"
+            >
+              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+              <span>Open Trade</span>
+            </a>
+          </div>
+        )}
       </div>
     );
   };

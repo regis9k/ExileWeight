@@ -229,7 +229,41 @@ export interface BaseItemEntry {
   implicitsFull?: string[];
 }
 
-export type AppItemMode = 'rare' | 'unique';
+export type AppItemMode = 'rare' | 'unique' | 'meta';
+
+export type MetaPresetSection = 'pseudo' | 'base' | 'desecrated' | 'essence' | 'corrupted';
+
+export type ConcreteDefenseSubtype = Exclude<DefenseSubtype, 'all'>;
+
+export type MetaAutoHolisticArmour = 'off' | 'on';
+
+export type MetaAutoHolisticWeapon = 'off' | 'pdps' | 'edps' | 'dps';
+
+export type MetaModMode = 'weighted' | 'not';
+
+export interface SelectedMetaModConfig {
+  poolKey: string; // `${section}::${normalizedDisplayText}`
+  section: MetaPresetSection;
+  text: string; // Human-readable canonical template (e.g. "+# to maximum Life")
+  multiplier: number; // Default 1.0
+  rawMultiplier?: string;
+  mode: MetaModMode; // 'weighted' | 'not'
+}
+
+export interface SavedMetaPresetConfig {
+  gearScopeCategories: string[]; // Enabled category IDs (e.g. ['armour.chest', ...])
+  defenseBases: ConcreteDefenseSubtype[]; // Empty or all 6 = ALL
+  maxIlvl: number;
+  autoHolisticArmour: MetaAutoHolisticArmour;
+  autoHolisticWeapon: MetaAutoHolisticWeapon;
+  selectedMods: Array<{
+    poolKey: string;
+    section: MetaPresetSection;
+    text: string;
+    multiplier: number;
+    mode: MetaModMode;
+  }>;
+}
 
 export type UniqueRollDirection = 'up' | 'down';
 
@@ -447,8 +481,10 @@ export interface SavedPreset {
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
   holisticTarget?: HolisticTargetState;
+  presetType?: 'rare' | 'unique' | 'meta';
   itemMode?: AppItemMode;
   uniqueConfig?: SavedUniqueConfig;
+  metaConfig?: SavedMetaPresetConfig;
   tradeUrl: string;
 }
 

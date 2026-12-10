@@ -1,5 +1,6 @@
 import {
   AppItemMode,
+  ConcreteDefenseSubtype,
   CountGroupMins,
   DefenseSubtype,
   HolisticAsOverride,
@@ -7,9 +8,13 @@ import {
   HolisticTargetMode,
   HolisticTargetState,
   ManualStatMappings,
+  MetaAutoHolisticWeapon,
+  MetaModMode,
+  MetaPresetSection,
   ModConstraintMode,
   ModDefinition,
   QuickTradeFilters,
+  SavedMetaPresetConfig,
   SavedUniqueConfig,
   SelectedModConfig,
   ThresholdSettings,
@@ -21,6 +26,7 @@ import {
   DEFAULT_QUICK_FILTERS,
   DEFAULT_THRESHOLD_SETTINGS,
   normalizeQuickTradeFilters,
+  normalizeSavedMetaConfig,
   normalizeSavedUniqueConfig,
 } from './presetsStorage';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
@@ -58,6 +64,7 @@ export interface SharedModDescriptor {
 export interface SharedSetupState {
   itemMode?: AppItemMode;
   uniqueConfig?: SavedUniqueConfig;
+  metaConfig?: SavedMetaPresetConfig;
   categoryId: string;
   defenseSubtype: DefenseSubtype;
   baseType: string;
@@ -83,10 +90,21 @@ interface CompactUniquePayload {
   cl?: 1;
 }
 
+interface CompactMetaPayload {
+  g: string[]; // gearScopeCategories
+  db: ConcreteDefenseSubtype[]; // defenseBases
+  i: number; // maxIlvl
+  ha: 0 | 1; // autoHolisticArmour
+  hw: MetaAutoHolisticWeapon; // autoHolisticWeapon
+  // [poolKey, section, text, mult, isNot(0|1)]
+  m: Array<[string, MetaPresetSection, string, number, 0 | 1]>;
+}
+
 interface CompactSharedPayloadV1 {
   v: 1;
-  im?: 'u';
+  im?: 'u' | 'm';
   u?: CompactUniquePayload;
+  mp?: CompactMetaPayload;
   c: string;
   d: DefenseSubtype;
   b?: string;
@@ -171,6 +189,7 @@ function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilt
 export function encodeSharedSetupToHash(input: {
   itemMode?: AppItemMode;
   uniqueConfig?: SavedUniqueConfig;
+  metaConfig?: SavedMetaPresetConfig;
   categoryId: string;
   defenseSubtype: DefenseSubtype;
   baseType?: string;
@@ -186,32 +205,52 @@ export function encodeSharedSetupToHash(input: {
   const cleanBaseType = (input.baseType ?? '').trim();
   const cleanCountMins = normalizeCountGroupMins(input.countGroupMins);
   const cleanHolistic = normalizeHolisticTarget(input.holisticTarget);
-  const isUnique = input.itemMode === 'unique' && Boolean(input.uniqueConfig);
+  const isMeta = input.itemMode === 'meta' && Boolean(input.metaConfig);
+  const isUnique = !isMeta && input.itemMode === 'unique' && Boolean(input.uniqueConfig);
   const uCfg = isUnique ? input.uniqueConfig! : undefined;
+  const mCfg = isMeta ? input.metaConfig! : undefined;
 
   const payload: CompactSharedPayloadV1 = {
     v: 1,
-    ...(uCfg
+    ...(mCfg
       ? {
-          im: 'u',
-          u: {
-            id: uCfg.uniqueId,
-            n: uCfg.uniqueName,
-            b: uCfg.baseType,
-            vr: uCfg.variant,
-            s: uCfg.selectedStats.map((st) => [
-              st.statLineId,
-              Number.isFinite(st.multiplier) ? st.multiplier : 1,
-              st.direction === 'down' ? 'd' : 'u',
-              st.required ? 1 : 0,
-              st.required && st.reqValue ? st.reqValue.trim() : '',
+          im: 'm' as const,
+          mp: {
+            g: mCfg.gearScopeCategories,
+            db: mCfg.defenseBases,
+            i: Math.max(1, Math.min(85, Math.round(mCfg.maxIlvl))),
+            ha: mCfg.autoHolisticArmour === 'on' ? 1 : 0,
+            hw: mCfg.autoHolisticWeapon,
+            m: mCfg.selectedMods.map((sel) => [
+              sel.poolKey,
+              sel.section,
+              sel.text,
+              Number.isFinite(sel.multiplier) ? sel.multiplier : 1,
+              sel.mode === 'not' ? 1 : 0,
             ]),
-            p: Math.max(0, Math.min(100, Math.round(uCfg.perfectionPct))),
-            ...(uCfg.manualMinOverride?.trim() ? { mo: uCfg.manualMinOverride.trim() } : {}),
-            ...(uCfg.isMinCleared ? { cl: 1 } : {}),
           },
         }
-      : {}),
+      : uCfg
+        ? {
+            im: 'u' as const,
+            u: {
+              id: uCfg.uniqueId,
+              n: uCfg.uniqueName,
+              b: uCfg.baseType,
+              vr: uCfg.variant,
+              s: uCfg.selectedStats.map((st) => [
+                st.statLineId,
+                Number.isFinite(st.multiplier) ? st.multiplier : 1,
+                st.direction === 'down' ? 'd' : 'u',
+                st.required ? 1 : 0,
+                st.required && st.reqValue ? st.reqValue.trim() : '',
+              ]),
+              p: Math.max(0, Math.min(100, Math.round(uCfg.perfectionPct))),
+              ...(uCfg.manualMinOverride?.trim() ? { mo: uCfg.manualMinOverride.trim() } : {}),
+              ...(uCfg.isMinCleared ? { cl: 1 } : {}),
+            },
+          }
+        : {}),
     c: input.categoryId,
     d: input.defenseSubtype,
     ...(cleanBaseType ? { b: cleanBaseType } : {}),
@@ -415,8 +454,40 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       });
     }
 
+    let metaConfig: SavedMetaPresetConfig | undefined;
+    if (parsed.im === 'm' && parsed.mp && typeof parsed.mp === 'object') {
+      const rawMp = parsed.mp;
+      const metaMods: SavedMetaPresetConfig['selectedMods'] = Array.isArray(rawMp.m)
+        ? rawMp.m
+            .filter(
+              (row): row is [string, MetaPresetSection, string, number, 0 | 1] =>
+                Array.isArray(row) && typeof row[0] === 'string' && row[0].trim().length > 0
+            )
+            .map((row) => ({
+              poolKey: row[0],
+              section: row[1],
+              text: typeof row[2] === 'string' ? row[2] : row[0],
+              multiplier:
+                typeof row[3] === 'number' && Number.isFinite(row[3]) && row[3] >= 0 ? row[3] : 1,
+              mode: (row[4] === 1 ? 'not' : 'weighted') as MetaModMode,
+            }))
+        : [];
+      metaConfig = normalizeSavedMetaConfig({
+        gearScopeCategories: rawMp.g,
+        defenseBases: rawMp.db,
+        maxIlvl: rawMp.i,
+        autoHolisticArmour: rawMp.ha === 1 ? 'on' : 'off',
+        autoHolisticWeapon: rawMp.hw,
+        selectedMods: metaMods,
+      });
+    }
+
     return {
-      ...(uniqueConfig ? { itemMode: 'unique' as const, uniqueConfig } : { itemMode: 'rare' as const }),
+      ...(metaConfig
+        ? { itemMode: 'meta' as const, metaConfig }
+        : uniqueConfig
+          ? { itemMode: 'unique' as const, uniqueConfig }
+          : { itemMode: 'rare' as const }),
       categoryId: parsed.c.trim(),
       defenseSubtype,
       baseType,

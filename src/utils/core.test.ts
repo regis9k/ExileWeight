@@ -101,6 +101,7 @@ import {
   mergeImportedBackup,
   normalizePresetNote,
   normalizeQuickTradeFilters,
+  normalizeSavedMetaConfig,
   normalizeSavedSelectedMods,
   normalizeSavedUniqueConfig,
   parseBackupJson,
@@ -110,6 +111,16 @@ import {
   saveManualMappings,
   savePresets,
 } from './presetsStorage';
+import {
+  ALL_CONCRETE_DEFENSE_BASES,
+  DEFAULT_META_CORE_CATEGORIES,
+  aggregateMetaModPool,
+  buildMetaModPoolKey,
+  computeMetaSlotCoverage,
+  createDefaultMetaPresetConfig,
+  formatDefenseBasesSummary,
+  projectMetaPresetToSlot,
+} from './metaPresetEngine';
 import { shouldToggleModRowClick } from '../components/ModRow';
 import {
   DEFAULT_FALLBACK_LEAGUES,
@@ -4093,8 +4104,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.023 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.023');
+  // 3. APP_VERSION bumped to 1.024 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.024');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -9821,6 +9832,496 @@ Implicits: 0
   assert.equal(countCorruptedUniqueBaseTypes(cleanCachedDb.uniques), 0);
   assert.equal(databaseNeedsBaseTypesMigration(cleanCachedDb), false);
 });
+
+test('v1.024 Meta-Preset: pool aggregation/deduplication, defense base filtering, coverage, 1-click projection with Auto-Holistic, smart naming, and backup/share round-trips', () => {
+  const starter = createStarterDatabase();
+
+  // Build a controlled multi-category synthetic database covering Gloves, Boots, Ring, and Bow
+  // across all 5 sections (Pseudo, Base, Desecrated, Essence, Vaal) + local/global deduplication
+  const synthDb: ModDatabase = {
+    ...starter,
+    basesByCategory: {
+      ...starter.basesByCategory,
+      'armour.gloves': [
+        {
+          name: 'Sirenscale Gloves',
+          dropLevel: 75,
+          defenseSubtype: 'dex_int',
+          sortPower: 170,
+          summary: 'EV 120 · ES 50',
+          defences: { evasion: { min: 120, max: 120 }, energyShield: { min: 50, max: 50 } },
+        },
+        {
+          name: 'Titan Mitts',
+          dropLevel: 75,
+          defenseSubtype: 'str',
+          sortPower: 160,
+          summary: 'AR 160',
+          defences: { armour: { min: 160, max: 160 } },
+        },
+      ],
+      'weapon.bow': [
+        {
+          name: 'Gemini Bow',
+          dropLevel: 78,
+          sortPower: 106,
+          summary: '60-110 Phys · 1.25 APS',
+          weapon: { physMin: 60, physMax: 110, attacksPerSecond: 1.25 },
+        },
+      ],
+    },
+    modsByCategory: {
+      ...starter.modsByCategory,
+      'armour.gloves': [
+        {
+          id: 'gloves::life',
+          group: 'IncreasedLife',
+          categoryId: 'armour.gloves',
+          text: '+# to maximum Life',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 80, max: 99 }] }],
+        },
+        {
+          id: 'gloves::str_ar',
+          group: 'LocalArmourPct',
+          categoryId: 'armour.gloves',
+          text: '#% increased Armour',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          defenseSubtypes: ['str', 'str_dex', 'str_int'],
+          statIds: ['local_physical_damage_reduction_rating_+%'],
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 70, max: 90 }] }],
+        },
+        {
+          id: 'gloves::ev_es',
+          group: 'LocalEvEsPct',
+          categoryId: 'armour.gloves',
+          text: '#% increased Evasion and Energy Shield',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          defenseSubtypes: ['dex_int'],
+          statIds: ['local_evasion_and_energy_shield_+%'],
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 80, max: 100 }] }],
+        },
+        {
+          id: 'gloves::crit_local',
+          group: 'CritChance',
+          categoryId: 'armour.gloves',
+          text: '#% increased Critical Hit Chance (local)',
+          affixType: 'suffix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 65, values: [{ min: 15, max: 25 }] }],
+        },
+        {
+          id: 'gloves::fire_res',
+          group: 'FireRes',
+          categoryId: 'armour.gloves',
+          text: '+#% to Fire Resistance',
+          affixType: 'suffix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 36, max: 45 }] }],
+        },
+        {
+          id: 'gloves::cold_res',
+          group: 'ColdRes',
+          categoryId: 'armour.gloves',
+          text: '+#% to Cold Resistance',
+          affixType: 'suffix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 36, max: 45 }] }],
+        },
+        {
+          id: 'gloves::desecrated_proj',
+          group: 'DesProj',
+          categoryId: 'armour.gloves',
+          text: '#% increased Projectile Speed',
+          affixType: 'suffix',
+          pool: 'desecrated',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 15, max: 22 }] }],
+        },
+        {
+          id: 'gloves::essence_dup_life',
+          group: 'EssLife',
+          categoryId: 'armour.gloves',
+          text: '+# to maximum Life',
+          affixType: 'prefix',
+          pool: 'essence',
+          isRangeMod: false,
+          isLocal: false,
+          isExclusiveEssence: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 1, values: [{ min: 70, max: 85 }] }],
+        },
+        {
+          id: 'gloves::essence_exclusive',
+          group: 'EssMark',
+          categoryId: 'armour.gloves',
+          text: '#% increased Mark Effect',
+          affixType: 'suffix',
+          pool: 'essence',
+          isRangeMod: false,
+          isLocal: false,
+          isExclusiveEssence: true,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 1, values: [{ min: 12, max: 18 }] }],
+        },
+        {
+          id: 'gloves::vaal_as',
+          group: 'VaalAS',
+          categoryId: 'armour.gloves',
+          text: '#% increased Attack Speed',
+          affixType: 'implicit',
+          pool: 'corrupted',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 1, values: [{ min: 5, max: 8 }] }],
+        },
+      ],
+      'accessory.ring': [
+        {
+          id: 'ring::life',
+          group: 'IncreasedLife',
+          categoryId: 'accessory.ring',
+          text: '+# to maximum Life',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 75, values: [{ min: 60, max: 129 }] }],
+        },
+        {
+          id: 'ring::crit_global',
+          group: 'CritChance',
+          categoryId: 'accessory.ring',
+          text: '#% increased Critical Hit Chance',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 20, max: 35 }] }],
+        },
+        {
+          id: 'ring::fire_res',
+          group: 'FireRes',
+          categoryId: 'accessory.ring',
+          text: '+#% to Fire Resistance',
+          affixType: 'suffix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 36, max: 45 }] }],
+        },
+      ],
+      'weapon.bow': [
+        {
+          id: 'bow::local_phys_pct',
+          group: 'LocalPhysPct',
+          categoryId: 'weapon.bow',
+          text: '#% increased Physical Damage',
+          affixType: 'prefix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          statIds: ['local_physical_damage_+%'],
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 78, values: [{ min: 155, max: 179 }] }],
+        },
+        {
+          id: 'bow::crit_local',
+          group: 'CritChance',
+          categoryId: 'weapon.bow',
+          text: '#% increased Critical Hit Chance (local)',
+          affixType: 'suffix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: true,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 25, max: 38 }] }],
+        },
+        {
+          id: 'bow::proj_speed',
+          group: 'ProjSpeed',
+          categoryId: 'weapon.bow',
+          text: '#% increased Projectile Speed',
+          affixType: 'suffix',
+          pool: 'base',
+          isRangeMod: false,
+          isLocal: false,
+          tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 30, max: 40 }] }],
+        },
+      ],
+    },
+  };
+
+  // 1. Aggregation, deduplication, defense base filtering, prefix/suffix majority tie-breaking, and essenceExclusiveOnly
+  const poolDexInt = aggregateMetaModPool({
+    gearScopeCategories: ['armour.gloves', 'accessory.ring', 'weapon.bow'],
+    defenseBases: ['dex_int'],
+    maxIlvl: 85,
+    database: synthDb,
+    customMods: [],
+    essenceExclusiveOnly: false,
+  });
+
+  // Pure STR Armour mod on Gloves MUST be filtered out when defenseBases = ['dex_int']
+  assert.equal(poolDexInt.byPoolKey.has(buildMetaModPoolKey('base', '#% increased Armour')), false);
+  // DEX/INT Evasion + ES mod MUST be present
+  assert.equal(
+    poolDexInt.byPoolKey.has(buildMetaModPoolKey('base', '#% increased Evasion and Energy Shield')),
+    true
+  );
+
+  // `+# to maximum Life` appears on Gloves (80..99) + Ring (60..129) -> single deduplicated row with global range 60..129 and slotCount = 2
+  const lifeKey = buildMetaModPoolKey('base', '+# to maximum Life');
+  const lifeEntry = poolDexInt.byPoolKey.get(lifeKey)!;
+  assert.ok(lifeEntry);
+  assert.equal(lifeEntry.slotCount, 2);
+  assert.equal(lifeEntry.globalMin, 60);
+  assert.equal(lifeEntry.globalMax, 129);
+  assert.equal(lifeEntry.displayAffixType, 'prefix');
+
+  // Local vs global Critical Hit Chance across Gloves (suffix local), Ring (prefix global), Bow (suffix local)
+  // Deduplicates to ONE row; 2 suffixes vs 1 prefix -> placed in Suffix column!
+  const critKey = buildMetaModPoolKey('base', '#% increased Critical Hit Chance');
+  const critEntry = poolDexInt.byPoolKey.get(critKey)!;
+  assert.ok(critEntry);
+  assert.equal(critEntry.slotCount, 3);
+  assert.equal(critEntry.globalMin, 15);
+  assert.equal(critEntry.globalMax, 38);
+  assert.equal(critEntry.displayAffixType, 'suffix');
+
+  // Essence Exclusive only hides non-exclusive Essence Life while keeping Exclusive Mark Effect
+  const poolExclusive = aggregateMetaModPool({
+    gearScopeCategories: ['armour.gloves'],
+    defenseBases: ['dex_int'],
+    maxIlvl: 85,
+    database: synthDb,
+    customMods: [],
+    essenceExclusiveOnly: true,
+  });
+  assert.equal(
+    poolExclusive.essencePrefixes.some(
+      (e) => e.poolKey === buildMetaModPoolKey('essence', '+# to maximum Life')
+    ),
+    false
+  );
+  assert.equal(
+    poolExclusive.essenceSuffixes.some(
+      (e) => e.poolKey === buildMetaModPoolKey('essence', '#% increased Mark Effect')
+    ),
+    true
+  );
+  assert.equal(poolExclusive.hiddenEssenceCount, 1);
+
+  // 2. Slot Coverage accuracy
+  const pseudoEleKey = buildMetaModPoolKey('pseudo', '+#% total Elemental Resistance');
+  const evEsKey = buildMetaModPoolKey('base', '#% increased Evasion and Energy Shield');
+  const physKey = buildMetaModPoolKey('base', '#% increased Physical Damage');
+  const desProjKey = buildMetaModPoolKey('desecrated', '#% increased Projectile Speed');
+  const essMarkKey = buildMetaModPoolKey('essence', '#% increased Mark Effect');
+  const vaalAsKey = buildMetaModPoolKey('corrupted', '#% increased Attack Speed');
+
+  const metaConfig = {
+    ...createDefaultMetaPresetConfig(85),
+    gearScopeCategories: ['armour.gloves', 'accessory.ring', 'weapon.bow'],
+    defenseBases: ['dex_int'] as typeof ALL_CONCRETE_DEFENSE_BASES,
+    autoHolisticArmour: 'on' as const,
+    autoHolisticWeapon: 'pdps' as const,
+    selectedMods: [
+      { poolKey: pseudoEleKey, section: 'pseudo' as const, text: '+#% total Elemental Resistance', multiplier: 1.5, mode: 'weighted' as const },
+      { poolKey: lifeKey, section: 'base' as const, text: '+# to maximum Life', multiplier: 2.0, mode: 'weighted' as const },
+      { poolKey: evEsKey, section: 'base' as const, text: '#% increased Evasion and Energy Shield', multiplier: 1.2, mode: 'weighted' as const },
+      { poolKey: critKey, section: 'base' as const, text: '#% increased Critical Hit Chance', multiplier: 1.0, mode: 'not' as const },
+      { poolKey: physKey, section: 'base' as const, text: '#% increased Physical Damage', multiplier: 1.5, mode: 'weighted' as const },
+      { poolKey: desProjKey, section: 'desecrated' as const, text: '#% increased Projectile Speed', multiplier: 1.0, mode: 'weighted' as const },
+      { poolKey: essMarkKey, section: 'essence' as const, text: '#% increased Mark Effect', multiplier: 1.3, mode: 'weighted' as const },
+      { poolKey: vaalAsKey, section: 'corrupted' as const, text: '#% increased Attack Speed', multiplier: 1.0, mode: 'weighted' as const },
+    ],
+  };
+
+  const coverage = computeMetaSlotCoverage({
+    gearScopeCategories: metaConfig.gearScopeCategories,
+    selectedMods: metaConfig.selectedMods,
+    slotKeysByCategory: poolDexInt.slotKeysByCategory,
+    categories: synthDb.categories,
+  });
+  const glovesCov = coverage.find((c) => c.categoryId === 'armour.gloves')!;
+  const ringCov = coverage.find((c) => c.categoryId === 'accessory.ring')!;
+  const bowCov = coverage.find((c) => c.categoryId === 'weapon.bow')!;
+  assert.equal(glovesCov.matchedCount, 7); // pseudo ele, life, evEs, crit(NOT), desProj, essMark, vaalAs
+  assert.equal(glovesCov.notCount, 1);
+  assert.equal(ringCov.matchedCount, 3); // pseudo ele, life, crit(NOT)
+  assert.equal(bowCov.matchedCount, 2); // phys, crit(NOT)
+
+  // 3. Explicit 1-click Apply Projection onto Gloves (currently STR -> smartly overrides to DEX/INT + Holistic Both, skips local EV/ES weighted, keeps NOT crit)
+  const glovesProj = projectMetaPresetToSlot({
+    metaConfig,
+    metaPresetName: 'Ranger Build Pool',
+    targetCategoryId: 'armour.gloves',
+    currentCategoryId: 'armour.gloves',
+    currentDefenseSubtype: 'str',
+    currentBaseType: 'Titan Mitts',
+    currentHolisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' },
+    rareMaxIlvl: 85,
+    database: synthDb,
+    customMods: [],
+  });
+  assert.equal(glovesProj.categoryId, 'armour.gloves');
+  assert.equal(glovesProj.defenseSubtype, 'dex_int');
+  assert.equal(glovesProj.baseType, ''); // incompatible STR base cleared
+  assert.equal(glovesProj.holisticTarget.mode, 'both');
+  assert.equal(glovesProj.holisticTarget.perfectionPct, 60);
+  assert.equal(glovesProj.skippedHolisticLocalCount, 1); // local EV/ES weighted skipped
+  assert.equal(glovesProj.selectedMods.some((m) => m.modId === 'gloves::ev_es'), false);
+  assert.equal(glovesProj.selectedMods.some((m) => m.modId === 'gloves::life' && m.multiplier === 2.0), true);
+  assert.equal(glovesProj.selectedMods.some((m) => m.modId === 'gloves::crit_local' && m.mode === 'not'), true);
+  assert.equal(glovesProj.selectedMods.some((m) => m.modId === 'gloves::desecrated_proj'), true);
+  assert.equal(glovesProj.selectedMods.some((m) => m.modId === 'gloves::essence_exclusive'), true);
+  assert.equal(glovesProj.selectedMods.some((m) => m.modId === 'gloves::vaal_as'), true);
+  assert.equal(glovesProj.selectedMods.some((m) => m.modId.includes('pseudo::total_ele_res')), true);
+  assert.ok(glovesProj.toastMessage.includes('Ranger Build Pool'));
+  assert.ok(glovesProj.toastMessage.includes('DEX/INT'));
+  assert.ok(glovesProj.toastMessage.includes('Holistic Both'));
+
+  // 4. Projection onto Bow -> Auto-Holistic Weapon pDPS active, skips local % Phys weighted, keeps NOT local Crit!
+  const bowProj = projectMetaPresetToSlot({
+    metaConfig,
+    metaPresetName: 'Ranger Build Pool',
+    targetCategoryId: 'weapon.bow',
+    currentCategoryId: 'armour.gloves',
+    currentDefenseSubtype: 'dex_int',
+    currentBaseType: '',
+    currentHolisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'both', perfectionPct: 75 },
+    rareMaxIlvl: 85,
+    database: synthDb,
+    customMods: [],
+  });
+  assert.equal(bowProj.holisticTarget.mode, 'pdps');
+  assert.equal(bowProj.holisticTarget.perfectionPct, 75); // preserves active Holistic %
+  assert.equal(bowProj.selectedMods.some((m) => m.modId === 'bow::local_phys_pct'), false);
+  assert.equal(bowProj.selectedMods.some((m) => m.modId === 'bow::crit_local' && m.mode === 'not'), true);
+
+  // 5. Projection onto Ring -> non-holistic category turns Holistic off & matches Prefix Crit regardless of Suffix column
+  const ringProj = projectMetaPresetToSlot({
+    metaConfig,
+    targetCategoryId: 'accessory.ring',
+    currentCategoryId: 'weapon.bow',
+    currentDefenseSubtype: 'all',
+    currentBaseType: '',
+    currentHolisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'pdps', perfectionPct: 75 },
+    rareMaxIlvl: 85,
+    database: synthDb,
+    customMods: [],
+  });
+  assert.equal(ringProj.holisticTarget.mode, 'off');
+  assert.equal(ringProj.selectedMods.some((m) => m.modId === 'ring::crit_global' && m.mode === 'not'), true);
+  assert.equal(ringProj.selectedMods.some((m) => m.modId === 'ring::life' && m.multiplier === 2.0), true);
+
+  // 6. Smart Preset Name & Note Generator for Meta-Preset Mode
+  const smartMeta = generateDefaultPresetMeta({
+    itemMode: 'meta',
+    category: synthDb.categories[0],
+    defenseSubtype: 'all',
+    baseType: '',
+    selectedMods: [],
+    countGroupMins: {},
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    metaConfig,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  assert.ok(smartMeta.defaultName.length > 0 && smartMeta.defaultName.length <= 48);
+  assert.ok(smartMeta.defaultName.includes('DEX/INT'));
+  assert.ok(smartMeta.defaultName.includes('(8m)'));
+  assert.ok(smartMeta.defaultNote.length > 0 && smartMeta.defaultNote.length <= MAX_PRESET_NOTE_LENGTH);
+  assert.ok(smartMeta.defaultNote.includes('Scope: 3 slots'));
+  assert.ok(smartMeta.defaultNote.includes('Auto-Holistic: Armour + pDPS'));
+  assert.ok(smartMeta.defaultNote.includes('NOT:'));
+  assert.equal(formatDefenseBasesSummary(ALL_CONCRETE_DEFENSE_BASES), 'ALL');
+  assert.equal(DEFAULT_META_CORE_CATEGORIES.length, 7);
+
+  // 7. Persistence (.json backup + merge) & #s=... Share Link round-trip for Meta-Preset
+  const metaPreset: SavedPreset = {
+    id: 'preset-meta-1',
+    name: smartMeta.defaultName,
+    note: smartMeta.defaultNote,
+    folderId: null,
+    order: 0,
+    createdAt: '2026-12-10T00:00:00.000Z',
+    updatedAt: '2026-12-10T00:00:00.000Z',
+    presetType: 'meta',
+    itemMode: 'meta',
+    metaConfig,
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'all',
+    baseType: '',
+    maxIlvl: 85,
+    selectedMods: [],
+    threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    tradeUrl: '',
+  };
+
+  const backupJson = JSON.stringify(createBackupPayload([], [metaPreset], {}));
+  const parsedBackup = parseBackupJson(backupJson);
+  assert.equal(parsedBackup.presets.length, 1);
+  assert.equal(parsedBackup.presets[0].presetType, 'meta');
+  assert.equal(parsedBackup.presets[0].itemMode, 'meta');
+  assert.deepEqual(parsedBackup.presets[0].metaConfig?.defenseBases, ['dex_int']);
+  assert.equal(parsedBackup.presets[0].metaConfig?.autoHolisticArmour, 'on');
+  assert.equal(parsedBackup.presets[0].metaConfig?.autoHolisticWeapon, 'pdps');
+  assert.equal(parsedBackup.presets[0].metaConfig?.selectedMods.length, 8);
+
+  const merged = mergeImportedBackup(
+    { folders: [], presets: [], manualMappings: {}, customMods: [], vmaxOverrides: {} },
+    parsedBackup
+  );
+  assert.equal(merged.addedPresetCount, 1);
+  assert.equal(merged.presets[0].metaConfig?.selectedMods.length, 8);
+
+  const normalizedMeta = normalizeSavedMetaConfig(metaConfig);
+  assert.ok(normalizedMeta);
+  assert.equal(normalizedMeta?.selectedMods.length, 8);
+
+  // Share link (#s=...) round-trip
+  const hash = encodeSharedSetupToHash({
+    itemMode: 'meta',
+    metaConfig,
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'all',
+    baseType: '',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  assert.ok(hash.startsWith('#s='));
+  const decoded = decodeSharedSetupFromHash(hash);
+  assert.ok(decoded);
+  assert.equal(decoded?.itemMode, 'meta');
+  assert.deepEqual(decoded?.metaConfig?.defenseBases, ['dex_int']);
+  assert.deepEqual(decoded?.metaConfig?.gearScopeCategories, ['armour.gloves', 'accessory.ring', 'weapon.bow']);
+  assert.equal(decoded?.metaConfig?.autoHolisticArmour, 'on');
+  assert.equal(decoded?.metaConfig?.autoHolisticWeapon, 'pdps');
+  assert.equal(decoded?.metaConfig?.selectedMods.length, 8);
+  assert.equal(
+    decoded?.metaConfig?.selectedMods.find((m) => m.poolKey === critKey)?.mode,
+    'not'
+  );
+});
+
 
 
 

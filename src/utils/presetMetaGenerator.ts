@@ -1,4 +1,4 @@
-import { getDefenseSubtypeShortLabel } from '../data/categories';
+import { getDefenseSubtypeShortLabel, POE2_CATEGORIES } from '../data/categories';
 import {
   AppItemMode,
   CountGroupMins,
@@ -8,6 +8,7 @@ import {
   ItemCategoryMeta,
   ModDefinition,
   QuickTradeFilters,
+  SavedMetaPresetConfig,
   SelectedModConfig,
   SelectedUniqueStatConfig,
   SortOption,
@@ -16,6 +17,7 @@ import {
   UniqueStatLine,
 } from '../types/poe2';
 import { HolisticCalculationResult, HolisticStatResult } from './holisticEngine';
+import { formatDefenseBasesSummary, isAllDefenseBasesSelected } from './metaPresetEngine';
 import { getActiveCountGroups, resolveModConstraintMode } from './modConstraintMode';
 import { MAX_PRESET_NOTE_LENGTH } from './presetsStorage';
 import { WeightedSumTierEstimate } from './tierEstimator';
@@ -52,6 +54,8 @@ export interface GenerateDefaultPresetMetaInput {
   uniqueVaalMods?: PresetMetaModEntry[];
   uniqueVaalCountGroupMins?: CountGroupMins;
   uniquePerfectionPct?: number;
+  // Meta-Preset Mode inputs
+  metaConfig?: SavedMetaPresetConfig | null;
   // Active Quick Trade Filters
   filters: QuickTradeFilters;
 }
@@ -108,8 +112,9 @@ export function shortenStatLabelForNote(rawText: string): string {
     .trim();
   const lower = text.toLowerCase();
 
-  // Pseudo Mods
-  if (lower.includes('[pseudo]')) {
+  // Pseudo Mods (with or without explicit `[pseudo]` prefix)
+  if (lower.includes('[pseudo]') || /\btotal\b/i.test(text)) {
+    if (/total all resistances/i.test(text)) return 'Total All Res';
     if (/total elemental resistance/i.test(text)) return 'Total Ele Res';
     if (/total resistance/i.test(text)) return 'Total Res';
     if (/total.*maximum life/i.test(text)) return 'Total Life';
@@ -117,12 +122,16 @@ export function shortenStatLabelForNote(rawText: string): string {
     if (/total.*energy shield/i.test(text)) return 'Total ES';
     if (/total.*armour/i.test(text)) return 'Total AR';
     if (/total.*evasion/i.test(text)) return 'Total EV';
+    if (/total.*spirit/i.test(text)) return 'Total Spirit';
+    if (/total.*rarity/i.test(text)) return 'Total Rarity';
     if (/total.*attributes/i.test(text)) return 'Total Attr';
     if (/total.*strength/i.test(text)) return 'Total Str';
     if (/total.*dexterity/i.test(text)) return 'Total Dex';
     if (/total.*intelligence/i.test(text)) return 'Total Int';
     if (/total.*elemental damage/i.test(text)) return 'Total Ele Dmg';
-    return truncateWithEllipsis(text.replace(/\[pseudo\]\s*/i, ''), 20);
+    if (lower.includes('[pseudo]')) {
+      return truncateWithEllipsis(text.replace(/\[pseudo\]\s*/i, ''), 20);
+    }
   }
 
   // Resistances
@@ -513,6 +522,80 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
   return { defaultName, defaultNote };
 }
 
+function buildMetaPresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPresetMeta {
+  const cfg = input.metaConfig;
+  if (!cfg) {
+    return {
+      defaultName: 'Build Pool (0m)',
+      defaultNote: 'Meta-Preset build mod pool',
+    };
+  }
+
+  const totalMods = cfg.selectedMods.length;
+  const weightedMods = cfg.selectedMods.filter((m) => m.mode !== 'not');
+  const notMods = cfg.selectedMods.filter((m) => m.mode === 'not');
+  const slotCount = cfg.gearScopeCategories.length;
+  const defSummary = formatDefenseBasesSummary(cfg.defenseBases, '/');
+  const hasStrictDef = !isAllDefenseBasesSelected(cfg.defenseBases);
+
+  // 1. Default Name (<= 48 chars), e.g. "Build Pool · DEX/INT (28m)" or "Build Pool · 9 slots (28m)"
+  const scopeTag = hasStrictDef ? defSummary : `${slotCount} slots`;
+  const suffix = ` (${totalMods}m)`;
+  const baseTitle = `Build Pool · ${scopeTag}`;
+  const maxBaseLen = Math.max(10, MAX_DEFAULT_PRESET_NAME_LENGTH - suffix.length);
+  const defaultName = `${truncateWithEllipsis(baseTitle, maxBaseLen)}${suffix}`;
+
+  // 2. Default Note (<= 280 chars): Gear Scope, Auto-Holistic toggles, key weighted/NOT mods
+  const noteSegments: string[] = [];
+
+  const catLabelById = new Map(POE2_CATEGORIES.map((c) => [c.id, c.label]));
+  const slotLabels = cfg.gearScopeCategories
+    .map((id) => catLabelById.get(id) ?? id)
+    .slice(0, 4);
+  const moreSlots = slotCount > slotLabels.length ? ` +${slotCount - slotLabels.length}` : '';
+  noteSegments.push(
+    `Scope: ${slotCount} ${slotCount === 1 ? 'slot' : 'slots'}${slotLabels.length > 0 ? ` (${slotLabels.join(', ')}${moreSlots})` : ''} · ${defSummary}`
+  );
+
+  const holisticParts: string[] = [];
+  if (cfg.autoHolisticArmour === 'on') holisticParts.push('Armour');
+  if (cfg.autoHolisticWeapon !== 'off') {
+    const wLabel =
+      cfg.autoHolisticWeapon === 'pdps'
+        ? 'pDPS'
+        : cfg.autoHolisticWeapon === 'edps'
+          ? 'eDPS'
+          : 'Total DPS';
+    holisticParts.push(wLabel);
+  }
+  if (holisticParts.length > 0) {
+    noteSegments.push(`Auto-Holistic: ${holisticParts.join(' + ')}`);
+  }
+
+  if (weightedMods.length > 0) {
+    const sortedWeighted = [...weightedMods].sort((a, b) => b.multiplier - a.multiplier);
+    const chips = sortedWeighted.slice(0, 5).map((m) => {
+      const lbl = shortenStatLabelForNote(m.text);
+      return Math.abs(m.multiplier - 1) > 1e-6 ? `${lbl} (${formatCompactNum(m.multiplier)}x)` : lbl;
+    });
+    const extra = weightedMods.length > chips.length ? ` +${weightedMods.length - chips.length}` : '';
+    noteSegments.push(`Mods: ${chips.join(', ')}${extra}`);
+  }
+
+  if (notMods.length > 0) {
+    const notChips = notMods.slice(0, 4).map((m) => shortenStatLabelForNote(m.text));
+    const extraNot = notMods.length > notChips.length ? ` +${notMods.length - notChips.length}` : '';
+    noteSegments.push(`NOT: ${notChips.join(', ')}${extraNot}`);
+  }
+
+  const defaultNote = truncateWithEllipsis(
+    noteSegments.join(' · '),
+    MAX_DEFAULT_PRESET_NOTE_LENGTH
+  );
+
+  return { defaultName, defaultNote };
+}
+
 /**
  * Pure helper generating a concise, ready-to-save `defaultName` (<= 48 chars) and
  * `defaultNote` (<= 280 chars) from the active ExileWeight editor state.
@@ -520,6 +603,9 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
 export function generateDefaultPresetMeta(
   state: GenerateDefaultPresetMetaInput
 ): DefaultPresetMeta {
+  if (state.itemMode === 'meta') {
+    return buildMetaPresetMeta(state);
+  }
   if (state.itemMode === 'unique') {
     return buildUniquePresetMeta(state);
   }

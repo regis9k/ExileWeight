@@ -1,7 +1,7 @@
 declare const __BUILD_TIME__: string | undefined;
 declare const __GIT_COMMIT__: string | undefined;
 
-export const APP_VERSION = '1.023';
+export const APP_VERSION = '1.024';
 
 export const BUILD_TIME_ISO =
   typeof __BUILD_TIME__ !== 'undefined' && __BUILD_TIME__

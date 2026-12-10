@@ -8,6 +8,7 @@ import {
   SavedPreset,
 } from '../types/poe2';
 import { flattenFoldersForSelect } from '../utils/folderTree';
+import { formatDefenseBasesSummary } from '../utils/metaPresetEngine';
 import { MAX_PRESET_NOTE_LENGTH } from '../utils/presetsStorage';
 
 export type PresetModalMode = 'create' | 'edit' | 'overwrite';
@@ -24,6 +25,13 @@ interface SavePresetModalProps {
     baseType: string;
     statCount: number;
     perfectionPct: number;
+  } | null;
+  metaSummary?: {
+    modCount: number;
+    weightedCount: number;
+    notCount: number;
+    slotCount: number;
+    defenseSummary: string;
   } | null;
   folders: PresetFolder[];
   category: ItemCategoryMeta;
@@ -44,6 +52,7 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
   defaultNote = '',
   itemMode = 'rare',
   uniqueSummary = null,
+  metaSummary = null,
   folders,
   category,
   defenseSubtype,
@@ -138,14 +147,18 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
       ? 'Edit Saved Preset'
       : mode === 'overwrite'
         ? 'Update Preset with Current Setup'
-        : 'Save Weighted Trade Preset';
+        : itemMode === 'meta'
+          ? 'Save Meta-Preset'
+          : 'Save Weighted Trade Preset';
 
   const submitLabel =
     mode === 'edit'
       ? 'Save Changes'
       : mode === 'overwrite'
         ? 'Update Preset'
-        : 'Save Preset';
+        : itemMode === 'meta'
+          ? 'Save Meta-Preset'
+          : 'Save Preset';
 
   const summaryBase = mode === 'edit' && targetPreset ? targetPreset.baseType : baseType;
   const summaryIlvl = mode === 'edit' && targetPreset ? targetPreset.maxIlvl : maxIlvl;
@@ -189,7 +202,33 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
             {mode === 'overwrite' && (
               <span className="text-[#34d399] font-medium mr-1.5">New setup:</span>
             )}
-            {mode === 'edit' && targetPreset?.itemMode === 'unique' && targetPreset.uniqueConfig ? (
+            {mode === 'edit' &&
+            (targetPreset?.presetType === 'meta' || targetPreset?.itemMode === 'meta') &&
+            targetPreset.metaConfig ? (
+              <>
+                <span className="px-1 py-0 mr-1.5 rounded text-[9.5px] font-mono font-bold uppercase bg-[#241a3d] border border-[#7c5cc2]/70 text-[#ddd6fe]">
+                  META
+                </span>
+                <span className="text-[#ddd6fe] font-medium">Build Mod Pool</span> ·{' '}
+                {targetPreset.metaConfig.selectedMods.length}{' '}
+                {targetPreset.metaConfig.selectedMods.length === 1 ? 'mod' : 'mods'} ·{' '}
+                {targetPreset.metaConfig.gearScopeCategories.length}{' '}
+                {targetPreset.metaConfig.gearScopeCategories.length === 1 ? 'slot' : 'slots'} ·{' '}
+                {formatDefenseBasesSummary(targetPreset.metaConfig.defenseBases, '/')}
+              </>
+            ) : mode !== 'edit' && itemMode === 'meta' && metaSummary ? (
+              <>
+                <span className="px-1 py-0 mr-1.5 rounded text-[9.5px] font-mono font-bold uppercase bg-[#241a3d] border border-[#7c5cc2]/70 text-[#ddd6fe]">
+                  META
+                </span>
+                <span className="text-[#ddd6fe] font-medium">Build Mod Pool</span> ·{' '}
+                {metaSummary.modCount} {metaSummary.modCount === 1 ? 'mod' : 'mods'} (
+                {metaSummary.weightedCount}W
+                {metaSummary.notCount > 0 ? ` / ${metaSummary.notCount} NOT` : ''}) ·{' '}
+                {metaSummary.slotCount} {metaSummary.slotCount === 1 ? 'slot' : 'slots'} ·{' '}
+                {metaSummary.defenseSummary}
+              </>
+            ) : mode === 'edit' && targetPreset?.itemMode === 'unique' && targetPreset.uniqueConfig ? (
               <>
                 <span className="px-1 py-0 mr-1.5 rounded text-[9.5px] font-mono font-bold uppercase bg-[#2b170c] border border-[#ea580c]/60 text-[#fb923c]">
                   UNIQUE
@@ -238,9 +277,11 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
                 setError(null);
               }}
               placeholder={
-                itemMode === 'unique' && uniqueSummary
-                  ? `e.g. ${uniqueSummary.uniqueName} (${uniqueSummary.perfectionPct}%+)`
-                  : `e.g. Endgame ${category.label} Search`
+                itemMode === 'meta'
+                  ? 'e.g. Build Pool · DEX/INT (24m)'
+                  : itemMode === 'unique' && uniqueSummary
+                    ? `e.g. ${uniqueSummary.uniqueName} (${uniqueSummary.perfectionPct}%+)`
+                    : `e.g. Endgame ${category.label} Search`
               }
               className="w-full px-3 py-2 text-sm rounded bg-[#0c0c10] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
             />
