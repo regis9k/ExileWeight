@@ -79,6 +79,8 @@ export interface ModDefinition {
     subtitle?: string;
     tooltip?: string;
     isLocalWeapon?: boolean;
+    nativePseudoStatId?: string;
+    nativePseudoStatText?: string;
     components?: PseudoStatComponent[];
   };
 }

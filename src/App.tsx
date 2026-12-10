@@ -138,6 +138,7 @@ import {
   getOrBuildStatLookupIndex,
   getPreferredPoolTypesForMod,
   getPrimaryRepoeStatKey,
+  getPseudoManualMappingKey,
   getRepoeManualMappingKey,
   remapAllCategoryMods,
   resolveModTradeStat,
@@ -1024,6 +1025,7 @@ export default function App() {
             multiplier: item.multiplier,
             tradeStats: database.tradeStats,
             statIndex: statLookupIndex,
+            manualMappings,
           });
           return {
             item,
@@ -1052,7 +1054,7 @@ export default function App() {
         if (!entry) return false;
         return entry.isPseudo ? entry.expandedFilters.length > 0 : Boolean(entry.normalFilter);
       });
-  }, [resolvedSelectedMods, database.tradeStats, statLookupIndex, maxIlvl, vmaxOverrides]);
+  }, [resolvedSelectedMods, database.tradeStats, statLookupIndex, manualMappings, maxIlvl, vmaxOverrides]);
 
   // Hard constraint groups: REQ (`and` / raw pseudo `weight`), NOT (`not`), and COUNT 1..6 (`count`)
   const constraintGroupData = useMemo(() => {
@@ -1087,6 +1089,7 @@ export default function App() {
             reqMin: validMin,
             tradeStats: database.tradeStats,
             statIndex: statLookupIndex,
+            manualMappings,
           });
           if (!constraint) continue;
           requiredModCount += 1;
@@ -1110,6 +1113,7 @@ export default function App() {
             mod: item.mod,
             tradeStats: database.tradeStats,
             statIndex: statLookupIndex,
+            manualMappings,
           });
           if (statIds.length === 0) continue;
           notModCount += 1;
@@ -1129,6 +1133,7 @@ export default function App() {
             mod: item.mod,
             tradeStats: database.tradeStats,
             statIndex: statLookupIndex,
+            manualMappings,
           });
           if (statIds.length === 0) continue;
           countModCount += 1;
@@ -1172,7 +1177,7 @@ export default function App() {
       countModCount,
       filterOnlyCount: filterOnlyModIds.size,
     };
-  }, [resolvedSelectedMods, activeCountGroups, database.tradeStats, statLookupIndex]);
+  }, [resolvedSelectedMods, activeCountGroups, database.tradeStats, statLookupIndex, manualMappings]);
 
   // Deduplicate Trade filters cleanly:
   // - Non-pseudo mods sharing a stat_id (e.g. pure % Phys + hybrid % Phys/Accuracy) combine V_max
@@ -2543,10 +2548,15 @@ export default function App() {
 
     setManualMappings((prev) => {
       const next = { ...prev };
-      // Store overrides keyed by RePoE internal stat_id when mapping within the mod's pool so all 28 categories
-      // and hybrids sharing this RePoE stat inherit the fix automatically.
-      // Fall back to `mod.id` only when the mod has no RePoE stat ID (custom/starter) or the user explicitly picked a cross-pool ID.
-      if (primaryRepoeKey && statPoolType === expectedPoolType) {
+      if (mod.isPseudo && mod.pseudoKind) {
+        delete next[mod.id];
+        next[getPseudoManualMappingKey(mod.pseudoKind)] = {
+          statId: stat.id,
+          statText: stat.text,
+        };
+      } else if (primaryRepoeKey && statPoolType === expectedPoolType) {
+        // Store overrides keyed by RePoE internal stat_id when mapping within the mod's pool so all 28 categories
+        // and hybrids sharing this RePoE stat inherit the fix automatically.
         delete next[mod.id];
         next[getRepoeManualMappingKey(primaryRepoeKey)] = {
           statId: stat.id,
@@ -2564,6 +2574,9 @@ export default function App() {
     setManualMappings((prev) => {
       const next = { ...prev };
       delete next[mod.id];
+      if (mod.isPseudo && mod.pseudoKind) {
+        delete next[getPseudoManualMappingKey(mod.pseudoKind)];
+      }
       if (primaryRepoeKey) {
         delete next[getRepoeManualMappingKey(primaryRepoeKey)];
       }

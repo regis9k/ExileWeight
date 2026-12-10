@@ -1,5 +1,6 @@
 import {
   BaseItemEntry,
+  ManualStatMappings,
   ModDefinition,
   PseudoModKind,
   PseudoStatComponent,
@@ -9,6 +10,7 @@ import {
 import {
   StatLookupIndex,
   getOrBuildStatLookupIndex,
+  getPseudoManualMappingKey,
   normalizeStatTemplate,
   stripLocalSuffix,
 } from './statMatcher';
@@ -107,22 +109,58 @@ const EXTRA_ELE_DMG_TEMPLATES = new Set([
 ]);
 
 // --- Pre-normalized Native Pseudo Templates (module-scope constants) ---
-const NATIVE_PSEUDO_ELE_RES_TEMPLATES = [
-  '#% total elemental resistance',
-  '#% total to elemental resistance',
-  '#% total elemental resistances',
-] as const;
+// CRITICAL: `total_attributes` matches ONLY `+# total to attributes` (sum of Str+Dex+Int),
+// NEVER `+# total to all attributes` (which only counts `+to all Attributes` rolls).
+const NATIVE_PSEUDO_TEMPLATES_BY_KIND: Partial<Record<PseudoModKind, readonly string[]>> = {
+  total_attributes: ['+# total to attributes', '# total to attributes'],
+  total_strength: ['+# total to strength', '# total to strength'],
+  total_dexterity: ['+# total to dexterity', '# total to dexterity'],
+  total_intelligence: ['+# total to intelligence', '# total to intelligence'],
+  total_max_life: [
+    '+# total maximum life',
+    '# total maximum life',
+    '+# total to maximum life',
+    '# total to maximum life',
+  ],
+  total_ele_res: [
+    '+#% total elemental resistance',
+    '#% total elemental resistance',
+    '+#% total to elemental resistance',
+    '#% total to elemental resistance',
+    '+#% total elemental resistances',
+    '#% total elemental resistances',
+  ],
+  total_all_res: [
+    '+#% total resistance',
+    '#% total resistance',
+    '+#% total to resistance',
+    '#% total to resistance',
+    '+#% total all resistances',
+    '#% total all resistances',
+    '+#% total elemental and chaos resistance',
+    '#% total elemental and chaos resistance',
+  ],
+  total_max_mana: [
+    '+# total maximum mana',
+    '# total maximum mana',
+    '+# total to maximum mana',
+    '# total to maximum mana',
+  ],
+  total_spirit: [
+    '+# total spirit',
+    '# total spirit',
+    '+# total to spirit',
+    '# total to spirit',
+  ],
+};
+
+const NATIVE_PSEUDO_ELE_RES_TEMPLATES = NATIVE_PSEUDO_TEMPLATES_BY_KIND.total_ele_res!;
 
 const NATIVE_PSEUDO_CHAOS_RES_TEMPLATES = [
+  '+#% total chaos resistance',
   '#% total chaos resistance',
+  '+#% total to chaos resistance',
   '#% total to chaos resistance',
-] as const;
-
-const NATIVE_PSEUDO_ALL_RES_TEMPLATES = [
-  '#% total resistance',
-  '#% total to resistance',
-  '#% total all resistances',
-  '#% total elemental and chaos resistance',
 ] as const;
 
 // --- Pre-built Static Template Lists (avoid per-call allocations/spreading) ---
@@ -382,6 +420,11 @@ function findNativePseudoEntry(
   templates: readonly string[]
 ): TradeStatEntry | undefined {
   for (const tpl of templates) {
+    const nativeId = statIndex.pseudoByNormalizedText.get(tpl);
+    if (nativeId) {
+      const entry = statIndex.byId.get(nativeId);
+      if (entry) return entry;
+    }
     const hits = statIndex.byTypeAndNormalizedText.get(`pseudo::${tpl}`);
     if (hits && hits.length > 0) return hits[0];
   }
@@ -389,7 +432,57 @@ function findNativePseudoEntry(
 }
 
 /**
+ * O(1) lookup resolving an ExileWeight `PseudoModKind` to its exact native PoE 2 Trade `pseudo.*` stat ID
+ * via `statIndex.pseudoByNormalizedText`. Returns `undefined` when no native `pseudo.*` stat exists
+ * in the active Trade catalog (triggering automatic constituent expansion fallback).
+ */
+export function resolveNativePseudoStatId(
+  pseudoKind: PseudoModKind,
+  statIndex: StatLookupIndex
+): string | undefined {
+  const templates = NATIVE_PSEUDO_TEMPLATES_BY_KIND[pseudoKind];
+  if (!templates) return undefined;
+  for (const tpl of templates) {
+    const id = statIndex.pseudoByNormalizedText.get(tpl);
+    if (id) return id;
+  }
+  return undefined;
+}
+
+/**
+ * O(1) lookup returning the full native `TradeStatEntry` for a `PseudoModKind` when present in `tradeStats`.
+ */
+export function resolveNativePseudoStatEntry(
+  pseudoKind: PseudoModKind,
+  statIndex: StatLookupIndex
+): TradeStatEntry | undefined {
+  const id = resolveNativePseudoStatId(pseudoKind, statIndex);
+  return id ? statIndex.byId.get(id) : undefined;
+}
+
+/**
+ * Checks whether the user explicitly overrode a Pseudo Mod's Trade stat ID via `overrideStatId` or `manualMappings`.
+ */
+export function resolvePseudoOverrideStatId(
+  mod: Pick<ModDefinition, 'id' | 'pseudoKind'>,
+  manualMappings?: ManualStatMappings,
+  overrideStatId?: string
+): string | undefined {
+  if (overrideStatId && overrideStatId.trim()) return overrideStatId.trim();
+  if (!manualMappings) return undefined;
+  const direct = manualMappings[mod.id]?.statId;
+  if (direct && direct.trim()) return direct.trim();
+  if (mod.pseudoKind) {
+    const byKind = manualMappings[getPseudoManualMappingKey(mod.pseudoKind)]?.statId;
+    if (byKind && byKind.trim()) return byKind.trim();
+  }
+  return undefined;
+}
+
+/**
  * Builds the exact list of `PseudoStatComponent`s for a given `PseudoModKind` via O(1) Map lookups.
+ * Prefers a single native PoE 2 `pseudo.*` stat whenever present in `statIndex.pseudoByNormalizedText`,
+ * falling back cleanly to constituent explicit/implicit/desecrated expansion when absent.
  */
 function buildComponentsForPseudoKind(params: {
   pseudoKind: PseudoModKind;
@@ -398,6 +491,12 @@ function buildComponentsForPseudoKind(params: {
   hintHashes?: Set<string>;
 }): PseudoStatComponent[] {
   const { pseudoKind, statIndex, isLocalWeapon = false, hintHashes } = params;
+
+  const nativePseudoId = resolveNativePseudoStatId(pseudoKind, statIndex);
+  if (nativePseudoId) {
+    return [{ statId: nativePseudoId, primaryFactor: 1, rawReqFactor: 1 }];
+  }
+
   const components: PseudoStatComponent[] = [];
 
   const pushEntries = (
@@ -418,20 +517,16 @@ function buildComponentsForPseudoKind(params: {
 
   switch (pseudoKind) {
     case 'total_ele_res': {
-      const pseudoEle = findNativePseudoEntry(statIndex, NATIVE_PSEUDO_ELE_RES_TEMPLATES);
-      if (pseudoEle) {
-        pushEntries([pseudoEle], 1, 1);
-      } else {
-        pushEntries(collectEntriesByTemplates(statIndex, SINGLE_ELE_RES_LIST), 1, 1);
-        pushEntries(collectEntriesByTemplates(statIndex, DUAL_ELE_RES_LIST), 2, 2);
-        pushEntries(collectEntriesByTemplates(statIndex, ALL_ELE_RES_LIST), 3, 3);
-        pushEntries(collectEntriesByTemplates(statIndex, ELE_CHAOS_RES_LIST), 1, 1);
-        pushEntries(collectEntriesByTemplates(statIndex, ALL_RES_INCLUDING_CHAOS_LIST), 3, 3);
-      }
+      pushEntries(collectEntriesByTemplates(statIndex, SINGLE_ELE_RES_LIST), 1, 1);
+      pushEntries(collectEntriesByTemplates(statIndex, DUAL_ELE_RES_LIST), 2, 2);
+      pushEntries(collectEntriesByTemplates(statIndex, ALL_ELE_RES_LIST), 3, 3);
+      pushEntries(collectEntriesByTemplates(statIndex, ELE_CHAOS_RES_LIST), 1, 1);
+      pushEntries(collectEntriesByTemplates(statIndex, ALL_RES_INCLUDING_CHAOS_LIST), 3, 3);
       break;
     }
 
     case 'total_all_res': {
+      // Fallback when `+#% total resistance` is absent: prefer native Ele + Chaos pseudos if present, else constituents
       const pseudoEle = findNativePseudoEntry(statIndex, NATIVE_PSEUDO_ELE_RES_TEMPLATES);
       const pseudoChaos = findNativePseudoEntry(statIndex, NATIVE_PSEUDO_CHAOS_RES_TEMPLATES);
 
@@ -629,16 +724,18 @@ function buildComponentsForPseudoKind(params: {
 
 /**
  * Expands ANY of the 12 Pseudo Mods into exact PoE 2 Trade API Weighted Sum filters.
- * Overlapping `statId`s within the same pseudo mod are deduplicated cleanly; overlapping
- * `statId`s across multiple selected pseudo mods are summed by the caller.
+ * Emits ONE single native `pseudo.*` filter (or user override) when available,
+ * and falls back cleanly to deduplicated constituent expansion otherwise.
  */
 export function expandPseudoModFilters(params: {
   mod: ModDefinition;
   multiplier: number;
   tradeStats: TradeStatEntry[];
   statIndex?: StatLookupIndex;
+  manualMappings?: ManualStatMappings;
+  overrideStatId?: string;
 }): WeightedFilterEntry[] {
-  const { mod, multiplier, tradeStats, statIndex } = params;
+  const { mod, multiplier, tradeStats, statIndex, manualMappings, overrideStatId } = params;
   if (!mod.isPseudo || !mod.pseudoKind || !mod.pseudoMeta) return [];
 
   const vMaxPrimary = mod.pseudoMeta.vMaxPrimary || mod.pseudoMeta.vMaxEle;
@@ -650,12 +747,25 @@ export function expandPseudoModFilters(params: {
 
   if (wPrimary <= 0 && wChaos <= 0) return [];
 
+  const userOverrideId = resolvePseudoOverrideStatId(mod, manualMappings, overrideStatId);
+  if (userOverrideId) {
+    const weight = round3(wPrimary);
+    return weight > 0 ? [{ statId: userOverrideId, weight }] : [];
+  }
+
+  const index = statIndex ?? getOrBuildStatLookupIndex(tradeStats);
+  const nativePseudoId = resolveNativePseudoStatId(mod.pseudoKind, index);
+  if (nativePseudoId) {
+    const weight = round3(wPrimary);
+    return weight > 0 ? [{ statId: nativePseudoId, weight }] : [];
+  }
+
   const components =
     mod.pseudoMeta.components && mod.pseudoMeta.components.length > 0
       ? mod.pseudoMeta.components
       : buildComponentsForPseudoKind({
           pseudoKind: mod.pseudoKind,
-          statIndex: statIndex ?? getOrBuildStatLookupIndex(tradeStats),
+          statIndex: index,
           isLocalWeapon: mod.pseudoMeta.isLocalWeapon,
         });
 
@@ -687,8 +797,19 @@ export function expandPseudoResistanceFilters(params: {
   multiplier: number;
   tradeStats: TradeStatEntry[];
   statIndex?: StatLookupIndex;
+  manualMappings?: ManualStatMappings;
+  overrideStatId?: string;
 }): WeightedFilterEntry[] {
-  const { pseudoKind, vMaxEle, vMaxChaos = 0, multiplier, tradeStats, statIndex } = params;
+  const {
+    pseudoKind,
+    vMaxEle,
+    vMaxChaos = 0,
+    multiplier,
+    tradeStats,
+    statIndex,
+    manualMappings,
+    overrideStatId,
+  } = params;
   const syntheticMod: ModDefinition = {
     id: `pseudo::${pseudoKind}`,
     group: pseudoKind,
@@ -707,7 +828,14 @@ export function expandPseudoResistanceFilters(params: {
     },
     tiers: [],
   };
-  return expandPseudoModFilters({ mod: syntheticMod, multiplier, tradeStats, statIndex });
+  return expandPseudoModFilters({
+    mod: syntheticMod,
+    multiplier,
+    tradeStats,
+    statIndex,
+    manualMappings,
+    overrideStatId,
+  });
 }
 
 export type PseudoModRequiredConstraint =
@@ -718,49 +846,46 @@ export type PseudoResistanceRequiredConstraint = PseudoModRequiredConstraint;
 
 /**
  * Builds the safe Required (`REQ`) constraint for ANY of the 12 Pseudo Mods:
- * - For `total_ele_res` / `total_all_res`, emits a single native `pseudo.` filter in `AND` when present.
- * - For all other cases (and all non-resistance pseudo mods), emits a dedicated `type: 'weight'`
- *   stat group with `value: { min: reqMin || 1 }` and unnormalized raw unit weights (`1`, `2`, `3`, or `4`)
- *   so PoE 2 Trade enforces the true combined minimum stat sum (e.g. `Life >= 150` counts `1` per flat Life + `2` per Str).
+ * - Whenever a native PoE 2 `pseudo.*` stat ID (or user override) resolves, emits ONE single
+ *   filter directly inside the main `AND` group (zero extra raw-weight group workaround).
+ * - Only when no native `pseudo.*` stat exists in `tradeStats`, falls back to a dedicated
+ *   `type: 'weight'` stat group with `value: { min: reqMin || 1 }` and unnormalized raw unit weights.
  */
 export function buildPseudoModRequiredConstraint(params: {
   mod: ModDefinition;
   reqMin?: number;
   tradeStats: TradeStatEntry[];
   statIndex?: StatLookupIndex;
+  manualMappings?: ManualStatMappings;
+  overrideStatId?: string;
 }): PseudoModRequiredConstraint | null {
-  const { mod, reqMin, tradeStats, statIndex } = params;
+  const { mod, reqMin, tradeStats, statIndex, manualMappings, overrideStatId } = params;
   if (!mod.isPseudo || !mod.pseudoKind) return null;
 
   const validMin =
     reqMin !== undefined && Number.isFinite(reqMin) && reqMin > 0 ? reqMin : undefined;
 
-  const index = statIndex ?? getOrBuildStatLookupIndex(tradeStats);
-
-  if (mod.pseudoKind === 'total_ele_res') {
-    const pseudoEle = findNativePseudoEntry(index, NATIVE_PSEUDO_ELE_RES_TEMPLATES);
-    if (pseudoEle) {
-      return {
-        kind: 'and',
-        filter: {
-          statId: pseudoEle.id,
-          ...(validMin !== undefined ? { min: validMin } : {}),
-        },
-      };
-    }
+  const userOverrideId = resolvePseudoOverrideStatId(mod, manualMappings, overrideStatId);
+  if (userOverrideId) {
+    return {
+      kind: 'and',
+      filter: {
+        statId: userOverrideId,
+        ...(validMin !== undefined ? { min: validMin } : {}),
+      },
+    };
   }
 
-  if (mod.pseudoKind === 'total_all_res') {
-    const pseudoAll = findNativePseudoEntry(index, NATIVE_PSEUDO_ALL_RES_TEMPLATES);
-    if (pseudoAll) {
-      return {
-        kind: 'and',
-        filter: {
-          statId: pseudoAll.id,
-          ...(validMin !== undefined ? { min: validMin } : {}),
-        },
-      };
-    }
+  const index = statIndex ?? getOrBuildStatLookupIndex(tradeStats);
+  const nativePseudoId = resolveNativePseudoStatId(mod.pseudoKind, index);
+  if (nativePseudoId) {
+    return {
+      kind: 'and',
+      filter: {
+        statId: nativePseudoId,
+        ...(validMin !== undefined ? { min: validMin } : {}),
+      },
+    };
   }
 
   const components =
@@ -797,18 +922,28 @@ export function buildPseudoModRequiredConstraint(params: {
 }
 
 /**
- * Resolves all deduplicated constituent Trade `stat_id`s for a Pseudo Mod via O(1) lookup,
+ * Resolves the Trade `stat_id`(s) for a Pseudo Mod via O(1) lookup,
  * used when a Pseudo Mod is marked `NOT` or placed inside a `COUNT` group.
+ * Emits a single `[nativePseudoId]` (or `[userOverrideId]`) whenever available,
+ * falling back cleanly to deduplicated constituent stat IDs otherwise.
  */
 export function resolvePseudoModStatIds(params: {
   mod: ModDefinition;
   tradeStats: TradeStatEntry[];
   statIndex?: StatLookupIndex;
+  manualMappings?: ManualStatMappings;
+  overrideStatId?: string;
 }): string[] {
-  const { mod, tradeStats, statIndex } = params;
+  const { mod, tradeStats, statIndex, manualMappings, overrideStatId } = params;
   if (!mod.isPseudo || !mod.pseudoKind) return [];
 
+  const userOverrideId = resolvePseudoOverrideStatId(mod, manualMappings, overrideStatId);
+  if (userOverrideId) return [userOverrideId];
+
   const index = statIndex ?? getOrBuildStatLookupIndex(tradeStats);
+  const nativePseudoId = resolveNativePseudoStatId(mod.pseudoKind, index);
+  if (nativePseudoId) return [nativePseudoId];
+
   const components =
     mod.pseudoMeta?.components && mod.pseudoMeta.components.length > 0
       ? mod.pseudoMeta.components
@@ -961,6 +1096,24 @@ export function buildAllPseudoMods(params: {
 
   const result: ModDefinition[] = [];
 
+  const resolvePseudoDisplayMeta = (
+    kind: PseudoModKind,
+    components: PseudoStatComponent[],
+    fallbackText: string
+  ) => {
+    const nativeEntry = resolveNativePseudoStatEntry(kind, statIndex);
+    return {
+      nativePseudoStatId: nativeEntry?.id,
+      nativePseudoStatText: nativeEntry?.text,
+      tradeStatId: nativeEntry
+        ? nativeEntry.id
+        : components.length > 0
+          ? `pseudo::${kind}`
+          : undefined,
+      tradeStatText: nativeEntry ? nativeEntry.text : fallbackText,
+    };
+  };
+
   // -------------------------------------------------------------------------
   // 1 & 2. Resistances: total_ele_res & total_all_res
   // -------------------------------------------------------------------------
@@ -999,11 +1152,21 @@ export function buildAllPseudoMods(params: {
       statIndex,
       hintHashes,
     });
+    const eleNative = resolvePseudoDisplayMeta(
+      'total_ele_res',
+      eleComponents,
+      `Auto-expands to ${eleComponents.length} Ele Res Trade stats (Implicits + Explicits + Desecrated)`
+    );
     const allComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_all_res',
       statIndex,
       hintHashes,
     });
+    const allNative = resolvePseudoDisplayMeta(
+      'total_all_res',
+      allComponents,
+      `Auto-expands to ${allComponents.length} Ele + Chaos Res Trade stats (Implicits + Explicits + Desecrated)`
+    );
 
     result.push({
       id: `${categoryId}::pseudo::total_ele_res`,
@@ -1024,13 +1187,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Fire/Cold/Light (1×) · Dual (2×) · All Ele (3×) · T1 ${formatNumberCompact(vMaxEle)}%`,
         tooltip:
           'Sums Fire, Cold, Lightning (1×), Dual-Element (2×), All Elemental (3×), and Ele+Chaos (1×) across explicits, implicits & desecrated mods.',
+        nativePseudoStatId: eleNative.nativePseudoStatId,
+        nativePseudoStatText: eleNative.nativePseudoStatText,
         components: eleComponents,
       },
-      tradeStatId: eleComponents.length > 0 ? 'pseudo::total_ele_res' : undefined,
-      tradeStatText:
-        eleComponents.length === 1 && eleComponents[0].statId.startsWith('pseudo.')
-          ? `Pseudo stat (${eleComponents[0].statId})`
-          : `Auto-expands to ${eleComponents.length} Ele Res Trade stats (Implicits + Explicits + Desecrated)`,
+      tradeStatId: eleNative.tradeStatId,
+      tradeStatText: eleNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::ele_t1`,
@@ -1063,10 +1225,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Implicits+Explicits · T1 Ele ${formatNumberCompact(vMaxEle)}% / Chaos ${formatNumberCompact(vMaxChaos)}%`,
         tooltip:
           'Sums Elemental Resistances normalized to T1 Ele Res PLUS Chaos Resistance normalized to T1 Chaos Res (incl. Ele+Chaos hybrids & All Res).',
+        nativePseudoStatId: allNative.nativePseudoStatId,
+        nativePseudoStatText: allNative.nativePseudoStatText,
         components: allComponents,
       },
-      tradeStatId: allComponents.length > 0 ? 'pseudo::total_all_res' : undefined,
-      tradeStatText: `Auto-expands to ${allComponents.length} Ele + Chaos Res Trade stats (Implicits + Explicits + Desecrated)`,
+      tradeStatId: allNative.tradeStatId,
+      tradeStatText: allNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::all_ele_t1`,
@@ -1138,6 +1302,11 @@ export function buildAllPseudoMods(params: {
       statIndex,
       hintHashes,
     });
+    const attrNative = resolvePseudoDisplayMeta(
+      'total_attributes',
+      attrComponents,
+      `Auto-expands to ${attrComponents.length} Attribute Trade stats`
+    );
     result.push({
       id: `${categoryId}::pseudo::total_attributes`,
       group: 'PseudoTotalAttributes',
@@ -1157,10 +1326,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Str/Dex/Int (1×) · Dual (2×) · All Attr (3×) · T1 +${formatNumberCompact(vMaxAttr)}`,
         tooltip:
           'Sums Strength, Dexterity, Intelligence (1×), Dual Attributes (2×), and All Attributes (3×) across explicits, implicits & desecrated mods.',
+        nativePseudoStatId: attrNative.nativePseudoStatId,
+        nativePseudoStatText: attrNative.nativePseudoStatText,
         components: attrComponents,
       },
-      tradeStatId: attrComponents.length > 0 ? 'pseudo::total_attributes' : undefined,
-      tradeStatText: `Auto-expands to ${attrComponents.length} Attribute Trade stats`,
+      tradeStatId: attrNative.tradeStatId,
+      tradeStatText: attrNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::attr_t1`,
@@ -1180,6 +1351,11 @@ export function buildAllPseudoMods(params: {
       statIndex,
       hintHashes,
     });
+    const strNative = resolvePseudoDisplayMeta(
+      'total_strength',
+      strComponents,
+      `Auto-expands to ${strComponents.length} Strength Trade stats`
+    );
     result.push({
       id: `${categoryId}::pseudo::total_strength`,
       group: 'PseudoTotalStrength',
@@ -1199,10 +1375,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Str + Dual Str + All Attr (1×) · T1 +${formatNumberCompact(vMaxStr)}`,
         tooltip:
           'Sums flat Strength (1×), Str+Dex (1×), Str+Int (1×), and All Attributes (1×) across explicits, implicits & desecrated mods.',
+        nativePseudoStatId: strNative.nativePseudoStatId,
+        nativePseudoStatText: strNative.nativePseudoStatText,
         components: strComponents,
       },
-      tradeStatId: strComponents.length > 0 ? 'pseudo::total_strength' : undefined,
-      tradeStatText: `Auto-expands to ${strComponents.length} Strength Trade stats`,
+      tradeStatId: strNative.tradeStatId,
+      tradeStatText: strNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::str_t1`,
@@ -1222,6 +1400,11 @@ export function buildAllPseudoMods(params: {
       statIndex,
       hintHashes,
     });
+    const dexNative = resolvePseudoDisplayMeta(
+      'total_dexterity',
+      dexComponents,
+      `Auto-expands to ${dexComponents.length} Dexterity Trade stats`
+    );
     result.push({
       id: `${categoryId}::pseudo::total_dexterity`,
       group: 'PseudoTotalDexterity',
@@ -1241,10 +1424,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Dex + Dual Dex + All Attr (1×) · T1 +${formatNumberCompact(vMaxDex)}`,
         tooltip:
           'Sums flat Dexterity (1×), Str+Dex (1×), Dex+Int (1×), and All Attributes (1×) across explicits, implicits & desecrated mods.',
+        nativePseudoStatId: dexNative.nativePseudoStatId,
+        nativePseudoStatText: dexNative.nativePseudoStatText,
         components: dexComponents,
       },
-      tradeStatId: dexComponents.length > 0 ? 'pseudo::total_dexterity' : undefined,
-      tradeStatText: `Auto-expands to ${dexComponents.length} Dexterity Trade stats`,
+      tradeStatId: dexNative.tradeStatId,
+      tradeStatText: dexNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::dex_t1`,
@@ -1264,6 +1449,11 @@ export function buildAllPseudoMods(params: {
       statIndex,
       hintHashes,
     });
+    const intNative = resolvePseudoDisplayMeta(
+      'total_intelligence',
+      intComponents,
+      `Auto-expands to ${intComponents.length} Intelligence Trade stats`
+    );
     result.push({
       id: `${categoryId}::pseudo::total_intelligence`,
       group: 'PseudoTotalIntelligence',
@@ -1283,10 +1473,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Int + Dual Int + All Attr (1×) · T1 +${formatNumberCompact(vMaxInt)}`,
         tooltip:
           'Sums flat Intelligence (1×), Str+Int (1×), Dex+Int (1×), and All Attributes (1×) across explicits, implicits & desecrated mods.',
+        nativePseudoStatId: intNative.nativePseudoStatId,
+        nativePseudoStatText: intNative.nativePseudoStatText,
         components: intComponents,
       },
-      tradeStatId: intComponents.length > 0 ? 'pseudo::total_intelligence' : undefined,
-      tradeStatText: `Auto-expands to ${intComponents.length} Intelligence Trade stats`,
+      tradeStatId: intNative.tradeStatId,
+      tradeStatText: intNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::int_t1`,
@@ -1315,6 +1507,11 @@ export function buildAllPseudoMods(params: {
       statIndex,
       hintHashes,
     });
+    const lifeNative = resolvePseudoDisplayMeta(
+      'total_max_life',
+      lifeComponents,
+      `Auto-expands to ${lifeComponents.length} Effective Life Trade stats (Flat Life + 2× Str)`
+    );
     result.push({
       id: `${categoryId}::pseudo::total_max_life`,
       group: 'PseudoTotalMaximumLife',
@@ -1334,10 +1531,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Flat Life (1×) + Strength (2×) · T1 +${formatNumberCompact(vMaxLife)}`,
         tooltip:
           'PoE 2 Effective Life: sums flat maximum Life (1×) plus 2× Strength, Dual-Str & All Attributes (1 Str = +2 Life).',
+        nativePseudoStatId: lifeNative.nativePseudoStatId,
+        nativePseudoStatText: lifeNative.nativePseudoStatText,
         components: lifeComponents,
       },
-      tradeStatId: lifeComponents.length > 0 ? 'pseudo::total_max_life' : undefined,
-      tradeStatText: `Auto-expands to ${lifeComponents.length} Effective Life Trade stats (Flat Life + 2× Str)`,
+      tradeStatId: lifeNative.tradeStatId,
+      tradeStatText: lifeNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::life_t1`,
@@ -1366,6 +1565,11 @@ export function buildAllPseudoMods(params: {
       statIndex,
       hintHashes,
     });
+    const manaNative = resolvePseudoDisplayMeta(
+      'total_max_mana',
+      manaComponents,
+      `Auto-expands to ${manaComponents.length} Effective Mana Trade stats (Flat Mana + 2× Int)`
+    );
     result.push({
       id: `${categoryId}::pseudo::total_max_mana`,
       group: 'PseudoTotalMaximumMana',
@@ -1385,10 +1589,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Flat Mana (1×) + Intelligence (2×) · T1 +${formatNumberCompact(vMaxMana)}`,
         tooltip:
           'PoE 2 Effective Mana: sums flat maximum Mana (1×) plus 2× Intelligence, Dual-Int & All Attributes (1 Int = +2 Mana).',
+        nativePseudoStatId: manaNative.nativePseudoStatId,
+        nativePseudoStatText: manaNative.nativePseudoStatText,
         components: manaComponents,
       },
-      tradeStatId: manaComponents.length > 0 ? 'pseudo::total_max_mana' : undefined,
-      tradeStatText: `Auto-expands to ${manaComponents.length} Effective Mana Trade stats (Flat Mana + 2× Int)`,
+      tradeStatId: manaNative.tradeStatId,
+      tradeStatText: manaNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::mana_t1`,
@@ -1417,6 +1623,11 @@ export function buildAllPseudoMods(params: {
       statIndex,
       hintHashes,
     });
+    const rarityNative = resolvePseudoDisplayMeta(
+      'total_rarity',
+      rarityComponents,
+      `Auto-expands to ${rarityComponents.length} Item Rarity Trade stats`
+    );
     result.push({
       id: `${categoryId}::pseudo::total_rarity`,
       group: 'PseudoTotalItemRarity',
@@ -1436,10 +1647,12 @@ export function buildAllPseudoMods(params: {
         subtitle: `Explicits + Implicits + Desecrated · T1 ${formatNumberCompact(vMaxRarity)}%`,
         tooltip:
           'Sums Prefix/Suffix, Implicit (e.g. Gold Ring / Gold Amulet) & Desecrated Item Rarity, normalized to a single T1 Rarity roll.',
+        nativePseudoStatId: rarityNative.nativePseudoStatId,
+        nativePseudoStatText: rarityNative.nativePseudoStatText,
         components: rarityComponents,
       },
-      tradeStatId: rarityComponents.length > 0 ? 'pseudo::total_rarity' : undefined,
-      tradeStatText: `Auto-expands to ${rarityComponents.length} Item Rarity Trade stats`,
+      tradeStatId: rarityNative.tradeStatId,
+      tradeStatText: rarityNative.tradeStatText,
       tiers: [
         {
           id: `${categoryId}::pseudo::rarity_t1`,
@@ -1470,6 +1683,11 @@ export function buildAllPseudoMods(params: {
         statIndex,
         hintHashes,
       });
+      const spiritNative = resolvePseudoDisplayMeta(
+        'total_spirit',
+        spiritComponents,
+        `Auto-expands to ${spiritComponents.length} flat Spirit Trade stats`
+      );
       result.push({
         id: `${categoryId}::pseudo::total_spirit`,
         group: 'PseudoTotalSpirit',
@@ -1489,10 +1707,12 @@ export function buildAllPseudoMods(params: {
           subtitle: `Explicit + Implicit + Desecrated · T1 +${formatNumberCompact(vMaxSpirit)}`,
           tooltip:
             'Sums flat +# to Spirit across explicits, Solar Amulet / Vaal implicits & desecrated mods.',
+          nativePseudoStatId: spiritNative.nativePseudoStatId,
+          nativePseudoStatText: spiritNative.nativePseudoStatText,
           components: spiritComponents,
         },
-        tradeStatId: spiritComponents.length > 0 ? 'pseudo::total_spirit' : undefined,
-        tradeStatText: `Auto-expands to ${spiritComponents.length} flat Spirit Trade stats`,
+        tradeStatId: spiritNative.tradeStatId,
+        tradeStatText: spiritNative.tradeStatText,
         tiers: [
           {
             id: `${categoryId}::pseudo::spirit_t1`,

@@ -223,8 +223,13 @@ const ModRowInner: React.FC<ModRowProps> = ({
               <span
                 className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#172542] text-[#93c5fd] border border-[#2c4a82]"
                 title={
-                  mod.pseudoMeta?.tooltip ||
-                  'Normalized Pseudo Mod: combines equivalent PoE 2 stats across explicits, implicits & desecrated mods'
+                  `${mod.pseudoMeta?.tooltip || 'Normalized Pseudo Mod: combines equivalent PoE 2 stats across explicits, implicits & desecrated mods'}${
+                    resolvedStatId && resolvedStatId.startsWith('pseudo.')
+                      ? `\nNative Trade stat: ${resolvedStatText || mod.text} (${resolvedStatId})`
+                      : isManualMapping && resolvedStatId
+                        ? `\nCustom override: ${resolvedStatText || mod.text} (${resolvedStatId})`
+                        : ''
+                  }`
                 }
               >
                 PSEUDO
@@ -277,7 +282,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
               </span>
             )}
 
-            {isManualMapping && !mod.isPseudo && (
+            {isManualMapping && (
               <button
                 type="button"
                 onClick={() => onOpenMapper(mod)}
@@ -408,62 +413,82 @@ const ModRowInner: React.FC<ModRowProps> = ({
               )
             )}
 
-            {/* Unmapped warning or quick Map ID button + duplicate IDs badge + LOCAL badge (virtual pseudo rows auto-expand) */}
-            {!mod.isPseudo && (
-              isUnmapped ? (
+            {/* Trade stat ID link / mapper button (including native pseudo.* stat ID inspection & override) */}
+            {mod.isPseudo ? (
+              <button
+                type="button"
+                onClick={() => onOpenMapper(mod)}
+                aria-label={`Inspect or override Trade stat ID for ${mod.text}`}
+                title={
+                  isManualMapping && resolvedStatId
+                    ? `Trade stat: ${resolvedStatText || mod.text}\nID: ${resolvedStatId}\nSource: User override\nClick to inspect or switch Trade stat ID`
+                    : resolvedStatId && resolvedStatId.startsWith('pseudo.')
+                      ? `Native PoE 2 Pseudo stat: ${resolvedStatText || mod.text}\nID: ${resolvedStatId}\nEmits 1 clean Trade filter\nClick to inspect or override`
+                      : `${mod.tradeStatText || 'Auto-expands to constituent Trade stats'}\nFallback constituent expansion (no native pseudo.* ID in active catalog)\nClick to inspect or override`
+                }
+                className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  isManualMapping
+                    ? 'text-[#c89b3c] hover:text-[#f5d07a]'
+                    : resolvedStatId && resolvedStatId.startsWith('pseudo.')
+                      ? 'text-[#60a5fa]/85 hover:text-[#93c5fd]'
+                      : 'text-[#78756d] hover:text-[#e0b455]'
+                }`}
+              >
+                <Link2 className="w-3 h-3 shrink-0" />
+              </button>
+            ) : isUnmapped ? (
+              <button
+                type="button"
+                onClick={() => onOpenMapper(mod)}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#331818] border border-[#6e2b2b] text-[#fca5a5] hover:bg-[#472020] transition-colors cursor-pointer whitespace-nowrap"
+                title="No Trade API stat ID matched automatically. Click to map manually."
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>Map ID</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => onOpenMapper(mod)}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#331818] border border-[#6e2b2b] text-[#fca5a5] hover:bg-[#472020] transition-colors cursor-pointer whitespace-nowrap"
-                  title="No Trade API stat ID matched automatically. Click to map manually."
+                  aria-label={`Change Trade stat ID mapping for ${mod.text}`}
+                  title={`Trade stat: ${resolvedStatText || mod.text}\nID: ${resolvedStatId}${
+                    resolutionTier === 'user_override'
+                      ? '\nSource: User override'
+                      : resolutionTier === 'verified_map'
+                        ? '\nSource: Verified PoE 2 mapping'
+                        : resolutionTier === 'ee2_local_hint'
+                          ? '\nSource: EE2 (Local) metadata'
+                          : ''
+                  }\nClick to inspect or switch Trade stat ID`}
+                  className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                    isManualMapping
+                      ? 'text-[#c89b3c] hover:text-[#f5d07a]'
+                      : 'text-[#78756d] hover:text-[#e0b455]'
+                  }`}
                 >
-                  <AlertTriangle className="w-3 h-3 shrink-0" />
-                  <span>Map ID</span>
+                  <Link2 className="w-3 h-3 shrink-0" />
                 </button>
-              ) : (
-                <span className="inline-flex items-center gap-1.5">
+                {isAmbiguousUnverified && duplicateCandidateCount > 1 && (
                   <button
                     type="button"
                     onClick={() => onOpenMapper(mod)}
-                    aria-label={`Change Trade stat ID mapping for ${mod.text}`}
-                    title={`Trade stat: ${resolvedStatText || mod.text}\nID: ${resolvedStatId}${
-                      resolutionTier === 'user_override'
-                        ? '\nSource: User override'
-                        : resolutionTier === 'verified_map'
-                          ? '\nSource: Verified PoE 2 mapping'
-                          : resolutionTier === 'ee2_local_hint'
-                            ? '\nSource: EE2 (Local) metadata'
-                            : ''
-                    }\nClick to inspect or switch Trade stat ID`}
-                    className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                      isManualMapping
-                        ? 'text-[#c89b3c] hover:text-[#f5d07a]'
-                        : 'text-[#78756d] hover:text-[#e0b455]'
-                    }`}
+                    aria-label={`Switch among ${duplicateCandidateCount} matching Trade stat IDs for ${mod.text}`}
+                    title={`${duplicateCandidateCount} unverified Trade stats share this text (${resolvedStatId} active). Click to inspect or switch IDs.`}
+                    className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold bg-[#221d14] border border-[#6e5628]/80 text-[#e0b455] hover:bg-[#312819] hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <Link2 className="w-3 h-3 shrink-0" />
+                    {duplicateCandidateCount} IDs
                   </button>
-                  {isAmbiguousUnverified && duplicateCandidateCount > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenMapper(mod)}
-                      aria-label={`Switch among ${duplicateCandidateCount} matching Trade stat IDs for ${mod.text}`}
-                      title={`${duplicateCandidateCount} unverified Trade stats share this text (${resolvedStatId} active). Click to inspect or switch IDs.`}
-                      className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold bg-[#221d14] border border-[#6e5628]/80 text-[#e0b455] hover:bg-[#312819] hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      {duplicateCandidateCount} IDs
-                    </button>
-                  )}
-                  {isMappedLocal && (
-                    <span
-                      className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#251f12] text-[#e0b455] border border-[#524322]"
-                      title={`Mapped to local Trade stat: ${resolvedStatText} (${resolvedStatId})`}
-                    >
-                      LOCAL
-                    </span>
-                  )}
-                </span>
-              )
+                )}
+                {isMappedLocal && (
+                  <span
+                    className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#251f12] text-[#e0b455] border border-[#524322]"
+                    title={`Mapped to local Trade stat: ${resolvedStatText} (${resolvedStatId})`}
+                  >
+                    LOCAL
+                  </span>
+                )}
+              </span>
             )}
 
             {/* Delete button for saved Custom / Essence mods */}
@@ -624,7 +649,11 @@ const ModRowInner: React.FC<ModRowProps> = ({
             >
               CNT ONLY
             </div>
-          ) : mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos ? (
+          ) : mod.isPseudo &&
+            mod.pseudoKind === 'total_all_res' &&
+            mod.pseudoMeta?.vMaxChaos &&
+            !isManualMapping &&
+            !mod.pseudoMeta?.nativePseudoStatId ? (
             <div
               className="w-[62px] flex flex-col items-end font-mono tabular-nums text-[10px] leading-[1.25] shrink-0 whitespace-nowrap select-none"
               title={`1 T1 Ele (${formatNumberCompact(mod.pseudoMeta.vMaxEle)}%) = 100 pts -> w=${pseudoPrimaryWeight.toFixed(3)} · 1 T1 Chaos (${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%) = 100 pts -> w=${pseudoChaosWeight.toFixed(3)}`}

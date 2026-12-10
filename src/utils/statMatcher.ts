@@ -438,8 +438,23 @@ export interface StatLookupIndex {
   byStrippedNorm: Map<string, TradeStatEntry[]>;
   byStrippedStem: Map<string, TradeStatEntry[]>;
   byTokenKey: Map<string, TradeStatEntry[]>;
+  /** Pre-indexed native PoE 2 `pseudo.*` stat lookup: normalized lowercase text -> exact `pseudo.*` stat ID */
+  pseudoByNormalizedText: Map<string, string>;
   /** Pre-indexed inflating `rune.stat_*` IDs per Holistic defence/weapon target (built once per catalog) */
   inflatingRunes: InflatingRuneBuckets;
+}
+
+/**
+ * Normalizes a native `pseudo.*` stat label to clean lowercase text for exact O(1) lookup,
+ * preserving wording distinctions such as `+# total to attributes` vs `+# total to all attributes`.
+ */
+export function normalizePseudoExactText(text: string): string {
+  return cleanPoe2Markup(text)
+    .replace(/\r?\n/g, ' ')
+    .replace(/\.\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
 }
 
 /**
@@ -457,6 +472,8 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
   const byStrippedNorm = new Map<string, TradeStatEntry[]>();
   const byStrippedStem = new Map<string, TradeStatEntry[]>();
   const byTokenKey = new Map<string, TradeStatEntry[]>();
+  const pseudoByNormalizedText = new Map<string, string>();
+  const pseudoPrimaryKeys = new Set<string>();
   const inflatingRunes: InflatingRuneBuckets = {
     armour: [],
     evasion: [],
@@ -489,6 +506,32 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
       entry.type === entryType ? entry : { ...entry, type: entryType };
 
     byId.set(normalizedEntry.id, normalizedEntry);
+
+    // Pre-index native PoE 2 `pseudo.*` stats once per Trade catalog (exact lowercase + sign-agnostic keys)
+    if (normalizedEntry.id.startsWith('pseudo.')) {
+      const registerPseudoKey = (rawText: string, isPrimary: boolean) => {
+        const exactKey = normalizePseudoExactText(rawText);
+        const signAgnosticKey = normalizeStatTemplate(rawText);
+        for (const key of [exactKey, signAgnosticKey]) {
+          if (!key) continue;
+          if (isPrimary) {
+            if (!pseudoPrimaryKeys.has(key)) {
+              pseudoPrimaryKeys.add(key);
+              pseudoByNormalizedText.set(key, normalizedEntry.id);
+            }
+          } else if (!pseudoByNormalizedText.has(key)) {
+            pseudoByNormalizedText.set(key, normalizedEntry.id);
+          }
+        }
+      };
+
+      registerPseudoKey(normalizedEntry.text, true);
+      if (normalizedEntry.aliases) {
+        for (const alias of normalizedEntry.aliases) {
+          registerPseudoKey(alias, false);
+        }
+      }
+    }
 
     // Pre-index inflating `rune.*` stat IDs once per Trade catalog
     if (normalizedEntry.id.startsWith('rune.')) {
@@ -558,6 +601,7 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
     byStrippedNorm,
     byStrippedStem,
     byTokenKey,
+    pseudoByNormalizedText,
     inflatingRunes,
   };
 }
@@ -625,6 +669,11 @@ function hasLocalHint(entry: TradeStatEntry): boolean {
 }
 
 export const REPOE_OVERRIDE_PREFIX = 'repoe::';
+export const PSEUDO_OVERRIDE_PREFIX = 'pseudo::';
+
+export function getPseudoManualMappingKey(pseudoKind: string): string {
+  return `${PSEUDO_OVERRIDE_PREFIX}${pseudoKind}`;
+}
 
 /**
  * Built-in verified RePoE internal `stat_id` -> canonical PoE 2 Trade stat hash (`stat_XXXXXXXXXX`).
@@ -947,6 +996,36 @@ export function matchModToTradeStat(
   const effectiveIsLocal = isModPrimaryStatLocal(mod, primaryRepoeStatId);
 
   if (mod.isPseudo) {
+    const directManual = manualMappings[mod.id];
+    const pseudoKindManual = mod.pseudoKind
+      ? manualMappings[getPseudoManualMappingKey(mod.pseudoKind)]
+      : undefined;
+    const manual = directManual?.statId ? directManual : pseudoKindManual?.statId ? pseudoKindManual : undefined;
+    if (manual?.statId) {
+      const entry = index.byId.get(manual.statId);
+      return {
+        statId: manual.statId,
+        statText: entry?.text ?? manual.statText,
+        isManual: true,
+        resolutionTier: 'user_override',
+        primaryRepoeStatId,
+        isLocal: false,
+      };
+    }
+
+    const nativeId = mod.pseudoMeta?.nativePseudoStatId;
+    if (nativeId) {
+      const nativeEntry = index.byId.get(nativeId);
+      return {
+        statId: nativeId,
+        statText: nativeEntry?.text ?? mod.pseudoMeta?.nativePseudoStatText ?? mod.tradeStatText,
+        isManual: false,
+        resolutionTier: 'verified_map',
+        primaryRepoeStatId,
+        isLocal: false,
+      };
+    }
+
     return {
       statId: mod.tradeStatId,
       statText: mod.tradeStatText,
@@ -1120,7 +1199,19 @@ export function findMatchingTradeCandidates(
   resolvedStatId?: string
 ): MatchingTradeCandidatesResult {
   if (mod.isPseudo) {
-    return { samePoolCandidates: [], allSameTextCandidates: [] };
+    const candidates: TradeStatEntry[] = [];
+    const seen = new Set<string>();
+    const addById = (id?: string) => {
+      if (!id || seen.has(id)) return;
+      const entry = index.byId.get(id);
+      if (entry) {
+        seen.add(id);
+        candidates.push(entry);
+      }
+    };
+    addById(resolvedStatId);
+    addById(mod.pseudoMeta?.nativePseudoStatId);
+    return { samePoolCandidates: candidates, allSameTextCandidates: candidates };
   }
 
   const resolvedEntry = resolvedStatId ? index.byId.get(resolvedStatId) : undefined;
