@@ -40,6 +40,7 @@ interface ModRowProps {
   duplicateCandidateCount: number;
   vmaxOverride?: number;
   isInHolistic?: boolean;
+  isInPseudo?: boolean;
   onToggle: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
   onCycleMode: (modId: string) => void;
@@ -99,6 +100,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
   duplicateCandidateCount,
   vmaxOverride,
   isInHolistic = false,
+  isInPseudo = false,
   onToggle,
   onMultiplierChange,
   onCycleMode,
@@ -118,10 +120,6 @@ const ModRowInner: React.FC<ModRowProps> = ({
   const pseudoPrimaryWeight = mod.isPseudo
     ? calculateFinalWeight(pseudoPrimaryVMax, multiplier)
     : weight;
-  const pseudoChaosWeight =
-    mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
-      ? calculateFinalWeight(mod.pseudoMeta.vMaxChaos, multiplier)
-      : 0;
   const hasAvailableTiers = summary.availableTiers.length > 0;
   const isUnmapped = !resolvedStatId;
   const isMappedLocal = Boolean(resolvedStatId && resolvedStatText && /\(local\)/i.test(resolvedStatText));
@@ -138,8 +136,9 @@ const ModRowInner: React.FC<ModRowProps> = ({
   const isNotMode = isSelected && mode === 'not';
   const isReqMode = isSelected && mode === 'req';
   const isCountMode = isSelected && mode === 'count';
-  const isRequiredOnly = isReqMode && multiplier === 0;
-  const isCountOnly = isCountMode && multiplier === 0;
+  const isPseudoSuppressedWeighted = isSelected && isInPseudo && mode === 'weighted';
+  const isRequiredOnly = isReqMode && (multiplier === 0 || isInPseudo);
+  const isCountOnly = isCountMode && (multiplier === 0 || isInPseudo);
   const showMinInput = isReqMode || isCountMode;
   const countStyle = isCountMode ? getCountGroupStyle(countGroup) : null;
   const modeLabel = getModeButtonLabel(mode, countGroup);
@@ -282,6 +281,16 @@ const ModRowInner: React.FC<ModRowProps> = ({
               </span>
             )}
 
+            {isInPseudo && (
+              <span
+                data-testid={`in-pseudo-badge-${mod.id}`}
+                className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#102338] text-[#7dd3fc] border border-[#24517a]"
+                title="Covered by active PSEUDO mod — automatically excluded from Weighted Sum and Top-N Max to prevent double-counting (REQ / NOT / COUNT still apply)"
+              >
+                IN PSEUDO
+              </span>
+            )}
+
             {isManualMapping && (
               <button
                 type="button"
@@ -303,7 +312,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
               aria-label={`Toggle tier breakdown for ${mod.text}`}
               title={
                 mod.isPseudo
-                  ? `${mod.tradeStatText || 'Implicits + Explicits · 1 T1 resist = 100 pts'} — Click to inspect normalization`
+                  ? `${mod.tradeStatText || 'Implicits + Explicits · 1 T1 = 100 pts'} — Click to inspect normalization`
                   : mod.pool === 'essence' && !mod.isCustom && summary.availableTiers.length > 0
                     ? `Granted by: ${summary.availableTiers.map((t) => t.name).join(', ')} — Click to expand tier breakdown`
                     : 'Click to inspect tier rolls and item level requirements'
@@ -312,12 +321,10 @@ const ModRowInner: React.FC<ModRowProps> = ({
             >
               {showTiers ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
               {mod.isPseudo ? (
-                <span className="text-[#93c5fd]/90">
+                <span className={mod.pseudoMeta?.isModifierCount ? 'text-[#8da7cf]' : 'text-[#93c5fd]/90'}>
                   {mod.pseudoMeta?.subtitle
                     ? mod.pseudoMeta.subtitle
-                    : mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
-                      ? `Implicits+Explicits · T1 Ele ${formatNumberCompact(mod.pseudoMeta.vMaxEle)}% / Chaos ${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%`
-                      : `Implicits+Explicits · T1 ${formatNumberCompact(pseudoPrimaryVMax)}`}
+                    : `Implicits+Explicits · T1 ${formatNumberCompact(pseudoPrimaryVMax)}`}
                 </span>
               ) : (
                 <>
@@ -514,7 +521,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
             data-row-interactive="true"
             onClick={(e) => e.stopPropagation()}
             className={`flex items-center gap-1 shrink-0 cursor-default transition-opacity ${
-              isNotMode ? 'opacity-45' : ''
+              isNotMode || (isSelected && isInPseudo) ? 'opacity-45' : ''
             }`}
           >
             <label htmlFor={multId} className="sr-only">
@@ -535,7 +542,9 @@ const ModRowInner: React.FC<ModRowProps> = ({
               title={
                 isNotMode
                   ? 'Excluded (NOT): omitted from Weighted Sum and Top-N Theoretical Max'
-                  : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
+                  : isSelected && isInPseudo
+                    ? 'Covered by active PSEUDO mod — weighted score suppressed to prevent double-counting (REQ / NOT / COUNT constraints still apply)'
+                    : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
               }
               className="w-12 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none transition-colors"
             />
@@ -636,7 +645,11 @@ const ModRowInner: React.FC<ModRowProps> = ({
           ) : isRequiredOnly ? (
             <div
               className="w-[62px] text-right font-mono tabular-nums text-[10px] font-semibold text-[#e0b455] shrink-0 whitespace-nowrap select-none"
-              title="Required only (Mult = 0): omitted from Weighted Sum and Top-N Theoretical Max"
+              title={
+                isInPseudo
+                  ? 'Covered by active PSEUDO mod — REQ filter still enforced while weighted score is suppressed'
+                  : 'Required only (Mult = 0): omitted from Weighted Sum and Top-N Theoretical Max'
+              }
             >
               REQ ONLY
             </div>
@@ -645,38 +658,30 @@ const ModRowInner: React.FC<ModRowProps> = ({
               className={`w-[62px] text-right font-mono tabular-nums text-[10px] font-semibold shrink-0 whitespace-nowrap select-none ${
                 countStyle ? countStyle.badgeTextClass : 'text-[#34d399]'
               }`}
-              title={`${modeLabel} only (Mult = 0): omitted from Weighted Sum and Top-N Theoretical Max`}
+              title={
+                isInPseudo
+                  ? `Covered by active PSEUDO mod — ${modeLabel} filter still enforced while weighted score is suppressed`
+                  : `${modeLabel} only (Mult = 0): omitted from Weighted Sum and Top-N Theoretical Max`
+              }
             >
               CNT ONLY
             </div>
-          ) : mod.isPseudo &&
-            mod.pseudoKind === 'total_all_res' &&
-            mod.pseudoMeta?.vMaxChaos &&
-            !isManualMapping &&
-            !mod.pseudoMeta?.nativePseudoStatId ? (
+          ) : isPseudoSuppressedWeighted ? (
             <div
-              className="w-[62px] flex flex-col items-end font-mono tabular-nums text-[10px] leading-[1.25] shrink-0 whitespace-nowrap select-none"
-              title={`1 T1 Ele (${formatNumberCompact(mod.pseudoMeta.vMaxEle)}%) = 100 pts -> w=${pseudoPrimaryWeight.toFixed(3)} · 1 T1 Chaos (${formatNumberCompact(mod.pseudoMeta.vMaxChaos)}%) = 100 pts -> w=${pseudoChaosWeight.toFixed(3)}`}
+              data-testid={`mod-weight-in-pseudo-${mod.id}`}
+              className="w-[62px] text-right font-mono tabular-nums text-[10px] font-semibold text-[#7dd3fc]/85 shrink-0 whitespace-nowrap select-none"
+              title="Covered by active PSEUDO mod — omitted from Weighted Sum and Top-N Theoretical Max to avoid double-counting"
             >
-              <div>
-                <span className="text-[#7a7870]">E </span>
-                <span className={isSelected ? 'text-[#e0b455] font-semibold' : 'text-[#b7b4aa]'}>
-                  {pseudoPrimaryWeight.toFixed(2)}
-                </span>
-              </div>
-              <div>
-                <span className="text-[#7a7870]">C </span>
-                <span className={isSelected ? 'text-[#c084fc] font-semibold' : 'text-[#b7b4aa]'}>
-                  {pseudoChaosWeight.toFixed(2)}
-                </span>
-              </div>
+              IN PSEUDO
             </div>
           ) : (
             <div
               className="w-[62px] text-right font-mono tabular-nums text-[11px] shrink-0 whitespace-nowrap select-none"
               title={
                 mod.isPseudo
-                  ? `1 T1 equivalent (${formatNumberCompact(pseudoPrimaryVMax)}) = 100 pts · w = 100 / ${formatNumberCompact(pseudoPrimaryVMax)} × ${multiplier} = ${pseudoPrimaryWeight.toFixed(3)}`
+                  ? mod.pseudoMeta?.isModifierCount
+                    ? `100 pts per modifier count · w = 100 × ${multiplier} = ${pseudoPrimaryWeight.toFixed(3)}`
+                    : `1 T1 equivalent (${formatNumberCompact(pseudoPrimaryVMax)}) = 100 pts · w = 100 / ${formatNumberCompact(pseudoPrimaryVMax)} × ${multiplier} = ${pseudoPrimaryWeight.toFixed(3)}`
                   : `Base: 100 / ${formatNumberCompact(summary.vMax)} = ${summary.baseWeight.toFixed(3)} × ${multiplier}${
                       summary.isVMaxOverridden ? ` (overridden from ${formatNumberCompact(summary.baseVMax)})` : ''
                     }`

@@ -112,10 +112,19 @@ export function shortenStatLabelForNote(rawText: string): string {
     .trim();
   const lower = text.toLowerCase();
 
+  // Modifier-Count Pseudos
+  if (/^#?\s*empty prefix modifiers$/i.test(text)) return 'Empty Pre';
+  if (/^#?\s*empty suffix modifiers$/i.test(text)) return 'Empty Suf';
+  if (/^#?\s*empty modifiers$/i.test(text)) return 'Empty Mods';
+  if (/^#?\s*implicit modifiers$/i.test(text)) return 'Implicits';
+  if (/^#?\s*prefix modifiers$/i.test(text)) return 'Prefixes';
+  if (/^#?\s*suffix modifiers$/i.test(text)) return 'Suffixes';
+
   // Pseudo Mods (with or without explicit `[pseudo]` prefix)
   if (lower.includes('[pseudo]') || /\btotal\b/i.test(text)) {
     if (/total all resistances/i.test(text)) return 'Total All Res';
     if (/total elemental resistance/i.test(text)) return 'Total Ele Res';
+    if (/total.*chaos resistance/i.test(text)) return 'Total Chaos Res';
     if (/total resistance/i.test(text)) return 'Total Res';
     if (/total.*maximum life/i.test(text)) return 'Total Life';
     if (/total.*maximum mana/i.test(text)) return 'Total Mana';

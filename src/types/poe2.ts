@@ -79,6 +79,7 @@ export interface ModDefinition {
     subtitle?: string;
     tooltip?: string;
     isLocalWeapon?: boolean;
+    isModifierCount?: boolean;
     nativePseudoStatId?: string;
     nativePseudoStatText?: string;
     components?: PseudoStatComponent[];
@@ -87,7 +88,7 @@ export interface ModDefinition {
 
 export type PseudoModKind =
   | 'total_ele_res'
-  | 'total_all_res'
+  | 'total_chaos_res'
   | 'total_attributes'
   | 'total_strength'
   | 'total_dexterity'
@@ -95,14 +96,19 @@ export type PseudoModKind =
   | 'total_max_life'
   | 'total_max_mana'
   | 'total_rarity'
-  | 'total_spirit'
   | 'total_ele_attack_dmg'
-  | 'total_extra_ele_dmg';
+  | 'total_extra_ele_dmg'
+  | 'count_implicit_mods'
+  | 'count_prefix_mods'
+  | 'count_suffix_mods'
+  | 'count_empty_prefix_mods'
+  | 'count_empty_suffix_mods'
+  | 'count_empty_mods';
 
 export interface PseudoStatComponent {
   statId: string;
   primaryFactor: number; // Multiplied by w_primary (e.g. 1 flat Life, 2 Str on Effective Life, 3 All Ele Res)
-  chaosFactor?: number; // Multiplied by w_chaos (only on total_all_res)
+  chaosFactor?: number; // Optional legacy factor
   rawReqFactor: number; // Unnormalized raw unit factor for REQ Min constraints (1, 2, 3, or 4)
 }
 

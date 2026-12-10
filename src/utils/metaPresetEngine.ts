@@ -31,7 +31,14 @@ import {
   getHolisticModeLabel,
 } from './holisticEngine';
 import { DEFAULT_MAX_ILVL, mergeCategoryModsWithCustom } from './presetsStorage';
-import { buildAllPseudoMods, PSEUDO_MOD_ORDER } from './pseudoResistances';
+import {
+  buildAllPseudoMods,
+  getActivePseudoCoverage,
+  isModCoveredByPseudo,
+  isModifierCountPseudoKind,
+  isRemovedMetaPseudoPoolKey,
+  PSEUDO_MOD_ORDER,
+} from './pseudoResistances';
 import {
   StatLookupIndex,
   getOrBuildStatLookupIndex,
@@ -181,15 +188,17 @@ export interface AggregatedMetaModEntry {
   displayAffixType: 'prefix' | 'suffix' | 'implicit';
   isRangeMod: boolean;
   isHybrid: boolean;
+  statTexts?: string[];
   isPseudo: boolean;
   pseudoKind?: ModDefinition['pseudoKind'];
   pseudoSubtitle?: string;
+  isModifierCount?: boolean;
   isCustom: boolean;
   essenceOrigin?: 'pob2' | 'repoe';
   isExclusiveEssence: boolean;
   globalMin: number;
   globalMax: number;
-  rangeDisplay: string; // e.g. "10 – 214" or "avg 5.5 – 62.5"
+  rangeDisplay: string; // e.g. "10 – 214", "avg 5.5 – 62.5", or "100 pts / count · native pseudo"
   slotCount: number;
   slotBreakdown: MetaSlotBreakdownEntry[];
 }
@@ -221,9 +230,11 @@ interface RawAccumulator {
   implicitCount: number;
   isRangeMod: boolean;
   isHybrid: boolean;
+  statTexts?: string[];
   isPseudo: boolean;
   pseudoKind?: ModDefinition['pseudoKind'];
   pseudoSubtitle?: string;
+  isModifierCount?: boolean;
   isCustom: boolean;
   essenceOrigin?: 'pob2' | 'repoe';
   anyExclusiveEssence: boolean;
@@ -261,8 +272,10 @@ function formatMetaRangeDisplay(
   globalMin: number,
   globalMax: number,
   isRangeMod: boolean,
-  isPseudo: boolean
+  isPseudo: boolean,
+  isModifierCount?: boolean
 ): string {
+  if (isModifierCount) return '100 pts / count · native pseudo';
   if (globalMax <= 0 && globalMin <= 0) return '—';
   const minStr = formatNumberCompact(globalMin);
   const maxStr = formatNumberCompact(globalMax);
@@ -347,9 +360,13 @@ export function aggregateMetaModPool(params: {
         implicitCount: 0,
         isRangeMod: Boolean(mod.isRangeMod),
         isHybrid: Boolean(mod.isHybrid),
+        statTexts: mod.statTexts ? [...mod.statTexts] : undefined,
         isPseudo: Boolean(mod.isPseudo),
         pseudoKind: mod.pseudoKind,
         pseudoSubtitle: mod.pseudoMeta?.subtitle,
+        isModifierCount: Boolean(
+          mod.pseudoMeta?.isModifierCount || isModifierCountPseudoKind(mod.pseudoKind)
+        ),
         isCustom: Boolean(mod.isCustom),
         essenceOrigin: mod.essenceOrigin,
         anyExclusiveEssence: isExclusiveHere,
@@ -363,6 +380,9 @@ export function aggregateMetaModPool(params: {
       if (maxVal > acc.globalMax) acc.globalMax = maxVal;
       if (mod.isRangeMod) acc.isRangeMod = true;
       if (mod.isHybrid) acc.isHybrid = true;
+      if (!acc.statTexts && mod.statTexts && mod.statTexts.length > 0) {
+        acc.statTexts = [...mod.statTexts];
+      }
       if (mod.isCustom) acc.isCustom = true;
       if (mod.essenceOrigin === 'pob2') acc.essenceOrigin = 'pob2';
       else if (!acc.essenceOrigin && mod.essenceOrigin) acc.essenceOrigin = mod.essenceOrigin;
@@ -477,9 +497,11 @@ export function aggregateMetaModPool(params: {
       displayAffixType,
       isRangeMod: acc.isRangeMod,
       isHybrid: acc.isHybrid,
+      statTexts: acc.statTexts,
       isPseudo: acc.isPseudo,
       pseudoKind: acc.pseudoKind,
       pseudoSubtitle: acc.pseudoSubtitle,
+      isModifierCount: acc.isModifierCount,
       isCustom: acc.isCustom,
       essenceOrigin: acc.essenceOrigin,
       isExclusiveEssence: acc.anyExclusiveEssence,
@@ -489,7 +511,8 @@ export function aggregateMetaModPool(params: {
         acc.globalMin,
         acc.globalMax,
         acc.isRangeMod,
-        acc.isPseudo
+        acc.isPseudo,
+        acc.isModifierCount
       ),
       slotCount: slotBreakdown.length,
       slotBreakdown,
@@ -634,6 +657,7 @@ export interface ProjectMetaPresetResult {
   matchedWeightedCount: number;
   matchedNotCount: number;
   skippedHolisticLocalCount: number;
+  skippedPseudoCoveredCount: number;
   toastMessage: string;
 }
 
@@ -778,14 +802,39 @@ export function projectMetaPresetToSlot(
   for (const pMod of pseudoMods) indexMod(pMod);
   for (const mod of eligibleMods) indexMod(mod);
 
-  // 6. Project every selected Meta-Preset mod onto this slot
+  // 6. Compute active weighted PSEUDO coverage on this target slot so plain-weighted covered sub-mods are skipped cleanly
+  const projectedPseudoInputs: Array<{
+    mod: ModDefinition;
+    mode: MetaModMode;
+    multiplier: number;
+  }> = [];
+  for (const sel of metaConfig.selectedMods) {
+    if (isRemovedMetaPseudoPoolKey(sel.poolKey)) continue;
+    if (sel.mode === 'not') continue;
+    const safeMult =
+      Number.isFinite(sel.multiplier) && sel.multiplier >= 0 ? sel.multiplier : 1.0;
+    if (safeMult <= 0) continue;
+    const matches = targetModsByPoolKey.get(sel.poolKey);
+    if (!matches) continue;
+    for (const mod of matches) {
+      if (mod.isPseudo) {
+        projectedPseudoInputs.push({ mod, mode: sel.mode, multiplier: safeMult });
+      }
+    }
+  }
+  const { coveredDomains, activeWeightedPseudoKinds } =
+    getActivePseudoCoverage(projectedPseudoInputs);
+
+  // 7. Project every selected Meta-Preset mod onto this slot
   const projectedMods: SelectedModConfig[] = [];
   const seenModIds = new Set<string>();
   let matchedWeightedCount = 0;
   let matchedNotCount = 0;
   let skippedHolisticLocalCount = 0;
+  let skippedPseudoCoveredCount = 0;
 
   for (const sel of metaConfig.selectedMods) {
+    if (isRemovedMetaPseudoPoolKey(sel.poolKey)) continue;
     const matches = targetModsByPoolKey.get(sel.poolKey);
     if (!matches || matches.length === 0) continue;
 
@@ -795,6 +844,15 @@ export function projectMetaPresetToSlot(
       if (sel.mode !== 'not' && activeLocalModIds.has(mod.id)) {
         // Avoid double-counting local defence/DPS weighted mods when Auto-Holistic is active
         skippedHolisticLocalCount += 1;
+        continue;
+      }
+
+      if (
+        sel.mode !== 'not' &&
+        isModCoveredByPseudo(mod, coveredDomains, activeWeightedPseudoKinds)
+      ) {
+        // Avoid double-counting sub-mods (or conflicting Str/Dex/Int pseudos) covered by active PSEUDO mods
+        skippedPseudoCoveredCount += 1;
         continue;
       }
 
@@ -816,7 +874,7 @@ export function projectMetaPresetToSlot(
     }
   }
 
-  // 7. Build concise non-blocking toast summary
+  // 8. Build concise non-blocking toast summary
   const sourceLabel = metaPresetName?.trim() ? `"${metaPresetName.trim()}"` : 'Meta-Preset';
   const defTag =
     targetCategory.hasDefenseSubtypes && nextDefenseSubtype !== 'all'
@@ -845,6 +903,7 @@ export function projectMetaPresetToSlot(
     matchedWeightedCount,
     matchedNotCount,
     skippedHolisticLocalCount,
+    skippedPseudoCoveredCount,
     toastMessage,
   };
 }

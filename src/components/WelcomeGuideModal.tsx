@@ -80,12 +80,12 @@ const GUIDE_TABS: GuideTabConfig[] = [
         body: (
           <>
             <span className="font-mono text-[#93c5fd]">PSEUDO</span> rows emit clean native{' '}
-            <span className="font-mono text-[#ecebe6]">pseudo.*</span> filters for Total Attributes,
-            Life, Mana &amp; Res. Combine with{' '}
+            <span className="font-mono text-[#ecebe6]">pseudo.*</span> filters for Attributes, Life,
+            Mana, Ele/Chaos Res &amp; Modifier/Empty-Slot counts, with automatic{' '}
+            <span className="font-mono text-[#7dd3fc]">IN PSEUDO</span> deduplication. Combine with{' '}
             <span className="text-[#ecebe6]">DESECRATED</span>,{' '}
-            <span className="text-[#ecebe6]">ESSENCE</span> (<span className="font-mono text-[#f5c451]">Exclusive only</span>),{' '}
-            <span className="text-[#ecebe6]">VAAL IMPLICITS</span>, or click the link icon to swap
-            duplicate local/global IDs.
+            <span className="text-[#ecebe6]">ESSENCE</span>, and{' '}
+            <span className="text-[#ecebe6]">VAAL IMPLICITS</span>.
           </>
         ),
       },

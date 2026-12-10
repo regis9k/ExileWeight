@@ -10,6 +10,7 @@ interface MetaModRowProps {
   entry: AggregatedMetaModEntry;
   maxIlvl: number;
   isSelected: boolean;
+  isInPseudo?: boolean;
   multiplier: number;
   rawMultiplier?: string;
   mode: MetaModMode;
@@ -41,6 +42,7 @@ const MetaModRowInner: React.FC<MetaModRowProps> = ({
   entry,
   maxIlvl,
   isSelected,
+  isInPseudo = false,
   multiplier,
   rawMultiplier,
   mode,
@@ -175,6 +177,16 @@ const MetaModRowInner: React.FC<MetaModRowProps> = ({
                   HYBRID
                 </span>
               )}
+
+              {isInPseudo && (
+                <span
+                  data-testid={`meta-in-pseudo-badge-${entry.poolKey}`}
+                  className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#102338] text-[#7dd3fc] border border-[#24517a]"
+                  title="Covered by active PSEUDO mod — automatically skipped as a plain-weighted mod when applying to slots (NOT exclusions still apply)"
+                >
+                  IN PSEUDO
+                </span>
+              )}
             </div>
 
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#9c9990]">
@@ -210,7 +222,7 @@ const MetaModRowInner: React.FC<MetaModRowProps> = ({
             data-row-interactive="true"
             onClick={(e) => e.stopPropagation()}
             className={`flex items-center gap-1 shrink-0 cursor-default transition-opacity ${
-              isNotMode ? 'opacity-45' : ''
+              isNotMode || (isSelected && isInPseudo) ? 'opacity-45' : ''
             }`}
           >
             <label htmlFor={multId} className="sr-only">
@@ -230,7 +242,9 @@ const MetaModRowInner: React.FC<MetaModRowProps> = ({
               title={
                 isNotMode
                   ? 'Excluded (NOT): item must NOT have this mod when applied'
-                  : 'Default priority multiplier transferred when applied to a slot (default 1.0)'
+                  : isSelected && isInPseudo
+                    ? 'Covered by active PSEUDO mod — skipped when applying weighted mods to slots'
+                    : 'Default priority multiplier transferred when applied to a slot (default 1.0)'
               }
               className="w-12 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none transition-colors"
             />

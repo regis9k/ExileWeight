@@ -30,6 +30,7 @@ import {
 import { POE2_CATEGORIES } from '../data/categories';
 import { normalizeHolisticTarget } from './holisticEngine';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
+import { isRemovedMetaPseudoPoolKey, isRemovedPseudoModId } from './pseudoResistances';
 import { buildTradePayload, buildTradeUrl } from './tradeUrlBuilder';
 
 const FOLDERS_KEY = 'exileweight_folders_v1';
@@ -136,7 +137,10 @@ export function normalizeSavedSelectedMods(
 ): SavedPreset['selectedMods'] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .filter((m): m is NonNullable<typeof m> => Boolean(m) && typeof m.modId === 'string')
+    .filter(
+      (m): m is NonNullable<typeof m> =>
+        Boolean(m) && typeof m.modId === 'string' && !isRemovedPseudoModId(m.modId)
+    )
     .map((m) => {
       const safeMult =
         typeof m.multiplier === 'number' && Number.isFinite(m.multiplier) && m.multiplier >= 0
@@ -319,6 +323,7 @@ export function normalizeSavedMetaConfig(
       if (!section) continue;
       const poolKey = typeof item.poolKey === 'string' ? item.poolKey.trim() : '';
       if (!poolKey || seenKeys.has(poolKey)) continue;
+      if (section === 'pseudo' && isRemovedMetaPseudoPoolKey(poolKey)) continue;
       seenKeys.add(poolKey);
       const text =
         typeof item.text === 'string' && item.text.trim()
@@ -461,11 +466,7 @@ export function createExampleBootsPreset(
     weightedFilters: [
       { statId: 'explicit.stat_2250533757', weight: 2.857 }, // #% increased Movement Speed (V_max 35 -> 100/35)
       { statId: 'explicit.stat_3299347043', weight: 0.719 }, // +# to maximum Life (V_max 139 -> 100/139)
-      { statId: 'explicit.stat_3372524247', weight: 2.174 }, // Fire Res (V_max 46 -> 100/46)
-      { statId: 'explicit.stat_4220027924', weight: 2.174 }, // Cold Res
-      { statId: 'explicit.stat_1671376347', weight: 2.174 }, // Lightning Res
-      { statId: 'explicit.stat_2901986750', weight: 6.522 }, // All Ele Res (3x)
-      { statId: 'explicit.stat_2923486259', weight: 3.704 }, // Chaos Res (V_max 27 -> 100/27)
+      { statId: 'pseudo.pseudo_total_elemental_resistance', weight: 2.174 }, // Total Ele Res (V_max 46 -> 100/46)
     ],
     requiredFilters: [{ statId: 'explicit.stat_2250533757', min: 25 }],
     minWeightSum: 480,
@@ -494,7 +495,7 @@ export function createExampleBootsPreset(
         multiplier: 1.0,
       },
       {
-        modId: 'armour.boots::pseudo::total_all_res',
+        modId: 'armour.boots::pseudo::total_ele_res',
         multiplier: 1.0,
       },
     ],

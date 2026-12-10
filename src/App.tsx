@@ -122,8 +122,10 @@ import {
 import {
   buildAllPseudoMods,
   buildPseudoModRequiredConstraint,
-  detectResistanceDoubleCounting,
   expandPseudoModFilters,
+  getActivePseudoCoverage,
+  getConflictingAttributePseudoKinds,
+  isModCoveredByPseudo,
   resolvePseudoModStatIds,
 } from './utils/pseudoResistances';
 import {
@@ -964,6 +966,9 @@ export default function App() {
     return map;
   }, [categoryMods]);
 
+  const categoryModByIdRef = useRef<Map<string, ModDefinition>>(categoryModById);
+  categoryModByIdRef.current = categoryModById;
+
   // Resolved selected mods for current category & defense base (O(K) where K = selected mods count, ~1-10 items)
   const resolvedSelectedMods: ResolvedSelectedMod[] = useMemo(() => {
     const result: ResolvedSelectedMod[] = [];
@@ -1008,17 +1013,38 @@ export default function App() {
     [resolvedSelectedMods, countGroupMins]
   );
 
-  // Double-counting conflict check for Pseudo Total Resistance vs individual resistance mods
-  const resistanceConflict = useMemo(
-    () => detectResistanceDoubleCounting(resolvedSelectedMods),
-    [resolvedSelectedMods]
-  );
+  // Automatic sub-mod suppression (`IN PSEUDO`) for active weighted PSEUDO mods
+  const activePseudoCoverage = useMemo(() => {
+    const { coveredDomains, activeWeightedPseudoKinds } =
+      getActivePseudoCoverage(resolvedSelectedMods);
+    const coveredModIds = new Set<string>();
+    if (coveredDomains.size > 0 || activeWeightedPseudoKinds.has('total_attributes')) {
+      for (const mod of categoryMods) {
+        if (isModCoveredByPseudo(mod, coveredDomains, activeWeightedPseudoKinds)) {
+          coveredModIds.add(mod.id);
+        }
+      }
+    }
+    const redundantCheckedWeightedModIds: string[] = [];
+    for (const item of resolvedSelectedMods) {
+      if (item.mode === 'weighted' && coveredModIds.has(item.mod.id)) {
+        redundantCheckedWeightedModIds.push(item.mod.id);
+      }
+    }
+    return {
+      coveredDomains,
+      activeWeightedPseudoKinds,
+      coveredModIds,
+      redundantCheckedWeightedModIds,
+    };
+  }, [resolvedSelectedMods, categoryMods]);
 
-  // Mapped selected mods with Mult > 0 (excluding NOT mods) that contribute to Weighted Sum & Top-N Theoretical Max
+  // Mapped selected mods with Mult > 0 (excluding NOT mods and IN PSEUDO suppressed mods) that contribute to Weighted Sum & Top-N Theoretical Max
   const mappedSelectedEntries = useMemo(() => {
     return resolvedSelectedMods
       .map((item) => {
         if (item.mode === 'not' || item.multiplier <= 0) return null;
+        if (activePseudoCoverage.coveredModIds.has(item.mod.id)) return null;
         if (item.mod.isPseudo && item.mod.pseudoKind && item.mod.pseudoMeta) {
           const expanded = expandPseudoModFilters({
             mod: item.mod,
@@ -1054,7 +1080,15 @@ export default function App() {
         if (!entry) return false;
         return entry.isPseudo ? entry.expandedFilters.length > 0 : Boolean(entry.normalFilter);
       });
-  }, [resolvedSelectedMods, database.tradeStats, statLookupIndex, manualMappings, maxIlvl, vmaxOverrides]);
+  }, [
+    resolvedSelectedMods,
+    activePseudoCoverage.coveredModIds,
+    database.tradeStats,
+    statLookupIndex,
+    manualMappings,
+    maxIlvl,
+    vmaxOverrides,
+  ]);
 
   // Hard constraint groups: REQ (`and` / raw pseudo `weight`), NOT (`not`), and COUNT 1..6 (`count`)
   const constraintGroupData = useMemo(() => {
@@ -1083,6 +1117,8 @@ export default function App() {
           : undefined;
 
       if (item.mode === 'req') {
+        const isWeightSuppressed =
+          item.multiplier <= 0 || activePseudoCoverage.coveredModIds.has(item.mod.id);
         if (item.mod.isPseudo && item.mod.pseudoKind) {
           const constraint = buildPseudoModRequiredConstraint({
             mod: item.mod,
@@ -1093,7 +1129,7 @@ export default function App() {
           });
           if (!constraint) continue;
           requiredModCount += 1;
-          if (item.multiplier <= 0) filterOnlyModIds.add(item.mod.id);
+          if (isWeightSuppressed) filterOnlyModIds.add(item.mod.id);
           if (constraint.kind === 'and') {
             requiredFilters.push(constraint.filter);
           } else {
@@ -1101,7 +1137,7 @@ export default function App() {
           }
         } else if (item.resolvedStatId) {
           requiredModCount += 1;
-          if (item.multiplier <= 0) filterOnlyModIds.add(item.mod.id);
+          if (isWeightSuppressed) filterOnlyModIds.add(item.mod.id);
           requiredFilters.push({
             statId: item.resolvedStatId,
             ...(validMin !== undefined ? { min: validMin } : {}),
@@ -1128,6 +1164,8 @@ export default function App() {
         }
       } else if (item.mode === 'count' && item.countGroup !== undefined) {
         const group = item.countGroup;
+        const isWeightSuppressed =
+          item.multiplier <= 0 || activePseudoCoverage.coveredModIds.has(item.mod.id);
         if (item.mod.isPseudo && item.mod.pseudoKind) {
           const statIds = resolvePseudoModStatIds({
             mod: item.mod,
@@ -1137,7 +1175,7 @@ export default function App() {
           });
           if (statIds.length === 0) continue;
           countModCount += 1;
-          if (item.multiplier <= 0) filterOnlyModIds.add(item.mod.id);
+          if (isWeightSuppressed) filterOnlyModIds.add(item.mod.id);
           const list = countFiltersByGroup.get(group) ?? [];
           for (const statId of statIds) {
             list.push({
@@ -1148,7 +1186,7 @@ export default function App() {
           countFiltersByGroup.set(group, list);
         } else if (item.resolvedStatId) {
           countModCount += 1;
-          if (item.multiplier <= 0) filterOnlyModIds.add(item.mod.id);
+          if (isWeightSuppressed) filterOnlyModIds.add(item.mod.id);
           const list = countFiltersByGroup.get(group) ?? [];
           list.push({
             statId: item.resolvedStatId,
@@ -1177,7 +1215,14 @@ export default function App() {
       countModCount,
       filterOnlyCount: filterOnlyModIds.size,
     };
-  }, [resolvedSelectedMods, activeCountGroups, database.tradeStats, statLookupIndex, manualMappings]);
+  }, [
+    resolvedSelectedMods,
+    activePseudoCoverage.coveredModIds,
+    activeCountGroups,
+    database.tradeStats,
+    statLookupIndex,
+    manualMappings,
+  ]);
 
   // Deduplicate Trade filters cleanly:
   // - Non-pseudo mods sharing a stat_id (e.g. pure % Phys + hybrid % Phys/Accuracy) combine V_max
@@ -1235,10 +1280,10 @@ export default function App() {
     return Array.from(finalMap.entries()).map(([statId, weight]) => ({ statId, weight }));
   }, [mappedSelectedEntries]);
 
-  // Weighted Sum threshold calculation (ONLY includes mods with Mult > 0; uncapped up to N=6 when Pseudo Res is weighted)
+  // Weighted Sum threshold calculation (ONLY includes mods with Mult > 0; modifier-count pseudos strictly contribute 100 * Mult)
   const thresholdCalc = useMemo(() => {
     const pseudoResistanceMultipliers = mappedSelectedEntries
-      .filter((entry) => entry.isPseudo)
+      .filter((entry) => entry.isPseudo && !entry.item.mod.pseudoMeta?.isModifierCount)
       .map((entry) => entry.item.multiplier);
     return calculateWeightedSumThreshold(
       mappedSelectedEntries.map((entry) => entry.item.multiplier),
@@ -1915,7 +1960,29 @@ export default function App() {
       if (prev.some((m) => m.modId === modId)) {
         return prev.filter((m) => m.modId !== modId);
       }
-      return [...prev, { modId, multiplier: 1.0, mode: 'weighted', required: false, reqMin: '' }];
+      const targetMod = categoryModByIdRef.current.get(modId);
+      const conflictingKinds = targetMod?.isPseudo
+        ? getConflictingAttributePseudoKinds(targetMod.pseudoKind)
+        : [];
+      const filteredPrev =
+        conflictingKinds.length > 0
+          ? prev.filter((m) => {
+              const existingMod = categoryModByIdRef.current.get(m.modId);
+              if (
+                !existingMod?.isPseudo ||
+                !existingMod.pseudoKind ||
+                !conflictingKinds.includes(existingMod.pseudoKind)
+              ) {
+                return true;
+              }
+              // Auto-uncheck conflicting plain-weighted attribute pseudo while preserving REQ / NOT / COUNT
+              return resolveModConstraintMode(m).mode !== 'weighted';
+            })
+          : prev;
+      return [
+        ...filteredPrev,
+        { modId, multiplier: 1.0, mode: 'weighted', required: false, reqMin: '' },
+      ];
     });
   }, []);
 
@@ -1930,9 +1997,28 @@ export default function App() {
           m.modId === modId ? { ...m, multiplier: numeric, rawMultiplier: rawValue } : m
         );
       }
+      const targetMod = categoryModByIdRef.current.get(modId);
+      const conflictingKinds =
+        numeric > 0 && targetMod?.isPseudo
+          ? getConflictingAttributePseudoKinds(targetMod.pseudoKind)
+          : [];
+      const filteredPrev =
+        conflictingKinds.length > 0
+          ? prev.filter((m) => {
+              const existingMod = categoryModByIdRef.current.get(m.modId);
+              if (
+                !existingMod?.isPseudo ||
+                !existingMod.pseudoKind ||
+                !conflictingKinds.includes(existingMod.pseudoKind)
+              ) {
+                return true;
+              }
+              return resolveModConstraintMode(m).mode !== 'weighted';
+            })
+          : prev;
       // Typing a multiplier on an unselected mod automatically selects it for smooth workflow
       return [
-        ...prev,
+        ...filteredPrev,
         { modId, multiplier: numeric, rawMultiplier: rawValue, mode: 'weighted', required: false, reqMin: '' },
       ];
     });
@@ -2261,8 +2347,23 @@ export default function App() {
       }
       const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
       if (!entry) return prev;
+      const conflictingKinds = entry.isPseudo
+        ? getConflictingAttributePseudoKinds(entry.pseudoKind)
+        : [];
+      const filteredPrev =
+        conflictingKinds.length > 0
+          ? prev.filter((m) => {
+              if (m.mode === 'not') return true;
+              const existingEntry = aggregatedMetaPoolRef.current?.byPoolKey.get(m.poolKey);
+              return !(
+                existingEntry?.isPseudo &&
+                existingEntry.pseudoKind &&
+                conflictingKinds.includes(existingEntry.pseudoKind)
+              );
+            })
+          : prev;
       return [
-        ...prev,
+        ...filteredPrev,
         {
           poolKey: entry.poolKey,
           section: entry.section,
@@ -2287,8 +2388,24 @@ export default function App() {
       }
       const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
       if (!entry) return prev;
+      const conflictingKinds =
+        numeric > 0 && entry.isPseudo
+          ? getConflictingAttributePseudoKinds(entry.pseudoKind)
+          : [];
+      const filteredPrev =
+        conflictingKinds.length > 0
+          ? prev.filter((m) => {
+              if (m.mode === 'not') return true;
+              const existingEntry = aggregatedMetaPoolRef.current?.byPoolKey.get(m.poolKey);
+              return !(
+                existingEntry?.isPseudo &&
+                existingEntry.pseudoKind &&
+                conflictingKinds.includes(existingEntry.pseudoKind)
+              );
+            })
+          : prev;
       return [
-        ...prev,
+        ...filteredPrev,
         {
           poolKey: entry.poolKey,
           section: entry.section,
@@ -2303,12 +2420,27 @@ export default function App() {
 
   const handleToggleMetaNotMode = useCallback((poolKey: string) => {
     setMetaSelectedMods((prev) => {
-      if (prev.some((m) => m.poolKey === poolKey)) {
-        return prev.map((m) =>
-          m.poolKey === poolKey
-            ? { ...m, mode: m.mode === 'not' ? 'weighted' : 'not' }
-            : m
-        );
+      const existing = prev.find((m) => m.poolKey === poolKey);
+      if (existing) {
+        const nextMode: 'weighted' | 'not' = existing.mode === 'not' ? 'weighted' : 'not';
+        const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
+        const conflictingKinds =
+          nextMode === 'weighted' && entry?.isPseudo
+            ? getConflictingAttributePseudoKinds(entry.pseudoKind)
+            : [];
+        return prev
+          .filter((m) => {
+            if (m.poolKey === poolKey || conflictingKinds.length === 0 || m.mode === 'not') {
+              return true;
+            }
+            const otherEntry = aggregatedMetaPoolRef.current?.byPoolKey.get(m.poolKey);
+            return !(
+              otherEntry?.isPseudo &&
+              otherEntry.pseudoKind &&
+              conflictingKinds.includes(otherEntry.pseudoKind)
+            );
+          })
+          .map((m) => (m.poolKey === poolKey ? { ...m, mode: nextMode } : m));
       }
       const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
       if (!entry) return prev;
@@ -4085,11 +4217,7 @@ export default function App() {
                     selectedItems={resolvedSelectedMods}
                     maxIlvl={maxIlvl}
                     vmaxOverrides={vmaxOverrides}
-                    resistanceConflict={resistanceConflict}
-                    onUncheckOverlappingResists={() => {
-                      const toRemove = new Set(resistanceConflict.overlappingModIds);
-                      setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
-                    }}
+                    pseudoCoveredModIds={activePseudoCoverage.coveredModIds}
                     onMultiplierChange={handleMultiplierChange}
                     onCycleMode={handleCycleModMode}
                     onReqMinChange={handleReqMinChange}
@@ -4115,6 +4243,12 @@ export default function App() {
                     manualMappings={manualMappings}
                     vmaxOverrides={vmaxOverrides}
                     holisticLocalModIds={holisticResult.isActive ? holisticResult.localModIds : undefined}
+                    pseudoCoveredModIds={activePseudoCoverage.coveredModIds}
+                    redundantPseudoCoveredCount={activePseudoCoverage.redundantCheckedWeightedModIds.length}
+                    onUncheckPseudoCoveredMods={() => {
+                      const toRemove = new Set(activePseudoCoverage.redundantCheckedWeightedModIds);
+                      setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
+                    }}
                     onToggleMod={handleToggleMod}
                     onMultiplierChange={handleMultiplierChange}
                     onCycleMode={handleCycleModMode}

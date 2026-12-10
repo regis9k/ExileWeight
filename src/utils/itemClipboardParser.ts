@@ -28,7 +28,11 @@ import {
 } from './holisticEngine';
 import { resolveModConstraintMode } from './modConstraintMode';
 import { mergeCategoryModsWithCustom } from './presetsStorage';
-import { buildAllPseudoMods } from './pseudoResistances';
+import {
+  buildAllPseudoMods,
+  getActivePseudoCoverage,
+  isModCoveredByPseudo,
+} from './pseudoResistances';
 import { isNormalRareDroppableBase, resolveCategoryFromEssenceClass } from './repoeParser';
 import {
   getOrBuildStatLookupIndex,
@@ -102,6 +106,13 @@ export interface ParsedPseudoTotals {
   localEleAttackDmgAvg: number;
   globalEleAttackDmgAvg: number;
   totalExtraEleDmg: number;
+  implicitCount: number;
+  prefixCount: number;
+  suffixCount: number;
+  explicitCount: number;
+  emptyPrefixCount: number;
+  emptySuffixCount: number;
+  emptyModCount: number;
 }
 
 export interface ParsedItemHolisticStats {
@@ -176,6 +187,7 @@ export interface PresetEvaluationRow {
   notViolated: boolean; // true when mode === 'not' and item has this mod
   countMatched: boolean | null; // non-null when mode === 'count' (true if present & satisfies optional min)
   isPseudo: boolean;
+  isCoveredByPseudo?: boolean;
 }
 
 export interface PresetEvaluationResult {
@@ -245,7 +257,7 @@ export interface ItemLoadPlan {
   resolvedMin: number | undefined;
   manualMinOverride: string;
   canGroupResistances: boolean;
-  groupedPseudoKind: 'total_ele_res' | 'total_all_res' | null;
+  groupedPseudoKind: 'total_ele_res' | null;
   canApplyMinSockets: boolean;
   holisticPlan: ItemLoadPlanHolistic;
 }
@@ -805,6 +817,13 @@ export function parsePoe2ItemText(
     localEleAttackDmgAvg: 0,
     globalEleAttackDmgAvg: 0,
     totalExtraEleDmg: 0,
+    implicitCount: 0,
+    prefixCount: 0,
+    suffixCount: 0,
+    explicitCount: 0,
+    emptyPrefixCount: 3,
+    emptySuffixCount: 3,
+    emptyModCount: 6,
   };
 
   const emptyHolisticStats: ParsedItemHolisticStats = {
@@ -1229,6 +1248,31 @@ export function parsePoe2ItemText(
   pseudoTotals.globalEleAttackDmgAvg = round1(pseudoTotals.globalEleAttackDmgAvg);
   pseudoTotals.totalExtraEleDmg = round1(pseudoTotals.totalExtraEleDmg);
 
+  // Modifier & Empty-Slot counts for native PoE 2 modifier-count pseudos
+  let implicitLineCount = 0;
+  let explicitLineCount = 0;
+  for (const itemLine of candidateModLines) {
+    if (itemLine.tag === 'implicit') implicitLineCount += 1;
+    else explicitLineCount += 1;
+  }
+  let matchedPrefixCount = 0;
+  let matchedSuffixCount = 0;
+  for (const matched of matchedByModId.values()) {
+    if (matched.tag === 'implicit') continue;
+    if (matched.mod.affixType === 'prefix') matchedPrefixCount += 1;
+    else if (matched.mod.affixType === 'suffix') matchedSuffixCount += 1;
+  }
+  const prefixCount = Math.min(3, matchedPrefixCount);
+  const suffixCount = Math.min(3, matchedSuffixCount);
+  const explicitCount = Math.min(6, Math.max(prefixCount + suffixCount, explicitLineCount));
+  pseudoTotals.implicitCount = implicitLineCount;
+  pseudoTotals.prefixCount = prefixCount;
+  pseudoTotals.suffixCount = suffixCount;
+  pseudoTotals.explicitCount = explicitCount;
+  pseudoTotals.emptyPrefixCount = Math.max(0, 3 - prefixCount);
+  pseudoTotals.emptySuffixCount = Math.max(0, 3 - suffixCount);
+  pseudoTotals.emptyModCount = Math.max(0, 6 - explicitCount);
+
   // 5. Compute Holistic Defence & Weapon DPS normalized strictly to 20% Quality, 0 Runes
   const holisticStats = computeNormalizedItemHolisticStats({
     categoryId,
@@ -1652,6 +1696,26 @@ export function evaluateItemInPreset(params: {
     }
   }
 
+  // Compute active PSEUDO coverage over checked weighted rows so covered sub-mods are suppressed cleanly
+  const pseudoCoverageInputs = resolvedSelectedMods
+    .map((active) => {
+      const override = rowOverrides?.[active.mod.id];
+      const checked = override?.checked ?? true;
+      const effectiveMult =
+        override?.multiplier !== undefined &&
+        Number.isFinite(override.multiplier) &&
+        override.multiplier >= 0
+          ? override.multiplier
+          : active.multiplier;
+      const resolvedConstraint = resolveModConstraintMode(active);
+      return checked
+        ? { mod: active.mod, mode: resolvedConstraint.mode, multiplier: effectiveMult }
+        : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+  const { coveredDomains, activeWeightedPseudoKinds } =
+    getActivePseudoCoverage(pseudoCoverageInputs);
+
   const rows: PresetEvaluationRow[] = [];
   let totalPoints = 0;
   let hasLocalTweaks = false;
@@ -1671,6 +1735,12 @@ export function evaluateItemInPreset(params: {
       hasLocalTweaks = true;
     }
 
+    const isCoveredByPseudo = isModCoveredByPseudo(
+      mod,
+      coveredDomains,
+      activeWeightedPseudoKinds
+    );
+
     const trimmedReqMin = active.reqMin.trim();
     const parsedReqMin = trimmedReqMin !== '' ? Number(trimmedReqMin) : undefined;
     const validReqMin =
@@ -1681,10 +1751,6 @@ export function evaluateItemInPreset(params: {
     if (mod.isPseudo && mod.pseudoKind && mod.pseudoMeta) {
       const vMaxPrimary = mod.pseudoMeta.vMaxPrimary || mod.pseudoMeta.vMaxEle;
       const wPrimary = calculateFinalWeight(vMaxPrimary, effectiveMult);
-      const wChaos =
-        mod.pseudoKind === 'total_all_res'
-          ? calculateFinalWeight(mod.pseudoMeta.vMaxChaos ?? 0, effectiveMult)
-          : 0;
       const pt = parsed.pseudoTotals;
 
       let rawTotal = 0;
@@ -1705,18 +1771,16 @@ export function evaluateItemInPreset(params: {
           }
           break;
         }
-        case 'total_all_res': {
-          rawTotal = parsed.resistances.totalAllRes;
-          rawPoints = round1(
-            parsed.resistances.totalEleRes * wPrimary + parsed.resistances.totalChaosRes * wChaos
-          );
+        case 'total_chaos_res': {
+          rawTotal = parsed.resistances.totalChaosRes;
+          rawPoints = round1(rawTotal * wPrimary);
           if (rawTotal > 0) {
             rolledDisplay =
-              parsed.resistances.totalChaosRes > 0
-                ? `${formatNumberCompact(rawTotal)}% (${formatNumberCompact(
-                    parsed.resistances.totalEleRes
-                  )}% Ele + ${formatNumberCompact(parsed.resistances.totalChaosRes)}% Chaos)`
-                : `${formatNumberCompact(rawTotal)}% Ele`;
+              parsed.resistances.implicitChaosRes > 0
+                ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(
+                    parsed.resistances.implicitChaosRes
+                  )}% impl)`
+                : `${formatNumberCompact(rawTotal)}%`;
           }
           break;
         }
@@ -1776,12 +1840,6 @@ export function evaluateItemInPreset(params: {
           if (rawTotal > 0) rolledDisplay = `${formatNumberCompact(rawTotal)}%`;
           break;
         }
-        case 'total_spirit': {
-          rawTotal = pt.totalSpirit;
-          rawPoints = round1(rawTotal * wPrimary);
-          if (rawTotal > 0) rolledDisplay = `+${formatNumberCompact(rawTotal)} Spirit`;
-          break;
-        }
         case 'total_ele_attack_dmg': {
           rawTotal = mod.pseudoMeta.isLocalWeapon
             ? pt.localEleAttackDmgAvg
@@ -1796,6 +1854,42 @@ export function evaluateItemInPreset(params: {
           if (rawTotal > 0) rolledDisplay = `${formatNumberCompact(rawTotal)}% Extra Ele`;
           break;
         }
+        case 'count_implicit_mods': {
+          rawTotal = pt.implicitCount;
+          rawPoints = round1(rawTotal * wPrimary);
+          rolledDisplay = `${rawTotal} ${rawTotal === 1 ? 'Implicit' : 'Implicits'}`;
+          break;
+        }
+        case 'count_prefix_mods': {
+          rawTotal = pt.prefixCount;
+          rawPoints = round1(rawTotal * wPrimary);
+          rolledDisplay = `${rawTotal} ${rawTotal === 1 ? 'Prefix' : 'Prefixes'}`;
+          break;
+        }
+        case 'count_suffix_mods': {
+          rawTotal = pt.suffixCount;
+          rawPoints = round1(rawTotal * wPrimary);
+          rolledDisplay = `${rawTotal} ${rawTotal === 1 ? 'Suffix' : 'Suffixes'}`;
+          break;
+        }
+        case 'count_empty_prefix_mods': {
+          rawTotal = pt.emptyPrefixCount;
+          rawPoints = round1(rawTotal * wPrimary);
+          rolledDisplay = `${rawTotal} Empty ${rawTotal === 1 ? 'Prefix' : 'Prefixes'}`;
+          break;
+        }
+        case 'count_empty_suffix_mods': {
+          rawTotal = pt.emptySuffixCount;
+          rawPoints = round1(rawTotal * wPrimary);
+          rolledDisplay = `${rawTotal} Empty ${rawTotal === 1 ? 'Suffix' : 'Suffixes'}`;
+          break;
+        }
+        case 'count_empty_mods': {
+          rawTotal = pt.emptyModCount;
+          rawPoints = round1(rawTotal * wPrimary);
+          rolledDisplay = `${rawTotal} Empty ${rawTotal === 1 ? 'Mod' : 'Mods'}`;
+          break;
+        }
       }
 
       const resolvedConstraint = resolveModConstraintMode(active);
@@ -1803,7 +1897,8 @@ export function evaluateItemInPreset(params: {
       const isReqMode = resolvedConstraint.mode === 'req';
       const isCountMode = resolvedConstraint.mode === 'count';
 
-      const points = checked && !isNotMode ? rawPoints : 0;
+      const suppressWeight = isNotMode || isCoveredByPseudo;
+      const points = checked && !suppressWeight ? rawPoints : 0;
       const hasAny = rawTotal > 0;
 
       let reqPassed: boolean | null = null;
@@ -1831,12 +1926,13 @@ export function evaluateItemInPreset(params: {
         matched: hasAny,
         rolledValue: hasAny ? rawTotal : null,
         rolledDisplay,
-        weight: isNotMode ? 0 : wPrimary,
+        weight: suppressWeight ? 0 : wPrimary,
         points,
         reqPassed,
         notViolated,
         countMatched,
         isPseudo: true,
+        isCoveredByPseudo,
       });
       continue;
     }
@@ -1846,8 +1942,9 @@ export function evaluateItemInPreset(params: {
     const isReqMode = resolvedConstraint.mode === 'req';
     const isCountMode = resolvedConstraint.mode === 'count';
 
+    const suppressWeight = isNotMode || isCoveredByPseudo;
     const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
-    const weight = isNotMode ? 0 : calculateFinalWeight(summary.vMax, effectiveMult);
+    const weight = suppressWeight ? 0 : calculateFinalWeight(summary.vMax, effectiveMult);
 
     const textPoolKey = `${mod.pool}::${normalizeModDefKeys(mod.text).signAgnosticKey}`;
     const matchedItemMod =
@@ -1857,7 +1954,7 @@ export function evaluateItemInPreset(params: {
 
     const rolledValue = matchedItemMod ? matchedItemMod.rolledValue : null;
     const points =
-      checked && !isNotMode && rolledValue !== null && weight > 0
+      checked && !suppressWeight && rolledValue !== null && weight > 0
         ? round1(rolledValue * weight)
         : 0;
 
@@ -1900,6 +1997,7 @@ export function evaluateItemInPreset(params: {
       notViolated,
       countMatched,
       isPseudo: false,
+      isCoveredByPseudo,
     });
   }
 
@@ -1937,10 +2035,18 @@ export function evaluateItemInPreset(params: {
   let effectiveCalc = thresholdCalc;
   if (hasLocalTweaks) {
     const checkedMultipliers = rows
-      .filter((r) => r.checked && r.mode !== 'not' && r.multiplier > 0)
+      .filter((r) => r.checked && r.mode !== 'not' && !r.isCoveredByPseudo && r.multiplier > 0)
       .map((r) => r.multiplier);
     const checkedPseudoMultipliers = rows
-      .filter((r) => r.checked && r.mode !== 'not' && r.isPseudo && r.multiplier > 0)
+      .filter(
+        (r) =>
+          r.checked &&
+          r.mode !== 'not' &&
+          !r.isCoveredByPseudo &&
+          r.isPseudo &&
+          !r.mod.pseudoMeta?.isModifierCount &&
+          r.multiplier > 0
+      )
       .map((r) => r.multiplier);
     const settingsToUse: ThresholdSettings = thresholdSettings ?? {
       targetMatchedMods: thresholdCalc.effectiveN,
@@ -1958,7 +2064,9 @@ export function evaluateItemInPreset(params: {
   const topNMax = effectiveCalc.maxScoreN;
   const effectiveN = effectiveCalc.effectiveN;
   const perfectionPct = topNMax > 0 ? round1((itemScore / topNMax) * 100) : 0;
-  const hasCheckedWeightedRows = rows.some((r) => r.checked && r.mode !== 'not');
+  const hasCheckedWeightedRows = rows.some(
+    (r) => r.checked && r.mode !== 'not' && !r.isCoveredByPseudo
+  );
   const minThreshold = hasCheckedWeightedRows ? effectiveCalc.effectiveMin : undefined;
   const passesThreshold =
     !hasCheckedWeightedRows || minThreshold === undefined ? true : itemScore >= minThreshold;
@@ -2097,18 +2205,11 @@ export function buildItemLoadPlan(params: {
   });
 
   const pseudoEleMod = pseudoMods.find((m) => m.pseudoKind === 'total_ele_res') ?? null;
-  const pseudoAllMod = pseudoMods.find((m) => m.pseudoKind === 'total_all_res') ?? null;
 
   const hasEleRes = parsed.resistances.totalEleRes > 0;
-  const hasChaosRes = parsed.resistances.totalChaosRes > 0;
 
-  // Determine whether resistances can be grouped into a Pseudo Total Resistance row
-  let candidatePseudoMod: ModDefinition | null = null;
-  if (hasEleRes && hasChaosRes && pseudoAllMod) {
-    candidatePseudoMod = pseudoAllMod;
-  } else if (hasEleRes && pseudoEleMod) {
-    candidatePseudoMod = pseudoEleMod;
-  }
+  // Determine whether elemental resistances can be grouped into a Pseudo Total Elemental Resistance row
+  const candidatePseudoMod: ModDefinition | null = hasEleRes && pseudoEleMod ? pseudoEleMod : null;
 
   const canGroupResistances = candidatePseudoMod !== null;
   const shouldGroupRes = options.groupResistancesIntoPseudo && canGroupResistances;
@@ -2131,23 +2232,16 @@ export function buildItemLoadPlan(params: {
     return { checked, multiplier };
   };
 
-  // Add grouped Pseudo Resistance first when enabled
+  // Add grouped Pseudo Elemental Resistance first when enabled
   if (shouldGroupRes && candidatePseudoMod && candidatePseudoMod.pseudoMeta) {
     const { checked, multiplier } = resolveRowOverride(candidatePseudoMod.id, true);
-    const isAll = candidatePseudoMod.pseudoKind === 'total_all_res';
     const wEle = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxEle, multiplier);
-    const wChaos = calculateFinalWeight(candidatePseudoMod.pseudoMeta.vMaxChaos ?? 0, multiplier);
-    const rawTotal = isAll ? parsed.resistances.totalAllRes : parsed.resistances.totalEleRes;
-    const rawPoints = isAll
-      ? round1(parsed.resistances.totalEleRes * wEle + parsed.resistances.totalChaosRes * wChaos)
-      : round1(parsed.resistances.totalEleRes * wEle);
+    const rawTotal = parsed.resistances.totalEleRes;
+    const rawPoints = round1(parsed.resistances.totalEleRes * wEle);
     const points = checked ? rawPoints : 0;
 
-    const rolledDisplay = isAll
-      ? `${formatNumberCompact(rawTotal)}% (${formatNumberCompact(
-          parsed.resistances.totalEleRes
-        )}% Ele + ${formatNumberCompact(parsed.resistances.totalChaosRes)}% Chaos)`
-      : parsed.resistances.implicitEleRes > 0
+    const rolledDisplay =
+      parsed.resistances.implicitEleRes > 0
         ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(
             parsed.resistances.implicitEleRes
           )}% impl)`
@@ -2184,11 +2278,14 @@ export function buildItemLoadPlan(params: {
     ].map((m) => m.id)
   );
 
+  let groupedEleResLineCount = 0;
+
   for (const m of parsed.matchedMods) {
     if (shouldGroupRes && isIndividualResistanceMod(m.mod)) {
-      // Skip elemental res when grouped into Ele Res, and skip Ele+Chaos when grouped into All Res
-      const isChaosOnly = /chaos resistance/i.test(m.mod.text) && !/fire|cold|lightning|elemental/i.test(m.mod.text);
-      if (candidatePseudoMod?.pseudoKind === 'total_all_res' || !isChaosOnly) {
+      // Skip elemental resistance lines when grouped into Pseudo Ele Res (keep pure Chaos Res & Ele+Chaos hybrids)
+      const hasChaos = /chaos resistance/i.test(m.mod.text);
+      if (!hasChaos) {
+        groupedEleResLineCount += 1;
         continue;
       }
     }
@@ -2244,7 +2341,7 @@ export function buildItemLoadPlan(params: {
           1,
           Math.min(
             3,
-            parsed.resistances.explicitResLineCount + (parsed.resistances.implicitResLineCount > 0 ? 1 : 0)
+            groupedEleResLineCount + (parsed.resistances.implicitEleRes > 0 ? 1 : 0)
           )
         )
       : 0;
@@ -2414,10 +2511,8 @@ export function buildItemLoadPlan(params: {
     manualMinOverride,
     canGroupResistances,
     groupedPseudoKind:
-      shouldGroupRes &&
-      (candidatePseudoMod?.pseudoKind === 'total_all_res' ||
-        candidatePseudoMod?.pseudoKind === 'total_ele_res')
-        ? candidatePseudoMod.pseudoKind
+      shouldGroupRes && candidatePseudoMod?.pseudoKind === 'total_ele_res'
+        ? 'total_ele_res'
         : null,
     canApplyMinSockets,
     holisticPlan,

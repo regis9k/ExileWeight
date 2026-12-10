@@ -30,6 +30,7 @@ import {
   normalizeSavedUniqueConfig,
 } from './presetsStorage';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
+import { isRemovedPseudoModId } from './pseudoResistances';
 import {
   getPrimaryRepoeStatKey,
   getRepoeManualMappingKey,
@@ -348,6 +349,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
     const selectedMods: SharedModDescriptor[] = [];
     for (const row of rawMods) {
       if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[0].trim()) continue;
+      if (isRemovedPseudoModId(row[0])) continue;
       const mult =
         typeof row[1] === 'number' && Number.isFinite(row[1]) && row[1] >= 0 ? row[1] : 1;
       const rawFlag = row[2];
@@ -539,6 +541,7 @@ export function resolveSelectedModsForCategory(
   const seenResolvedIds = new Set<string>();
 
   for (const item of descriptors) {
+    if (isRemovedPseudoModId(item.modId)) continue;
     let matchedMod: ModDefinition | undefined = byId.get(item.modId);
 
     // Parse portable semantic ID format: semantic::<categoryId>::<pool>::<tradeStatId>

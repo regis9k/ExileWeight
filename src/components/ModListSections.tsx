@@ -28,6 +28,9 @@ interface ModListSectionsProps {
   manualMappings: ManualStatMappings;
   vmaxOverrides: VmaxOverrides;
   holisticLocalModIds?: Set<string>;
+  pseudoCoveredModIds?: Set<string>;
+  redundantPseudoCoveredCount?: number;
+  onUncheckPseudoCoveredMods?: () => void;
   onToggleMod: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
   onCycleMode: (modId: string) => void;
@@ -53,6 +56,9 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   manualMappings,
   vmaxOverrides,
   holisticLocalModIds,
+  pseudoCoveredModIds,
+  redundantPseudoCoveredCount = 0,
+  onUncheckPseudoCoveredMods,
   onToggleMod,
   onMultiplierChange,
   onCycleMode,
@@ -206,6 +212,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
         duplicateCandidateCount={duplicateCandidateCount}
         vmaxOverride={vmaxOverrides[mod.id]}
         isInHolistic={Boolean(holisticLocalModIds && holisticLocalModIds.has(mod.id))}
+        isInPseudo={Boolean(pseudoCoveredModIds && pseudoCoveredModIds.has(mod.id))}
         onToggle={onToggleMod}
         onMultiplierChange={onMultiplierChange}
         onCycleMode={onCycleMode}
@@ -238,14 +245,14 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
           data-testid="pseudo-mods-section"
           className="rounded-lg border border-[#2c4a82]/75 bg-[#10141e] overflow-hidden"
         >
-          <button
-            type="button"
-            data-testid="pseudo-mods-toggle"
-            onClick={() => setPseudoExpanded((prev) => !prev)}
-            aria-expanded={pseudoExpanded}
-            className="w-full h-10 px-3 flex items-center justify-between gap-2 bg-[#131b2c] hover:bg-[#172238] transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="w-full h-10 px-3 flex items-center justify-between gap-2 bg-[#131b2c] hover:bg-[#172238] transition-colors">
+            <button
+              type="button"
+              data-testid="pseudo-mods-toggle"
+              onClick={() => setPseudoExpanded((prev) => !prev)}
+              aria-expanded={pseudoExpanded}
+              className="flex items-center gap-2 min-w-0 flex-1 h-full text-left cursor-pointer focus:outline-none"
+            >
               {pseudoExpanded ? (
                 <ChevronDown className="w-4 h-4 text-[#60a5fa] shrink-0" />
               ) : (
@@ -278,11 +285,27 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
                   {pseudoMods.length} {pseudoMods.length === 1 ? 'match' : 'matches'} · expand
                 </span>
               )}
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {redundantPseudoCoveredCount >= 1 && onUncheckPseudoCoveredMods && (
+                <button
+                  type="button"
+                  data-testid="pseudo-uncheck-covered-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUncheckPseudoCoveredMods();
+                  }}
+                  title="Uncheck redundant plain-weighted sub-mods already covered by active PSEUDO mods (preserves REQ / NOT / COUNT constraints)"
+                  className="px-2 py-0.5 rounded text-[10.5px] font-mono font-semibold bg-[#102338] border border-[#24517a] text-[#7dd3fc] hover:bg-[#16314d] hover:text-[#bae6fd] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Uncheck {redundantPseudoCoveredCount} covered
+                </button>
+              )}
+              <span className="text-[11px] font-mono text-[#6e85aa] hidden sm:inline whitespace-nowrap shrink-0">
+                Normalized combined totals
+              </span>
             </div>
-            <span className="text-[11px] font-mono text-[#6e85aa] hidden sm:inline whitespace-nowrap shrink-0">
-              Normalized combined totals
-            </span>
-          </button>
+          </div>
 
           {pseudoExpanded && (
             <div

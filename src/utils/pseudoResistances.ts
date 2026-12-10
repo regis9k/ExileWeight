@@ -17,11 +17,69 @@ import {
 import { RequiredFilterEntry, WeightedFilterEntry } from './tradeUrlBuilder';
 import { calculateFinalWeight, computeModRollSummary, formatNumberCompact } from './weightCalculator';
 
-export type PseudoResistanceKind = 'total_ele_res' | 'total_all_res';
+export type PseudoResistanceKind = 'total_ele_res' | 'total_chaos_res';
+
+export const REMOVED_PSEUDO_KINDS: ReadonlySet<string> = new Set([
+  'total_all_res',
+  'total_spirit',
+]);
+
+export const MODIFIER_COUNT_PSEUDO_KINDS: ReadonlySet<PseudoModKind> = new Set([
+  'count_implicit_mods',
+  'count_prefix_mods',
+  'count_suffix_mods',
+  'count_empty_prefix_mods',
+  'count_empty_suffix_mods',
+  'count_empty_mods',
+]);
+
+export const INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS: ReadonlySet<PseudoModKind> = new Set([
+  'total_strength',
+  'total_dexterity',
+  'total_intelligence',
+]);
+
+export function isModifierCountPseudoKind(kind?: PseudoModKind | string | null): boolean {
+  return Boolean(kind && MODIFIER_COUNT_PSEUDO_KINDS.has(kind as PseudoModKind));
+}
+
+export function isRemovedPseudoModId(modId: string): boolean {
+  if (!modId) return false;
+  const idx = modId.indexOf('pseudo::');
+  if (idx < 0) return false;
+  const kind = modId.slice(idx + 'pseudo::'.length).trim();
+  return REMOVED_PSEUDO_KINDS.has(kind);
+}
+
+export function isRemovedMetaPseudoPoolKey(poolKey: string): boolean {
+  if (!poolKey) return false;
+  const lower = poolKey.trim().toLowerCase();
+  if (!lower.startsWith('pseudo::')) return false;
+  const rest = lower.slice('pseudo::'.length);
+  return (
+    rest === 'total_all_res' ||
+    rest === 'total_spirit' ||
+    rest.includes('total all resistances') ||
+    rest.includes('total spirit')
+  );
+}
+
+export function getConflictingAttributePseudoKinds(
+  kind?: PseudoModKind | string | null
+): PseudoModKind[] {
+  if (!kind) return [];
+  if (kind === 'total_attributes') {
+    return ['total_strength', 'total_dexterity', 'total_intelligence'];
+  }
+  if (INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS.has(kind as PseudoModKind)) {
+    return ['total_attributes'];
+  }
+  return [];
+}
 
 export const PSEUDO_MOD_ORDER: PseudoModKind[] = [
   'total_ele_res',
-  'total_all_res',
+  'total_chaos_res',
   'total_attributes',
   'total_strength',
   'total_dexterity',
@@ -29,9 +87,14 @@ export const PSEUDO_MOD_ORDER: PseudoModKind[] = [
   'total_max_life',
   'total_max_mana',
   'total_rarity',
-  'total_spirit',
   'total_ele_attack_dmg',
   'total_extra_ele_dmg',
+  'count_implicit_mods',
+  'count_prefix_mods',
+  'count_suffix_mods',
+  'count_empty_prefix_mods',
+  'count_empty_suffix_mods',
+  'count_empty_mods',
 ];
 
 const ALLOWED_PSEUDO_STAT_TYPE_LIST = ['explicit', 'implicit', 'desecrated'] as const;
@@ -130,15 +193,11 @@ const NATIVE_PSEUDO_TEMPLATES_BY_KIND: Partial<Record<PseudoModKind, readonly st
     '+#% total elemental resistances',
     '#% total elemental resistances',
   ],
-  total_all_res: [
-    '+#% total resistance',
-    '#% total resistance',
-    '+#% total to resistance',
-    '#% total to resistance',
-    '+#% total all resistances',
-    '#% total all resistances',
-    '+#% total elemental and chaos resistance',
-    '#% total elemental and chaos resistance',
+  total_chaos_res: [
+    '+#% total to chaos resistance',
+    '#% total to chaos resistance',
+    '+#% total chaos resistance',
+    '#% total chaos resistance',
   ],
   total_max_mana: [
     '+# total maximum mana',
@@ -146,22 +205,13 @@ const NATIVE_PSEUDO_TEMPLATES_BY_KIND: Partial<Record<PseudoModKind, readonly st
     '+# total to maximum mana',
     '# total to maximum mana',
   ],
-  total_spirit: [
-    '+# total spirit',
-    '# total spirit',
-    '+# total to spirit',
-    '# total to spirit',
-  ],
+  count_implicit_mods: ['# implicit modifiers', '+# implicit modifiers'],
+  count_prefix_mods: ['# prefix modifiers', '+# prefix modifiers'],
+  count_suffix_mods: ['# suffix modifiers', '+# suffix modifiers'],
+  count_empty_prefix_mods: ['# empty prefix modifiers', '+# empty prefix modifiers'],
+  count_empty_suffix_mods: ['# empty suffix modifiers', '+# empty suffix modifiers'],
+  count_empty_mods: ['# empty modifiers', '+# empty modifiers'],
 };
-
-const NATIVE_PSEUDO_ELE_RES_TEMPLATES = NATIVE_PSEUDO_TEMPLATES_BY_KIND.total_ele_res!;
-
-const NATIVE_PSEUDO_CHAOS_RES_TEMPLATES = [
-  '+#% total chaos resistance',
-  '#% total chaos resistance',
-  '+#% total to chaos resistance',
-  '#% total to chaos resistance',
-] as const;
 
 // --- Pre-built Static Template Lists (avoid per-call allocations/spreading) ---
 const SINGLE_ELE_RES_LIST = Array.from(SINGLE_ELE_RES_TEMPLATES);
@@ -205,10 +255,22 @@ const INT_SOURCE_LIST = [
 const FLAT_LIFE_LIST = [FLAT_LIFE_TEMPLATE] as const;
 const FLAT_MANA_LIST = [FLAT_MANA_TEMPLATE] as const;
 const RARITY_LIST = [RARITY_TEMPLATE] as const;
-const FLAT_SPIRIT_LIST = [FLAT_SPIRIT_TEMPLATE] as const;
 const LOCAL_ELE_DMG_LIST = Array.from(LOCAL_ELE_DMG_TEMPLATES);
 const GLOBAL_ELE_ATTACK_DMG_LIST = Array.from(GLOBAL_ELE_ATTACK_DMG_TEMPLATES);
 const EXTRA_ELE_DMG_LIST = Array.from(EXTRA_ELE_DMG_TEMPLATES);
+
+const ELE_RES_IMPLICIT_LIST = [
+  ...SINGLE_ELE_RES_LIST,
+  ALL_ELE_RES_TEMPLATE,
+  ...DUAL_ELE_RES_LIST,
+  ...ELE_CHAOS_RES_LIST,
+  ...ALL_RES_INCLUDING_CHAOS_LIST,
+] as const;
+const CHAOS_RES_IMPLICIT_LIST = [
+  CHAOS_RES_TEMPLATE,
+  ...ELE_CHAOS_RES_LIST,
+  ...ALL_RES_INCLUDING_CHAOS_LIST,
+] as const;
 
 // Verified canonical PoE 2 Trade stat hashes used as tie-breakers when multiple Trade entries
 // share an identical normalized template within the same pool (`explicit.` / `implicit.` / `desecrated.`).
@@ -415,22 +477,6 @@ export function classifyIndividualResistanceMod(
   return null;
 }
 
-function findNativePseudoEntry(
-  statIndex: StatLookupIndex,
-  templates: readonly string[]
-): TradeStatEntry | undefined {
-  for (const tpl of templates) {
-    const nativeId = statIndex.pseudoByNormalizedText.get(tpl);
-    if (nativeId) {
-      const entry = statIndex.byId.get(nativeId);
-      if (entry) return entry;
-    }
-    const hits = statIndex.byTypeAndNormalizedText.get(`pseudo::${tpl}`);
-    if (hits && hits.length > 0) return hits[0];
-  }
-  return undefined;
-}
-
 /**
  * O(1) lookup resolving an ExileWeight `PseudoModKind` to its exact native PoE 2 Trade `pseudo.*` stat ID
  * via `statIndex.pseudoByNormalizedText`. Returns `undefined` when no native `pseudo.*` stat exists
@@ -525,26 +571,10 @@ function buildComponentsForPseudoKind(params: {
       break;
     }
 
-    case 'total_all_res': {
-      // Fallback when `+#% total resistance` is absent: prefer native Ele + Chaos pseudos if present, else constituents
-      const pseudoEle = findNativePseudoEntry(statIndex, NATIVE_PSEUDO_ELE_RES_TEMPLATES);
-      const pseudoChaos = findNativePseudoEntry(statIndex, NATIVE_PSEUDO_CHAOS_RES_TEMPLATES);
-
-      if (pseudoEle) {
-        pushEntries([pseudoEle], 1, 1);
-      } else {
-        pushEntries(collectEntriesByTemplates(statIndex, SINGLE_ELE_RES_LIST), 1, 1);
-        pushEntries(collectEntriesByTemplates(statIndex, DUAL_ELE_RES_LIST), 2, 2);
-        pushEntries(collectEntriesByTemplates(statIndex, ALL_ELE_RES_LIST), 3, 3);
-      }
-
-      if (pseudoChaos) {
-        pushEntries([pseudoChaos], 0, 1, 1);
-      } else {
-        pushEntries(collectEntriesByTemplates(statIndex, CHAOS_RES_LIST), 0, 1, 1);
-        pushEntries(collectEntriesByTemplates(statIndex, ELE_CHAOS_RES_LIST), 1, 2, 1);
-        pushEntries(collectEntriesByTemplates(statIndex, ALL_RES_INCLUDING_CHAOS_LIST), 3, 4, 1);
-      }
+    case 'total_chaos_res': {
+      pushEntries(collectEntriesByTemplates(statIndex, CHAOS_RES_LIST), 1, 1);
+      pushEntries(collectEntriesByTemplates(statIndex, ELE_CHAOS_RES_LIST), 1, 1);
+      pushEntries(collectEntriesByTemplates(statIndex, ALL_RES_INCLUDING_CHAOS_LIST), 1, 1);
       break;
     }
 
@@ -677,20 +707,6 @@ function buildComponentsForPseudoKind(params: {
       break;
     }
 
-    case 'total_spirit': {
-      pushEntries(
-        resolveCanonicalEntriesByTemplates({
-          statIndex,
-          templates: FLAT_SPIRIT_LIST,
-          localMode: 'prefer_global',
-          hintHashes,
-        }),
-        1,
-        1
-      );
-      break;
-    }
-
     case 'total_ele_attack_dmg': {
       pushEntries(
         resolveCanonicalEntriesByTemplates({
@@ -717,6 +733,16 @@ function buildComponentsForPseudoKind(params: {
       );
       break;
     }
+
+    case 'count_implicit_mods':
+    case 'count_prefix_mods':
+    case 'count_suffix_mods':
+    case 'count_empty_prefix_mods':
+    case 'count_empty_suffix_mods':
+    case 'count_empty_mods': {
+      // Strictly native PoE 2 Trade pseudo.* stats (resolved above via resolveNativePseudoStatId).
+      break;
+    }
   }
 
   return mergeComponents(components);
@@ -740,12 +766,8 @@ export function expandPseudoModFilters(params: {
 
   const vMaxPrimary = mod.pseudoMeta.vMaxPrimary || mod.pseudoMeta.vMaxEle;
   const wPrimary = calculateFinalWeight(vMaxPrimary, multiplier);
-  const wChaos =
-    mod.pseudoKind === 'total_all_res' && (mod.pseudoMeta.vMaxChaos ?? 0) > 0
-      ? calculateFinalWeight(mod.pseudoMeta.vMaxChaos ?? 0, multiplier)
-      : 0;
 
-  if (wPrimary <= 0 && wChaos <= 0) return [];
+  if (wPrimary <= 0) return [];
 
   const userOverrideId = resolvePseudoOverrideStatId(mod, manualMappings, overrideStatId);
   if (userOverrideId) {
@@ -771,8 +793,7 @@ export function expandPseudoModFilters(params: {
 
   const resultMap = new Map<string, number>();
   for (const comp of components) {
-    const rawWeight =
-      comp.primaryFactor * wPrimary + (comp.chaosFactor ? comp.chaosFactor * wChaos : 0);
+    const rawWeight = comp.primaryFactor * wPrimary;
     const weight = round3(rawWeight);
     if (!comp.statId || !Number.isFinite(weight) || weight <= 0) continue;
     const prev = resultMap.get(comp.statId);
@@ -788,7 +809,7 @@ export function expandPseudoModFilters(params: {
 }
 
 /**
- * Backwards-compatible wrapper for expanding resistance pseudo mods (`total_ele_res` / `total_all_res`).
+ * Backwards-compatible wrapper for expanding resistance pseudo mods (`total_ele_res` / `total_chaos_res`).
  */
 export function expandPseudoResistanceFilters(params: {
   pseudoKind: PseudoResistanceKind;
@@ -810,6 +831,7 @@ export function expandPseudoResistanceFilters(params: {
     manualMappings,
     overrideStatId,
   } = params;
+  const vMaxPrimary = pseudoKind === 'total_chaos_res' ? vMaxChaos || vMaxEle : vMaxEle;
   const syntheticMod: ModDefinition = {
     id: `pseudo::${pseudoKind}`,
     group: pseudoKind,
@@ -822,9 +844,9 @@ export function expandPseudoResistanceFilters(params: {
     isPseudo: true,
     pseudoKind,
     pseudoMeta: {
-      vMaxPrimary: vMaxEle,
-      vMaxEle,
-      vMaxChaos: pseudoKind === 'total_all_res' ? vMaxChaos : undefined,
+      vMaxPrimary,
+      vMaxEle: vMaxPrimary,
+      vMaxChaos: pseudoKind === 'total_chaos_res' ? vMaxPrimary : undefined,
     },
     tiers: [],
   };
@@ -1115,26 +1137,37 @@ export function buildAllPseudoMods(params: {
   };
 
   // -------------------------------------------------------------------------
-  // 1 & 2. Resistances: total_ele_res & total_all_res
+  // 1 & 2. Resistances: total_ele_res & total_chaos_res
   // -------------------------------------------------------------------------
   const maxSingleEleVMax = scanMaxVMax(baseMods, (n) => SINGLE_ELE_RES_TEMPLATES.has(n));
   const maxAllEleVMax = scanMaxVMax(baseMods, (n) => n === ALL_ELE_RES_TEMPLATE);
-  const maxChaosVMax = scanMaxVMax(baseMods, (n) => n === CHAOS_RES_TEMPLATE);
-  const hasAnyResInPoolOrImplicit =
+  const maxEleAnyPool =
+    maxSingleEleVMax ||
+    maxAllEleVMax ||
+    scanMaxVMax(
+      poolRollMods,
+      (n) =>
+        SINGLE_ELE_RES_TEMPLATES.has(n) ||
+        DUAL_ELE_RES_TEMPLATES.has(n) ||
+        n === ALL_ELE_RES_TEMPLATE ||
+        ELE_CHAOS_RES_TEMPLATES.has(n) ||
+        ALL_RES_INCLUDING_CHAOS_TEMPLATES.has(n)
+    );
+  const hasEleResSource =
     maxSingleEleVMax > 0 ||
     maxAllEleVMax > 0 ||
-    maxChaosVMax > 0 ||
-    hasImplicitTemplate(ANY_RES_IMPLICIT_LIST);
+    maxEleAnyPool > 0 ||
+    hasImplicitTemplate(ELE_RES_IMPLICIT_LIST);
 
-  if (hasAnyResInPoolOrImplicit) {
+  if (hasEleResSource) {
     const vMaxEle =
       maxSingleEleVMax > 0
         ? maxSingleEleVMax
         : maxAllEleVMax > 0
           ? Math.round(maxAllEleVMax * 3 * 100) / 100
-          : 45;
-    const vMaxChaos =
-      maxChaosVMax > 0 ? maxChaosVMax : Math.max(1, Math.round(vMaxEle * 0.6));
+          : maxEleAnyPool > 0
+            ? maxEleAnyPool
+            : 45;
 
     const eleSourceLabel =
       maxSingleEleVMax > 0
@@ -1142,10 +1175,6 @@ export function buildAllPseudoMods(params: {
         : maxAllEleVMax > 0
           ? `3× All Elemental Res (${formatNumberCompact(maxAllEleVMax)}% × 3 = ${formatNumberCompact(vMaxEle)}%)`
           : `Default T1 Elemental Res (${formatNumberCompact(vMaxEle)}%)`;
-    const chaosSourceLabel =
-      maxChaosVMax > 0
-        ? `T1 Chaos Res (${formatNumberCompact(vMaxChaos)}%)`
-        : `Estimated T1 Chaos Res (${formatNumberCompact(vMaxChaos)}%)`;
 
     const eleComponents = buildComponentsForPseudoKind({
       pseudoKind: 'total_ele_res',
@@ -1156,16 +1185,6 @@ export function buildAllPseudoMods(params: {
       'total_ele_res',
       eleComponents,
       `Auto-expands to ${eleComponents.length} Ele Res Trade stats (Implicits + Explicits + Desecrated)`
-    );
-    const allComponents = buildComponentsForPseudoKind({
-      pseudoKind: 'total_all_res',
-      statIndex,
-      hintHashes,
-    });
-    const allNative = resolvePseudoDisplayMeta(
-      'total_all_res',
-      allComponents,
-      `Auto-expands to ${allComponents.length} Ele + Chaos Res Trade stats (Implicits + Explicits + Desecrated)`
     );
 
     result.push({
@@ -1203,46 +1222,73 @@ export function buildAllPseudoMods(params: {
         },
       ],
     });
+  }
+
+  const maxChaosBase = scanMaxVMax(baseMods, (n) => n === CHAOS_RES_TEMPLATE);
+  const maxChaosPool =
+    maxChaosBase ||
+    scanMaxVMax(
+      poolRollMods,
+      (n) =>
+        n === CHAOS_RES_TEMPLATE ||
+        ELE_CHAOS_RES_TEMPLATES.has(n) ||
+        ALL_RES_INCLUDING_CHAOS_TEMPLATES.has(n)
+    );
+  const hasChaosImplicit = hasImplicitTemplate(CHAOS_RES_IMPLICIT_LIST);
+  if (maxChaosBase > 0 || maxChaosPool > 0 || hasChaosImplicit) {
+    const vMaxChaos =
+      maxChaosBase > 0
+        ? maxChaosBase
+        : maxChaosPool > 0
+          ? maxChaosPool
+          : maxImplicitVal(CHAOS_RES_IMPLICIT_LIST) || 27;
+    const chaosSourceLabel =
+      maxChaosBase > 0
+        ? `T1 Chaos Res (${formatNumberCompact(vMaxChaos)}%)`
+        : `Max Chaos Res (${formatNumberCompact(vMaxChaos)}%)`;
+    const chaosComponents = buildComponentsForPseudoKind({
+      pseudoKind: 'total_chaos_res',
+      statIndex,
+      hintHashes,
+    });
+    const chaosNative = resolvePseudoDisplayMeta(
+      'total_chaos_res',
+      chaosComponents,
+      `Auto-expands to ${chaosComponents.length} Chaos Res Trade stats (Implicits + Explicits + Desecrated)`
+    );
 
     result.push({
-      id: `${categoryId}::pseudo::total_all_res`,
-      group: 'PseudoTotalAllResistances',
+      id: `${categoryId}::pseudo::total_chaos_res`,
+      group: 'PseudoTotalChaosResistance',
       categoryId,
-      text: '+#% total All Resistances (Ele + Chaos)',
+      text: '+#% total Chaos Resistance',
       affixType: 'suffix',
       pool: 'base',
       poolLabel: 'Pseudo',
       isRangeMod: false,
       isLocal: false,
       isPseudo: true,
-      pseudoKind: 'total_all_res',
+      pseudoKind: 'total_chaos_res',
       pseudoMeta: {
-        vMaxPrimary: vMaxEle,
-        vMaxEle,
+        vMaxPrimary: vMaxChaos,
+        vMaxEle: vMaxChaos,
         vMaxChaos,
-        eleSourceLabel,
+        eleSourceLabel: chaosSourceLabel,
         chaosSourceLabel,
-        subtitle: `Implicits+Explicits · T1 Ele ${formatNumberCompact(vMaxEle)}% / Chaos ${formatNumberCompact(vMaxChaos)}%`,
+        subtitle: `Explicits + Implicits + Desecrated · T1 ${formatNumberCompact(vMaxChaos)}%`,
         tooltip:
-          'Sums Elemental Resistances normalized to T1 Ele Res PLUS Chaos Resistance normalized to T1 Chaos Res (incl. Ele+Chaos hybrids & All Res).',
-        nativePseudoStatId: allNative.nativePseudoStatId,
-        nativePseudoStatText: allNative.nativePseudoStatText,
-        components: allComponents,
+          'Sums total Chaos Resistance across explicits, implicits, Ele+Chaos hybrids & desecrated mods via native PoE 2 pseudo stat.',
+        nativePseudoStatId: chaosNative.nativePseudoStatId,
+        nativePseudoStatText: chaosNative.nativePseudoStatText,
+        components: chaosComponents,
       },
-      tradeStatId: allNative.tradeStatId,
-      tradeStatText: allNative.tradeStatText,
+      tradeStatId: chaosNative.tradeStatId,
+      tradeStatText: chaosNative.tradeStatText,
       tiers: [
         {
-          id: `${categoryId}::pseudo::all_ele_t1`,
-          name: eleSourceLabel,
-          tierNumber: 1,
-          requiredLevel: 1,
-          values: [{ min: vMaxEle, max: vMaxEle }],
-        },
-        {
-          id: `${categoryId}::pseudo::all_chaos_t1`,
+          id: `${categoryId}::pseudo::chaos_t1`,
           name: chaosSourceLabel,
-          tierNumber: 2,
+          tierNumber: 1,
           requiredLevel: 1,
           values: [{ min: vMaxChaos, max: vMaxChaos }],
         },
@@ -1666,68 +1712,7 @@ export function buildAllPseudoMods(params: {
   }
 
   // -------------------------------------------------------------------------
-  // 10. Total Spirit (STRICTLY never on weapon.sceptre!)
-  // -------------------------------------------------------------------------
-  if (categoryId !== 'weapon.sceptre') {
-    const maxFlatSpiritBase = scanMaxVMax(baseMods, (n) => n === FLAT_SPIRIT_TEMPLATE);
-    const maxFlatSpiritAny =
-      maxFlatSpiritBase || scanMaxVMax(poolRollMods, (n) => n === FLAT_SPIRIT_TEMPLATE);
-    const hasFlatSpiritImplicit = hasImplicitTemplate(FLAT_SPIRIT_LIST);
-    if (maxFlatSpiritAny > 0 || hasFlatSpiritImplicit) {
-      const vMaxSpirit =
-        maxFlatSpiritAny > 0
-          ? maxFlatSpiritAny
-          : maxImplicitVal(FLAT_SPIRIT_LIST) || 50;
-      const spiritComponents = buildComponentsForPseudoKind({
-        pseudoKind: 'total_spirit',
-        statIndex,
-        hintHashes,
-      });
-      const spiritNative = resolvePseudoDisplayMeta(
-        'total_spirit',
-        spiritComponents,
-        `Auto-expands to ${spiritComponents.length} flat Spirit Trade stats`
-      );
-      result.push({
-        id: `${categoryId}::pseudo::total_spirit`,
-        group: 'PseudoTotalSpirit',
-        categoryId,
-        text: '+# to total Spirit',
-        affixType: 'prefix',
-        pool: 'base',
-        poolLabel: 'Pseudo',
-        isRangeMod: false,
-        isLocal: false,
-        isPseudo: true,
-        pseudoKind: 'total_spirit',
-        pseudoMeta: {
-          vMaxPrimary: vMaxSpirit,
-          vMaxEle: vMaxSpirit,
-          eleSourceLabel: `T1 Flat Spirit (+${formatNumberCompact(vMaxSpirit)})`,
-          subtitle: `Explicit + Implicit + Desecrated · T1 +${formatNumberCompact(vMaxSpirit)}`,
-          tooltip:
-            'Sums flat +# to Spirit across explicits, Solar Amulet / Vaal implicits & desecrated mods.',
-          nativePseudoStatId: spiritNative.nativePseudoStatId,
-          nativePseudoStatText: spiritNative.nativePseudoStatText,
-          components: spiritComponents,
-        },
-        tradeStatId: spiritNative.tradeStatId,
-        tradeStatText: spiritNative.tradeStatText,
-        tiers: [
-          {
-            id: `${categoryId}::pseudo::spirit_t1`,
-            name: `T1 Flat Spirit (+${formatNumberCompact(vMaxSpirit)})`,
-            tierNumber: 1,
-            requiredLevel: 1,
-            values: [{ min: vMaxSpirit, max: vMaxSpirit }],
-          },
-        ],
-      });
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // 11. Total Flat Elemental Damage to Attacks (Local Weapon vs Global Attack)
+  // 10. Total Flat Elemental Damage to Attacks (Local Weapon vs Global Attack)
   // -------------------------------------------------------------------------
   const maxLocalEleDmg = scanMaxVMax(baseMods, (n, m) => LOCAL_ELE_DMG_TEMPLATES.has(n) && m.isLocal);
   const maxGlobalEleAtkDmg = scanMaxVMax(baseMods, (n) => GLOBAL_ELE_ATTACK_DMG_TEMPLATES.has(n));
@@ -1823,12 +1808,120 @@ export function buildAllPseudoMods(params: {
     });
   }
 
+  // -------------------------------------------------------------------------
+  // 12. Native Modifier-Count & Empty-Slot Pseudos (ALL Rare / Craft categories)
+  // -------------------------------------------------------------------------
+  const MODIFIER_COUNT_DEFS: Array<{
+    kind: PseudoModKind;
+    group: string;
+    text: string;
+    affixType: 'implicit' | 'prefix' | 'suffix';
+    tooltip: string;
+  }> = [
+    {
+      kind: 'count_implicit_mods',
+      group: 'PseudoCountImplicitMods',
+      text: '# Implicit Modifiers',
+      affixType: 'implicit',
+      tooltip:
+        'Counts implicit modifiers on the item via native PoE 2 pseudo stat. Fixed weight 100 × Mult (100 pts per implicit).',
+    },
+    {
+      kind: 'count_prefix_mods',
+      group: 'PseudoCountPrefixMods',
+      text: '# Prefix Modifiers',
+      affixType: 'prefix',
+      tooltip:
+        'Counts prefix modifiers on the item via native PoE 2 pseudo stat. Fixed weight 100 × Mult (100 pts per prefix).',
+    },
+    {
+      kind: 'count_suffix_mods',
+      group: 'PseudoCountSuffixMods',
+      text: '# Suffix Modifiers',
+      affixType: 'suffix',
+      tooltip:
+        'Counts suffix modifiers on the item via native PoE 2 pseudo stat. Fixed weight 100 × Mult (100 pts per suffix).',
+    },
+    {
+      kind: 'count_empty_prefix_mods',
+      group: 'PseudoCountEmptyPrefixMods',
+      text: '# Empty Prefix Modifiers',
+      affixType: 'prefix',
+      tooltip:
+        'Counts open/craftable prefix slots on the item via native PoE 2 pseudo stat. Fixed weight 100 × Mult (100 pts per empty prefix).',
+    },
+    {
+      kind: 'count_empty_suffix_mods',
+      group: 'PseudoCountEmptySuffixMods',
+      text: '# Empty Suffix Modifiers',
+      affixType: 'suffix',
+      tooltip:
+        'Counts open/craftable suffix slots on the item via native PoE 2 pseudo stat. Fixed weight 100 × Mult (100 pts per empty suffix).',
+    },
+    {
+      kind: 'count_empty_mods',
+      group: 'PseudoCountEmptyMods',
+      text: '# Empty Modifiers',
+      affixType: 'suffix',
+      tooltip:
+        'Counts total open/craftable modifier slots on the item via native PoE 2 pseudo stat. Fixed weight 100 × Mult (100 pts per open slot).',
+    },
+  ];
+
+  for (const def of MODIFIER_COUNT_DEFS) {
+    const comps = buildComponentsForPseudoKind({
+      pseudoKind: def.kind,
+      statIndex,
+      hintHashes,
+    });
+    const nativeMeta = resolvePseudoDisplayMeta(
+      def.kind,
+      comps,
+      `Native PoE 2 Trade pseudo (${def.text})`
+    );
+    result.push({
+      id: `${categoryId}::pseudo::${def.kind}`,
+      group: def.group,
+      categoryId,
+      text: def.text,
+      affixType: def.affixType,
+      pool: 'base',
+      poolLabel: 'Pseudo',
+      isRangeMod: false,
+      isLocal: false,
+      isPseudo: true,
+      pseudoKind: def.kind,
+      pseudoMeta: {
+        vMaxPrimary: 1,
+        vMaxEle: 1,
+        isModifierCount: true,
+        eleSourceLabel: '100 pts / count · native pseudo',
+        subtitle: '100 pts / count · native pseudo',
+        tooltip: def.tooltip,
+        nativePseudoStatId: nativeMeta.nativePseudoStatId,
+        nativePseudoStatText: nativeMeta.nativePseudoStatText,
+        components: comps,
+      },
+      tradeStatId: nativeMeta.tradeStatId,
+      tradeStatText: nativeMeta.tradeStatText,
+      tiers: [
+        {
+          id: `${categoryId}::pseudo::${def.kind}_t1`,
+          name: '100 pts / count · native pseudo',
+          tierNumber: 1,
+          requiredLevel: 1,
+          values: [{ min: 1, max: 1 }],
+        },
+      ],
+    });
+  }
+
   return result;
 }
 
 /**
- * Backwards-compatible builder that returns ONLY the two resistance pseudo mods
- * (`total_ele_res` and `total_all_res`) when called directly by legacy code/tests.
+ * Backwards-compatible builder that returns ONLY the resistance pseudo mods
+ * (`total_ele_res` and `total_chaos_res`) when called directly by legacy code/tests.
  */
 export function buildPseudoResistanceMods(params: {
   categoryId: string;
@@ -1838,8 +1931,192 @@ export function buildPseudoResistanceMods(params: {
   statIndex?: StatLookupIndex;
 }): ModDefinition[] {
   return buildAllPseudoMods(params).filter(
-    (m) => m.pseudoKind === 'total_ele_res' || m.pseudoKind === 'total_all_res'
+    (m) => m.pseudoKind === 'total_ele_res' || m.pseudoKind === 'total_chaos_res'
   );
+}
+
+// ============================================================================
+// Automatic Sub-Mod Suppression (`IN PSEUDO`) — Strict All-Components Rule
+// ============================================================================
+
+export type PseudoAtomicDomain =
+  | 'life'
+  | 'mana'
+  | 'str'
+  | 'dex'
+  | 'int'
+  | 'fire_res'
+  | 'cold_res'
+  | 'lightning_res'
+  | 'chaos_res';
+
+export interface ActivePseudoCoverage {
+  coveredDomains: Set<PseudoAtomicDomain>;
+  activeWeightedPseudoKinds: Set<PseudoModKind>;
+}
+
+const SINGLE_COMPONENT_DOMAIN_MAP: Record<string, readonly PseudoAtomicDomain[]> = {
+  '# to maximum life': ['life'],
+  '# to maximum mana': ['mana'],
+  '# to strength': ['str'],
+  '# to dexterity': ['dex'],
+  '# to intelligence': ['int'],
+  '# to strength and dexterity': ['str', 'dex'],
+  '# to dexterity and strength': ['str', 'dex'],
+  '# to strength and intelligence': ['str', 'int'],
+  '# to intelligence and strength': ['str', 'int'],
+  '# to dexterity and intelligence': ['dex', 'int'],
+  '# to intelligence and dexterity': ['dex', 'int'],
+  '# to all attributes': ['str', 'dex', 'int'],
+  '#% to fire resistance': ['fire_res'],
+  '#% to cold resistance': ['cold_res'],
+  '#% to lightning resistance': ['lightning_res'],
+  '#% to chaos resistance': ['chaos_res'],
+  '#% to fire and cold resistances': ['fire_res', 'cold_res'],
+  '#% to cold and fire resistances': ['fire_res', 'cold_res'],
+  '#% to fire and lightning resistances': ['fire_res', 'lightning_res'],
+  '#% to lightning and fire resistances': ['fire_res', 'lightning_res'],
+  '#% to cold and lightning resistances': ['cold_res', 'lightning_res'],
+  '#% to lightning and cold resistances': ['cold_res', 'lightning_res'],
+  '#% to fire and chaos resistances': ['fire_res', 'chaos_res'],
+  '#% to chaos and fire resistances': ['fire_res', 'chaos_res'],
+  '#% to cold and chaos resistances': ['cold_res', 'chaos_res'],
+  '#% to chaos and cold resistances': ['cold_res', 'chaos_res'],
+  '#% to lightning and chaos resistances': ['lightning_res', 'chaos_res'],
+  '#% to chaos and lightning resistances': ['lightning_res', 'chaos_res'],
+  '#% to all elemental resistances': ['fire_res', 'cold_res', 'lightning_res'],
+  '#% to all resistances': ['fire_res', 'cold_res', 'lightning_res', 'chaos_res'],
+  '#% to all elemental and chaos resistances': [
+    'fire_res',
+    'cold_res',
+    'lightning_res',
+    'chaos_res',
+  ],
+};
+
+function classifyAtomicStatComponent(rawPart: string): readonly PseudoAtomicDomain[] | null {
+  const norm = getSignAgnosticModText(rawPart);
+  if (!norm) return null;
+  return SINGLE_COMPONENT_DOMAIN_MAP[norm] ?? null;
+}
+
+/**
+ * Computes active atomic domains covered by checked `PSEUDO` mods participating in Weighted Sum
+ * (`mode !== 'not' && multiplier > 0`).
+ */
+export function getActivePseudoCoverage(
+  selectedMods: Array<{
+    mod: Pick<ModDefinition, 'isPseudo' | 'pseudoKind'>;
+    mode?: string;
+    multiplier: number;
+  }>
+): ActivePseudoCoverage {
+  const coveredDomains = new Set<PseudoAtomicDomain>();
+  const activeWeightedPseudoKinds = new Set<PseudoModKind>();
+
+  for (const item of selectedMods) {
+    if (!item.mod.isPseudo || !item.mod.pseudoKind) continue;
+    if (item.mode === 'not') continue;
+    if (!Number.isFinite(item.multiplier) || item.multiplier <= 0) continue;
+
+    const kind = item.mod.pseudoKind;
+    activeWeightedPseudoKinds.add(kind);
+
+    switch (kind) {
+      case 'total_max_life':
+        coveredDomains.add('life');
+        break;
+      case 'total_max_mana':
+        coveredDomains.add('mana');
+        break;
+      case 'total_strength':
+        coveredDomains.add('str');
+        break;
+      case 'total_dexterity':
+        coveredDomains.add('dex');
+        break;
+      case 'total_intelligence':
+        coveredDomains.add('int');
+        break;
+      case 'total_attributes':
+        coveredDomains.add('str');
+        coveredDomains.add('dex');
+        coveredDomains.add('int');
+        break;
+      case 'total_ele_res':
+        coveredDomains.add('fire_res');
+        coveredDomains.add('cold_res');
+        coveredDomains.add('lightning_res');
+        break;
+      case 'total_chaos_res':
+        coveredDomains.add('chaos_res');
+        break;
+      default:
+        break;
+    }
+  }
+
+  return { coveredDomains, activeWeightedPseudoKinds };
+}
+
+/**
+ * Returns the exact set of atomic pseudo domains ONLY when EVERY stat constituent of `mod`
+ * belongs to known atomic pseudo domains (strict all-components rule).
+ * Any hybrid containing an uncovered or non-pseudo stat (e.g. `#% increased Armour / +# to maximum Life`)
+ * returns `null` and is NEVER suppressed.
+ */
+export function getModAtomicPseudoDomains(
+  mod: Pick<ModDefinition, 'isPseudo' | 'text' | 'isHybrid' | 'statTexts'>
+): PseudoAtomicDomain[] | null {
+  if (mod.isPseudo) return null;
+
+  const rawParts =
+    mod.statTexts && mod.statTexts.length > 0
+      ? mod.statTexts
+      : mod.text.split(/\s*\/\s*|\n+/);
+
+  const parts = rawParts.map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+
+  const domains = new Set<PseudoAtomicDomain>();
+  for (const part of parts) {
+    const partDomains = classifyAtomicStatComponent(part);
+    if (!partDomains || partDomains.length === 0) {
+      return null;
+    }
+    for (const d of partDomains) {
+      domains.add(d);
+    }
+  }
+
+  if (mod.isHybrid && parts.length === 1 && domains.size < 2) {
+    return null;
+  }
+
+  return domains.size > 0 ? Array.from(domains) : null;
+}
+
+/**
+ * Determines whether a mod's weighted contribution is fully covered by an active weighted `PSEUDO` mod.
+ * Includes the defensive guard making `total_attributes` dominant over `total_strength`/`total_dexterity`/`total_intelligence`
+ * if both happen to be loaded simultaneously from a legacy preset or shared link.
+ */
+export function isModCoveredByPseudo(
+  mod: Pick<ModDefinition, 'isPseudo' | 'pseudoKind' | 'text' | 'isHybrid' | 'statTexts'>,
+  coveredDomains: ReadonlySet<PseudoAtomicDomain>,
+  activeWeightedPseudoKinds?: ReadonlySet<PseudoModKind>
+): boolean {
+  if (mod.isPseudo) {
+    return Boolean(
+      mod.pseudoKind &&
+        INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS.has(mod.pseudoKind) &&
+        activeWeightedPseudoKinds?.has('total_attributes')
+    );
+  }
+  if (coveredDomains.size === 0) return false;
+  const domains = getModAtomicPseudoDomains(mod);
+  if (!domains || domains.length === 0) return false;
+  return domains.every((d) => coveredDomains.has(d));
 }
 
 export interface ResistanceDoubleCountConflict {
@@ -1851,21 +2128,21 @@ export interface ResistanceDoubleCountConflict {
 
 /**
  * Detects when a user has checked a Pseudo Total Resistance option alongside individual
- * Elemental or Chaos resistance mods (which would double-count those resistances in the query).
+ * Elemental or Chaos resistance mods.
  */
 export function detectResistanceDoubleCounting(
   selectedMods: Array<{ mod: ModDefinition; mode?: string }>
 ): ResistanceDoubleCountConflict {
   let hasElePseudo = false;
-  let hasAllPseudo = false;
+  let hasChaosPseudo = false;
 
   for (const { mod, mode } of selectedMods) {
     if (mode === 'not') continue;
     if (mod.pseudoKind === 'total_ele_res') hasElePseudo = true;
-    if (mod.pseudoKind === 'total_all_res') hasAllPseudo = true;
+    if (mod.pseudoKind === 'total_chaos_res') hasChaosPseudo = true;
   }
 
-  if (!hasElePseudo && !hasAllPseudo) {
+  if (!hasElePseudo && !hasChaosPseudo) {
     return {
       hasConflict: false,
       overlappingModIds: [],
@@ -1883,8 +2160,9 @@ export function detectResistanceDoubleCounting(
     if (!kind) continue;
 
     const overlaps =
-      hasAllPseudo ||
-      (hasElePseudo && (kind === 'ele' || kind === 'both'));
+      (hasElePseudo && kind === 'ele') ||
+      (hasChaosPseudo && kind === 'chaos') ||
+      (hasElePseudo && hasChaosPseudo && kind === 'both');
 
     if (overlaps) {
       overlappingModIds.push(mod.id);
@@ -1892,12 +2170,10 @@ export function detectResistanceDoubleCounting(
     }
   }
 
-  const hasBothPseudos = hasElePseudo && hasAllPseudo;
-
   return {
-    hasConflict: overlappingModIds.length > 0 || hasBothPseudos,
+    hasConflict: overlappingModIds.length > 0,
     overlappingModIds,
     overlappingLabels,
-    hasBothPseudos,
+    hasBothPseudos: false,
   };
 }

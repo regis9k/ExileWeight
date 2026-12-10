@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { SelectedMetaModConfig } from '../types/poe2';
 import { AggregatedMetaModEntry, AggregatedMetaModPool } from '../utils/metaPresetEngine';
+import { getActivePseudoCoverage, isModCoveredByPseudo } from '../utils/pseudoResistances';
 import { MetaModRow } from './MetaModRow';
 import { MetaSelectedModsStrip } from './MetaSelectedModsStrip';
 
@@ -110,6 +111,30 @@ export const MetaWorkspace: React.FC<MetaWorkspaceProps> = ({
     return count;
   }, [pool.pseudoMods, selectedMap]);
 
+  const metaPseudoCoveredKeys = useMemo(() => {
+    const pseudoInputs: Array<{
+      mod: Pick<AggregatedMetaModEntry, 'isPseudo' | 'pseudoKind'>;
+      mode?: string;
+      multiplier: number;
+    }> = [];
+    for (const sel of selectedMods) {
+      const entry = pool.byPoolKey.get(sel.poolKey);
+      if (entry?.isPseudo) {
+        pseudoInputs.push({ mod: entry, mode: sel.mode, multiplier: sel.multiplier });
+      }
+    }
+    const { coveredDomains, activeWeightedPseudoKinds } = getActivePseudoCoverage(pseudoInputs);
+    const covered = new Set<string>();
+    if (coveredDomains.size > 0 || activeWeightedPseudoKinds.has('total_attributes')) {
+      for (const entry of pool.allEntries) {
+        if (isModCoveredByPseudo(entry, coveredDomains, activeWeightedPseudoKinds)) {
+          covered.add(entry.poolKey);
+        }
+      }
+    }
+    return covered;
+  }, [selectedMods, pool.byPoolKey, pool.allEntries]);
+
   const renderRow = (entry: AggregatedMetaModEntry) => {
     const sel = selectedMap.get(entry.poolKey);
     return (
@@ -118,6 +143,7 @@ export const MetaWorkspace: React.FC<MetaWorkspaceProps> = ({
         entry={entry}
         maxIlvl={maxIlvl}
         isSelected={Boolean(sel)}
+        isInPseudo={metaPseudoCoveredKeys.has(entry.poolKey)}
         multiplier={sel ? sel.multiplier : 1.0}
         rawMultiplier={sel?.rawMultiplier}
         mode={sel?.mode ?? 'weighted'}

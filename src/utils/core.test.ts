@@ -145,6 +145,7 @@ import leaguesProxyHandler, {
 } from '../../api/leagues.js';
 import { APP_VERSION, formatVersionTooltip } from '../version';
 import {
+  MODIFIER_COUNT_PSEUDO_KINDS,
   buildAllPseudoMods,
   buildPseudoModRequiredConstraint,
   buildPseudoResistanceMods,
@@ -152,6 +153,13 @@ import {
   detectResistanceDoubleCounting,
   expandPseudoModFilters,
   expandPseudoResistanceFilters,
+  getActivePseudoCoverage,
+  getConflictingAttributePseudoKinds,
+  getModAtomicPseudoDomains,
+  isModCoveredByPseudo,
+  isModifierCountPseudoKind,
+  isRemovedMetaPseudoPoolKey,
+  isRemovedPseudoModId,
   resolveNativePseudoStatId,
   resolvePseudoModStatIds,
 } from './pseudoResistances';
@@ -2276,10 +2284,11 @@ ${unresolvedLuaBlocks}
   assert.ok(skippedEntries[0].reason.includes('values are 0'));
 });
 
-test('Pseudo Total Resistances: injection, dual weights, fallback vs pseudo Trade expansion, double-count detection, and uncapped N', () => {
+test('Pseudo Total Resistances: injection, weights, fallback vs native pseudo Trade expansion, double-count detection, and uncapped N', () => {
   const starter = createStarterDatabase();
+  const nonPseudoTradeStats = starter.tradeStats.filter((s) => s.type !== 'pseudo');
 
-  // 1. Gloves have Fire/Cold/Lightning (45%) and Chaos (27%) base suffixes -> injects 2 PSEUDO rows
+  // 1. Gloves have Fire/Cold/Lightning (45%) and Chaos (27%) base suffixes -> injects 2 PSEUDO resistance rows (Ele + Chaos)
   const glovesPseudo = buildPseudoResistanceMods({
     categoryId: 'armour.gloves',
     categoryMods: starter.modsByCategory['armour.gloves'],
@@ -2288,14 +2297,13 @@ test('Pseudo Total Resistances: injection, dual weights, fallback vs pseudo Trad
   });
   assert.equal(glovesPseudo.length, 2);
   const totalEle = glovesPseudo.find((m) => m.pseudoKind === 'total_ele_res')!;
-  const totalAll = glovesPseudo.find((m) => m.pseudoKind === 'total_all_res')!;
+  const totalChaos = glovesPseudo.find((m) => m.pseudoKind === 'total_chaos_res')!;
   assert.equal(totalEle.pseudoMeta?.vMaxEle, 45);
-  assert.equal(totalAll.pseudoMeta?.vMaxEle, 45);
-  assert.equal(totalAll.pseudoMeta?.vMaxChaos, 27);
+  assert.equal(totalChaos.pseudoMeta?.vMaxChaos, 27);
   assert.equal(calculateFinalWeight(45, 1), 2.222);
   assert.equal(calculateFinalWeight(27, 1), 3.704);
 
-  // 2. Bows cannot roll resistances -> injects 0 PSEUDO rows
+  // 2. Bows cannot roll resistances -> injects 0 PSEUDO resistance rows
   const bowPseudo = buildPseudoResistanceMods({
     categoryId: 'weapon.bow',
     categoryMods: starter.modsByCategory['weapon.bow'],
@@ -2304,52 +2312,67 @@ test('Pseudo Total Resistances: injection, dual weights, fallback vs pseudo Trad
   });
   assert.equal(bowPseudo.length, 0);
 
-  // 3. Fallback expansion (no pseudo.* entries in Trade stats) expands explicit + implicit + desecrated + hybrid Ele+Chaos
-  const expandedAll = expandPseudoResistanceFilters({
-    pseudoKind: 'total_all_res',
+  // 3. Fallback expansion (when pseudo.* entries are omitted from Trade stats) expands explicit + implicit + desecrated + hybrid
+  const expandedEleFallback = expandPseudoResistanceFilters({
+    pseudoKind: 'total_ele_res',
     vMaxEle: 45,
-    vMaxChaos: 27,
     multiplier: 1,
     tradeStats: [
-      ...starter.tradeStats,
+      ...nonPseudoTradeStats,
       { id: 'desecrated.stat_fire_chaos', text: '+#% to Fire and Chaos Resistances', type: 'desecrated' },
       { id: 'explicit.stat_fire_cold', text: '+#% to Fire and Cold Resistances', type: 'explicit' },
     ],
   });
-  const byId = new Map(expandedAll.map((f) => [f.statId, f.weight]));
-  // Explicit single ele + chaos + all ele
-  assert.equal(byId.get('explicit.stat_3372524247'), 2.222); // Fire
-  assert.equal(byId.get('explicit.stat_4220027924'), 2.222); // Cold
-  assert.equal(byId.get('explicit.stat_1671376347'), 2.222); // Lightning
-  assert.equal(byId.get('explicit.stat_2901986750'), 6.666); // All Ele (3 * 2.222)
-  assert.equal(byId.get('explicit.stat_2923486259'), 3.704); // Chaos
-  // Implicit single ele + chaos + all ele
-  assert.equal(byId.get('implicit.stat_3372524247'), 2.222);
-  assert.equal(byId.get('implicit.stat_2923486259'), 3.704);
-  assert.equal(byId.get('implicit.stat_2901986750'), 6.666);
-  // Dual Ele and Ele+Chaos hybrid
-  assert.equal(byId.get('explicit.stat_fire_cold'), 4.444); // 2 * 2.222
-  assert.equal(byId.get('desecrated.stat_fire_chaos'), 5.926); // 2.222 + 3.704
+  const byEleId = new Map(expandedEleFallback.map((f) => [f.statId, f.weight]));
+  assert.equal(byEleId.get('explicit.stat_3372524247'), 2.222); // Fire
+  assert.equal(byEleId.get('explicit.stat_4220027924'), 2.222); // Cold
+  assert.equal(byEleId.get('explicit.stat_1671376347'), 2.222); // Lightning
+  assert.equal(byEleId.get('explicit.stat_2901986750'), 6.666); // All Ele (3 * 2.222)
+  assert.equal(byEleId.get('implicit.stat_3372524247'), 2.222);
+  assert.equal(byEleId.get('implicit.stat_2901986750'), 6.666);
+  assert.equal(byEleId.get('explicit.stat_fire_cold'), 4.444); // 2 * 2.222
+  assert.equal(byEleId.get('desecrated.stat_fire_chaos'), 2.222); // 1 * ele weight
+  assert.equal(byEleId.has('explicit.stat_2923486259'), false); // Chaos excluded from Ele Res
 
-  // 4. When official `pseudo.*` entries exist in tradeStats, prefer them directly
-  const expandedPseudoDirect = expandPseudoResistanceFilters({
-    pseudoKind: 'total_all_res',
+  const expandedChaosFallback = expandPseudoResistanceFilters({
+    pseudoKind: 'total_chaos_res',
     vMaxEle: 45,
     vMaxChaos: 27,
     multiplier: 1,
     tradeStats: [
-      ...starter.tradeStats,
-      { id: 'pseudo.pseudo_total_elemental_resistance', text: '+#% total Elemental Resistance', type: 'pseudo' },
-      { id: 'pseudo.pseudo_total_chaos_resistance', text: '+#% total Chaos Resistance', type: 'pseudo' },
+      ...nonPseudoTradeStats,
+      { id: 'desecrated.stat_fire_chaos', text: '+#% to Fire and Chaos Resistances', type: 'desecrated' },
     ],
   });
-  assert.equal(expandedPseudoDirect.length, 2);
-  assert.deepEqual(expandedPseudoDirect, [
+  const byChaosId = new Map(expandedChaosFallback.map((f) => [f.statId, f.weight]));
+  assert.equal(byChaosId.get('explicit.stat_2923486259'), 3.704);
+  assert.equal(byChaosId.get('implicit.stat_2923486259'), 3.704);
+  assert.equal(byChaosId.get('desecrated.stat_fire_chaos'), 3.704);
+  assert.equal(byChaosId.has('explicit.stat_3372524247'), false);
+
+  // 4. When official `pseudo.*` entries exist in tradeStats (including starterDataset), prefer them directly
+  const expandedEleDirect = expandPseudoResistanceFilters({
+    pseudoKind: 'total_ele_res',
+    vMaxEle: 45,
+    multiplier: 1,
+    tradeStats: starter.tradeStats,
+  });
+  assert.deepEqual(expandedEleDirect, [
     { statId: 'pseudo.pseudo_total_elemental_resistance', weight: 2.222 },
+  ]);
+
+  const expandedChaosDirect = expandPseudoResistanceFilters({
+    pseudoKind: 'total_chaos_res',
+    vMaxEle: 45,
+    vMaxChaos: 27,
+    multiplier: 1,
+    tradeStats: starter.tradeStats,
+  });
+  assert.deepEqual(expandedChaosDirect, [
     { statId: 'pseudo.pseudo_total_chaos_resistance', weight: 3.704 },
   ]);
 
-  // 5. Double-counting detection catches individual Fire/Chaos Res alongside total_all_res
+  // 5. Double-counting detection catches individual Fire/Chaos Res alongside total_ele_res + total_chaos_res
   const fireResMod = starter.modsByCategory['armour.gloves'].find((m) => m.text.includes('Fire Resistance'))!;
   const chaosResMod = starter.modsByCategory['armour.gloves'].find((m) => m.text.includes('Chaos Resistance'))!;
   const lifeMod = starter.modsByCategory['armour.gloves'].find((m) => m.text.includes('maximum Life'))!;
@@ -2357,9 +2380,15 @@ test('Pseudo Total Resistances: injection, dual weights, fallback vs pseudo Trad
   const conflictEle = detectResistanceDoubleCounting([{ mod: totalEle }, { mod: chaosResMod }, { mod: lifeMod }]);
   assert.equal(conflictEle.hasConflict, false); // Chaos does NOT overlap with Elemental-only pseudo
 
-  const conflictAll = detectResistanceDoubleCounting([{ mod: totalAll }, { mod: fireResMod }, { mod: chaosResMod }, { mod: lifeMod }]);
-  assert.equal(conflictAll.hasConflict, true);
-  assert.deepEqual(conflictAll.overlappingModIds.sort(), [fireResMod.id, chaosResMod.id].sort());
+  const conflictBoth = detectResistanceDoubleCounting([
+    { mod: totalEle },
+    { mod: totalChaos },
+    { mod: fireResMod },
+    { mod: chaosResMod },
+    { mod: lifeMod },
+  ]);
+  assert.equal(conflictBoth.hasConflict, true);
+  assert.deepEqual(conflictBoth.overlappingModIds.sort(), [fireResMod.id, chaosResMod.id].sort());
 
   // 6. Uncapped N when a Pseudo Resistance mod is selected (2 checkboxes, targetMatchedMods = 4 -> 400 pts, min = 340)
   const threshold = calculateWeightedSumThreshold(
@@ -2918,13 +2947,14 @@ test('Required (REQ) + Min supports weighted-only, weighted+REQ, and REQ-only (M
 
 test('Pseudo Total Resistance REQ safety (native pseudo -> AND, fallback -> separate weight sum group) and preset/backup REQ persistence', () => {
   const starter = createStarterDatabase();
+  const nonPseudoTradeStats = starter.tradeStats.filter((s) => s.type !== 'pseudo');
   const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
 
   // Case A: Fallback Trade stats (no native pseudo resistance stat) -> separate weight constraint group, NOT AND
   const eleFallbackConstraint = buildPseudoResistanceRequiredConstraint({
     pseudoKind: 'total_ele_res',
     reqMin: 80,
-    tradeStats: starter.tradeStats,
+    tradeStats: nonPseudoTradeStats,
   });
   assert.ok(eleFallbackConstraint);
   assert.equal(eleFallbackConstraint.kind, 'group');
@@ -2945,21 +2975,32 @@ test('Pseudo Total Resistance REQ safety (native pseudo -> AND, fallback -> sepa
     assert.equal(chaosFilter, undefined);
   }
 
-  // Blank reqMin defaults constraint min to 1; total_all_res includes Chaos with weight 1
-  const allFallbackBlankMin = buildPseudoResistanceRequiredConstraint({
-    pseudoKind: 'total_all_res',
+  // Blank reqMin defaults constraint min to 1; total_chaos_res fallback includes Chaos with weight 1
+  const chaosFallbackBlankMin = buildPseudoResistanceRequiredConstraint({
+    pseudoKind: 'total_chaos_res',
     reqMin: undefined,
-    tradeStats: starter.tradeStats,
+    tradeStats: nonPseudoTradeStats,
   });
-  assert.ok(allFallbackBlankMin);
-  assert.equal(allFallbackBlankMin.kind, 'group');
-  if (allFallbackBlankMin.kind === 'group') {
-    assert.deepEqual(allFallbackBlankMin.group.value, { min: 1 });
-    const chaosFilter = allFallbackBlankMin.group.filters.find(
+  assert.ok(chaosFallbackBlankMin);
+  assert.equal(chaosFallbackBlankMin.kind, 'group');
+  if (chaosFallbackBlankMin.kind === 'group') {
+    assert.deepEqual(chaosFallbackBlankMin.group.value, { min: 1 });
+    const chaosFilter = chaosFallbackBlankMin.group.filters.find(
       (f) => f.id === 'explicit.stat_2923486259'
     );
     assert.deepEqual(chaosFilter?.value, { weight: 1 });
   }
+
+  // Native starter.tradeStats resolves directly to 1-line AND filter
+  const chaosNativeConstraint = buildPseudoResistanceRequiredConstraint({
+    pseudoKind: 'total_chaos_res',
+    reqMin: 25,
+    tradeStats: starter.tradeStats,
+  });
+  assert.deepEqual(chaosNativeConstraint, {
+    kind: 'and',
+    filter: { statId: 'pseudo.pseudo_total_chaos_resistance', min: 25 },
+  });
 
   // Emitting into buildTradePayload keeps Weighted Sum at stats[0], regular REQ in stats[1] (AND),
   // and Pseudo Res REQ constraint in stats[2] (weight)
@@ -3482,7 +3523,7 @@ test('Release 1.0: 7-day stale database detector, Example Endgame Boots preset, 
   assert.equal(resolvedOnStarter[0].required, true);
   assert.equal(resolvedOnStarter[0].reqMin, '25');
   assert.equal(resolvedOnStarter[1].modId, 'starter::armour.boots::max_life');
-  assert.equal(resolvedOnStarter[2].modId, 'armour.boots::pseudo::total_all_res');
+  assert.equal(resolvedOnStarter[2].modId, 'armour.boots::pseudo::total_ele_res');
 
   // Resolve against simulated Full RePoE Boots mods (different mod IDs, same Trade stat IDs)
   const repoeLikeBoots: ModDefinition[] = [
@@ -3505,7 +3546,7 @@ test('Release 1.0: 7-day stale database detector, Example Endgame Boots preset, 
   );
   assert.equal(resolvedOnRepoe[0].modId, 'armour.boots::MovementVelocity::prefix::base');
   assert.equal(resolvedOnRepoe[1].modId, 'armour.boots::IncreasedLife::prefix::base');
-  assert.equal(resolvedOnRepoe[2].modId, 'armour.boots::pseudo::total_all_res');
+  assert.equal(resolvedOnRepoe[2].modId, 'armour.boots::pseudo::total_ele_res');
 });
 
 test('Release 1.0: Share Setup URL hash (#s=...) encode/decode round-trip and malformed hash safety', () => {
@@ -3532,7 +3573,7 @@ test('Release 1.0: Share Setup URL hash (#s=...) encode/decode round-trip and ma
         reqMin: '30',
       },
       {
-        modId: 'armour.boots::pseudo::total_all_res',
+        modId: 'armour.boots::pseudo::total_ele_res',
         multiplier: 1.0,
         required: false,
         reqMin: '',
@@ -4106,8 +4147,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.025 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.025');
+  // 3. APP_VERSION bumped to 1.026 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.026');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5466,7 +5507,8 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
     maxIlvl: 82,
     tradeStats: starterDb.tradeStats,
   });
-  const totalAllResMod = pseudoMods.find((m) => m.pseudoKind === 'total_all_res')!;
+  const totalEleResMod = pseudoMods.find((m) => m.pseudoKind === 'total_ele_res')!;
+  const totalChaosResMod = pseudoMods.find((m) => m.pseudoKind === 'total_chaos_res')!;
   const lifeMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::max_life')!;
   const iasMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::attack_speed')!;
 
@@ -5488,11 +5530,11 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 
   const parsed = parsePoe2ItemText(glovesClipboard, starterDb);
 
-  // Tab 1: Active preset has Life (REQ min 120), Attack Speed, and Pseudo Total All Res (N=4, 85% -> Min 340)
+  // Tab 1: Active preset has Life (REQ min 120), Attack Speed, Pseudo Total Ele Res (REQ 40), and Pseudo Total Chaos Res (REQ 20)
   const thresholdCalc = calculateWeightedSumThreshold(
-    [1, 1, 1],
+    [1, 1, 1, 1],
     { targetMatchedMods: 4, targetPerfectionPct: 85, manualMinOverride: '', isMinCleared: false },
-    { pseudoResistanceMultipliers: [1] }
+    { pseudoResistanceMultipliers: [1, 1] }
   );
 
   const evalPass = evaluateItemInPreset({
@@ -5502,7 +5544,8 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
     resolvedSelectedMods: [
       { mod: lifeMod, multiplier: 1.0, required: true, reqMin: '120', resolvedStatId: lifeMod.tradeStatId },
       { mod: iasMod, multiplier: 1.0, required: false, reqMin: '', resolvedStatId: iasMod.tradeStatId },
-      { mod: totalAllResMod, multiplier: 1.0, required: true, reqMin: '60', resolvedStatId: undefined },
+      { mod: totalEleResMod, multiplier: 1.0, required: true, reqMin: '40', resolvedStatId: totalEleResMod.tradeStatId },
+      { mod: totalChaosResMod, multiplier: 1.0, required: true, reqMin: '20', resolvedStatId: totalChaosResMod.tradeStatId },
     ],
     maxIlvl: 82,
     vmaxOverrides: {},
@@ -5512,7 +5555,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
   });
 
   // Perfect T1 rolls on Life (139 * 0.719 = 99.9), IAS (16 * 6.25 = 100), Fire Res (45 * 2.222 = 100), Chaos Res (27 * 3.704 = 100)
-  // Total ~= 399.9 pts out of 400 max -> ~100.0% perfection, passes Min 340 & both REQs!
+  // Total ~= 399.9 pts out of 400 max -> ~100.0% perfection, passes Min 340 & all REQs!
   assert.equal(evalPass.categoryMismatch, false);
   assert.ok(evalPass.itemScore >= 399 && evalPass.itemScore <= 400.2);
   assert.ok(evalPass.perfectionPct >= 99.8);
@@ -5573,10 +5616,10 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
   assert.equal(loadPlanPlus10.targetDefenseSubtype, 'str');
   assert.equal(loadPlanPlus10.targetBaseType, 'Expert Moulded Mitts');
   assert.equal(loadPlanPlus10.targetMinSockets, '2');
-  assert.equal(loadPlanPlus10.groupedPseudoKind, 'total_all_res');
-  // 3 rows: Pseudo Total All Res + Life + Attack Speed (Fire & Chaos Res grouped!)
-  assert.equal(loadPlanPlus10.rows.length, 3);
-  assert.equal(loadPlanPlus10.targetN, 4); // 2 non-pseudo + 2 resistance affixes
+  assert.equal(loadPlanPlus10.groupedPseudoKind, 'total_ele_res');
+  // 4 rows: Pseudo Total Ele Res + Life + Attack Speed + individual Chaos Res
+  assert.equal(loadPlanPlus10.rows.length, 4);
+  assert.equal(loadPlanPlus10.targetN, 4); // 3 non-pseudo + 1 ele resistance affix
   assert.equal(loadPlanPlus10.manualMinOverride, String(Math.round(loadPlanPlus10.itemScore * 1.1)));
 
   // Tab 2 without Pseudo grouping keeps all 4 individual mods & Upgrade (+20%)
@@ -6223,19 +6266,21 @@ test('v1.012 Complete 12-Pseudo-Mod Engine: category eligibility, exact weights,
   });
   const glovesKinds = new Set(glovesPseudos.map((m) => m.pseudoKind));
   assert.equal(glovesKinds.has('total_ele_res'), true);
-  assert.equal(glovesKinds.has('total_all_res'), true);
+  assert.equal(glovesKinds.has('total_chaos_res'), true);
   assert.equal(glovesKinds.has('total_attributes'), true);
   assert.equal(glovesKinds.has('total_strength'), true);
   assert.equal(glovesKinds.has('total_max_life'), true);
   assert.equal(glovesKinds.has('total_max_mana'), true);
   assert.equal(glovesKinds.has('total_rarity'), true);
   assert.equal(glovesKinds.has('total_ele_attack_dmg'), true);
-  assert.equal(glovesKinds.has('total_spirit'), false);
   assert.equal(glovesKinds.has('total_extra_ele_dmg'), false);
+  for (const countKind of MODIFIER_COUNT_PSEUDO_KINDS) {
+    assert.equal(glovesKinds.has(countKind), true);
+  }
 
-  // Backwards-compatible exact IDs preserved
+  // Exact IDs preserved
   assert.ok(glovesPseudos.some((m) => m.id === 'armour.gloves::pseudo::total_ele_res'));
-  assert.ok(glovesPseudos.some((m) => m.id === 'armour.gloves::pseudo::total_all_res'));
+  assert.ok(glovesPseudos.some((m) => m.id === 'armour.gloves::pseudo::total_chaos_res'));
 
   // Gloves total_ele_attack_dmg uses GLOBAL Attack flat Ele stat IDs (not local weapon IDs)
   const glovesEleAtk = glovesPseudos.find((m) => m.pseudoKind === 'total_ele_attack_dmg')!;
@@ -6250,7 +6295,7 @@ test('v1.012 Complete 12-Pseudo-Mod Engine: category eligibility, exact weights,
   assert.equal(glovesEleAtkIds.has('explicit.stat_1754445556'), true);
   assert.equal(glovesEleAtkIds.has('explicit.stat_709508406'), false);
 
-  // 2. Bow: total_ele_attack_dmg uses LOCAL Weapon flat Ele stat IDs
+  // 2. Bow: total_ele_attack_dmg uses LOCAL Weapon flat Ele stat IDs & still includes all 6 modifier-count pseudos
   const bowMods = starterDb.modsByCategory['weapon.bow'] ?? [];
   const bowPseudos = buildAllPseudoMods({
     categoryId: 'weapon.bow',
@@ -6269,8 +6314,11 @@ test('v1.012 Complete 12-Pseudo-Mod Engine: category eligibility, exact weights,
   assert.equal(bowEleAtkIds.has('explicit.stat_1037193709'), true);
   assert.equal(bowEleAtkIds.has('explicit.stat_3336890334'), true);
   assert.equal(bowEleAtkIds.has('explicit.stat_1573130764'), false);
+  for (const countKind of MODIFIER_COUNT_PSEUDO_KINDS) {
+    assert.equal(bowPseudos.some((m) => m.pseudoKind === countKind), true);
+  }
 
-  // 3. Strict Sceptre exclusion for total_spirit vs Solar Amulet / Body Armour inclusion
+  // 3. Removed pseudos (total_spirit & total_all_res) are NEVER emitted on any category (Chest, Sceptre, Solar Amulet)
   const flatSpiritMod: ModDefinition = {
     id: 'test::flat_spirit',
     group: 'Spirit',
@@ -6289,20 +6337,9 @@ test('v1.012 Complete 12-Pseudo-Mod Engine: category eligibility, exact weights,
     maxIlvl: 82,
     tradeStats,
   });
-  assert.equal(chestPseudos.some((m) => m.pseudoKind === 'total_spirit'), true);
+  assert.equal(chestPseudos.some((m) => (m.pseudoKind as string) === 'total_spirit'), false);
+  assert.equal(chestPseudos.some((m) => (m.pseudoKind as string) === 'total_all_res'), false);
 
-  const sceptrePseudos = buildAllPseudoMods({
-    categoryId: 'weapon.sceptre',
-    categoryMods: [{ ...flatSpiritMod, categoryId: 'weapon.sceptre' }],
-    categoryBaseItems: [
-      { name: 'Rattling Sceptre', dropLevel: 1, sortPower: 100, spirit: 100, summary: 'Lvl 1 · 100 Spirit', implicitsFull: ['+100 to Spirit'] },
-    ],
-    maxIlvl: 82,
-    tradeStats,
-  });
-  assert.equal(sceptrePseudos.some((m) => m.pseudoKind === 'total_spirit'), false);
-
-  // Solar Amulet implicit grants total_spirit even if base mods don't include flat Spirit
   const amuletPseudos = buildAllPseudoMods({
     categoryId: 'accessory.amulet',
     categoryMods: [],
@@ -6312,7 +6349,7 @@ test('v1.012 Complete 12-Pseudo-Mod Engine: category eligibility, exact weights,
     maxIlvl: 82,
     tradeStats,
   });
-  assert.equal(amuletPseudos.some((m) => m.pseudoKind === 'total_spirit'), true);
+  assert.equal(amuletPseudos.some((m) => (m.pseudoKind as string) === 'total_spirit'), false);
 
   // 4. Gain Extra Elemental Damage (only on categories whose base/desecrated pool contains Extra Ele)
   const extraFireMod: ModDefinition = {
@@ -6342,14 +6379,22 @@ test('v1.012 Complete 12-Pseudo-Mod Engine: category eligibility, exact weights,
     assert.equal(f.weight, 3.333);
   }
 
-  // 5. Exact weighting math & Stat-ID SUMMING across overlapping Pseudo Mods (Effective Life + Total Strength)
-  const lifePseudo = glovesPseudos.find((m) => m.pseudoKind === 'total_max_life')!;
-  const strPseudo = glovesPseudos.find((m) => m.pseudoKind === 'total_strength')!;
-  const attrPseudo = glovesPseudos.find((m) => m.pseudoKind === 'total_attributes')!;
+  // 5. Exact fallback weighting math & Stat-ID SUMMING across overlapping Pseudo Mods (when native pseudo.* is absent)
+  const nonPseudoTradeStats = tradeStats.filter((s) => s.type !== 'pseudo');
+  const fallbackGlovesPseudos = buildAllPseudoMods({
+    categoryId: 'armour.gloves',
+    categoryMods: glovesMods,
+    categoryBaseItems: starterDb.basesByCategory?.['armour.gloves'],
+    maxIlvl: 82,
+    tradeStats: nonPseudoTradeStats,
+  });
+  const lifePseudo = fallbackGlovesPseudos.find((m) => m.pseudoKind === 'total_max_life')!;
+  const strPseudo = fallbackGlovesPseudos.find((m) => m.pseudoKind === 'total_strength')!;
+  const attrPseudo = fallbackGlovesPseudos.find((m) => m.pseudoKind === 'total_attributes')!;
 
-  const lifeExpanded = expandPseudoModFilters({ mod: lifePseudo, multiplier: 1.0, tradeStats });
-  const strExpanded = expandPseudoModFilters({ mod: strPseudo, multiplier: 1.0, tradeStats });
-  const attrExpanded = expandPseudoModFilters({ mod: attrPseudo, multiplier: 1.0, tradeStats });
+  const lifeExpanded = expandPseudoModFilters({ mod: lifePseudo, multiplier: 1.0, tradeStats: nonPseudoTradeStats });
+  const strExpanded = expandPseudoModFilters({ mod: strPseudo, multiplier: 1.0, tradeStats: nonPseudoTradeStats });
+  const attrExpanded = expandPseudoModFilters({ mod: attrPseudo, multiplier: 1.0, tradeStats: nonPseudoTradeStats });
 
   // T1 Life on Gloves = 139 -> w_life = 0.719; Strength gets 2 * w_life = 1.438
   const lifeOnLife = lifeExpanded.find((f) => f.statId === 'explicit.stat_3299347043')!;
@@ -6384,11 +6429,11 @@ test('v1.012 Complete 12-Pseudo-Mod Engine: category eligibility, exact weights,
   const summedStrFilter = combinedFilters.find((f) => f.id === 'explicit.stat_4080418644')!;
   assert.equal(summedStrFilter.value?.weight, 4.468);
 
-  // 6. Raw REQ + Min constraint on Effective Life (`Min: 150` -> flat Life weight 1, Strength/Dual-Str/All-Attr weight 2)
+  // 6. Fallback Raw REQ + Min constraint on Effective Life (`Min: 150` -> flat Life weight 1, Strength/Dual-Str/All-Attr weight 2)
   const lifeReq = buildPseudoModRequiredConstraint({
     mod: lifePseudo,
     reqMin: 150,
-    tradeStats,
+    tradeStats: nonPseudoTradeStats,
   });
   assert.ok(lifeReq && lifeReq.kind === 'group');
   assert.equal(lifeReq.group.type, 'weight');
@@ -6648,10 +6693,25 @@ test('v1.015 buildTradePayload emits weight, and, not, and multiple count groups
   const totalEleRes = pseudos.find((m) => m.pseudoKind === 'total_ele_res')!;
   assert.ok(totalEleRes);
 
-  // Pseudo NOT / COUNT expansion resolves all deduplicated constituent stat IDs
-  const eleStatIds = resolvePseudoModStatIds({
+  // Native Pseudo NOT / COUNT emits 1 single native `pseudo.*` ID; fallback (no pseudo.*) expands deduplicated constituent IDs
+  const nativeEleStatIds = resolvePseudoModStatIds({
     mod: totalEleRes,
     tradeStats: starterDb.tradeStats,
+  });
+  assert.deepEqual(nativeEleStatIds, ['pseudo.pseudo_total_elemental_resistance']);
+
+  const nonPseudoStats = starterDb.tradeStats.filter((s) => s.type !== 'pseudo');
+  const fallbackPseudos = buildAllPseudoMods({
+    categoryId: 'armour.gloves',
+    categoryMods: gloveMods,
+    maxIlvl: 82,
+    tradeStats: nonPseudoStats,
+  });
+  const fallbackTotalEleRes = fallbackPseudos.find((m) => m.pseudoKind === 'total_ele_res')!;
+
+  const eleStatIds = resolvePseudoModStatIds({
+    mod: fallbackTotalEleRes,
+    tradeStats: nonPseudoStats,
   });
   assert.ok(eleStatIds.length >= 3);
   assert.equal(new Set(eleStatIds).size, eleStatIds.length);
@@ -10326,16 +10386,15 @@ test('v1.024 Meta-Preset: pool aggregation/deduplication, defense base filtering
 
 test('v1.025 Native PoE 2 pseudo.* Stat Resolution: exact mapping, all-attributes guard, 1-line Weight/REQ/NOT/COUNT, user override, fallback, and Paste Item accuracy', () => {
   const starterDb = createStarterDatabase();
+  const nonPseudoStarterStats = starterDb.tradeStats.filter((s) => s.type !== 'pseudo');
 
   // Construct a Trade stats catalog containing official PoE 2 `pseudo.*` entries,
   // deliberately placing `+# total to all Attributes` BEFORE `+# total to Attributes` to prove exact matching.
   const nativePseudoStats: TradeStatEntry[] = [
-    ...starterDb.tradeStats,
+    ...nonPseudoStarterStats,
     { id: 'explicit.stat_1379411836', text: '+# to all Attributes', type: 'explicit' },
     { id: 'explicit.stat_2264523604', text: '+# to Strength and Dexterity', type: 'explicit' },
     { id: 'explicit.stat_1535626285', text: '+# to Strength and Intelligence', type: 'explicit' },
-    { id: 'explicit.stat_3981240776', text: '+# to Spirit', type: 'explicit' },
-    { id: 'implicit.stat_3981240776', text: '+# to Spirit', type: 'implicit' },
     // Deliberate traps placed BEFORE exact entries (matching live PoE 2 stats.ndjson):
     { id: 'pseudo.pseudo_total_all_attributes', text: '+# total to all Attributes', type: 'pseudo' },
     { id: 'pseudo.pseudo_count_elemental_resistances', text: '# total Elemental Resistances', type: 'pseudo' },
@@ -10346,10 +10405,9 @@ test('v1.025 Native PoE 2 pseudo.* Stat Resolution: exact mapping, all-attribute
     { id: 'pseudo.pseudo_total_intelligence', text: '+# total to Intelligence', type: 'pseudo' },
     // Exact live PoE 2 Trade phrasing (without "to"):
     { id: 'pseudo.pseudo_total_life', text: '+# total maximum Life', type: 'pseudo' },
-    { id: 'pseudo.pseudo_total_mana', text: '+# total maximum Mana', type: 'pseudo' },
     { id: 'pseudo.pseudo_total_elemental_resistance', text: '#% total Elemental Resistance', type: 'pseudo' },
-    { id: 'pseudo.pseudo_total_resistance', text: '#% total Resistance', type: 'pseudo' },
-    // Intentionally omit `+# total to Spirit` here to test automatic fallback on total_spirit!
+    { id: 'pseudo.pseudo_total_chaos_resistance', text: '#% total Chaos Resistance', type: 'pseudo' },
+    // Intentionally omit `+# total maximum Mana` here to test automatic fallback on total_max_mana!
   ];
 
   const statIndex = buildStatLookupIndex(nativePseudoStats);
@@ -10359,41 +10417,26 @@ test('v1.025 Native PoE 2 pseudo.* Stat Resolution: exact mapping, all-attribute
   assert.equal(statIndex.pseudoByNormalizedText.get('# total to attributes'), 'pseudo.pseudo_total_attributes');
   assert.equal(statIndex.pseudoByNormalizedText.get('+# total to all attributes'), 'pseudo.pseudo_total_all_attributes');
 
-  // 2. Exact mapping for all supported PseudoModKinds (and CRITICAL guard against `all attributes`)
+  // 2. Exact mapping for supported PseudoModKinds (and CRITICAL guard against `all attributes`)
   assert.equal(resolveNativePseudoStatId('total_attributes', statIndex), 'pseudo.pseudo_total_attributes');
   assert.notEqual(resolveNativePseudoStatId('total_attributes', statIndex), 'pseudo.pseudo_total_all_attributes');
   assert.equal(resolveNativePseudoStatId('total_strength', statIndex), 'pseudo.pseudo_total_strength');
   assert.equal(resolveNativePseudoStatId('total_dexterity', statIndex), 'pseudo.pseudo_total_dexterity');
   assert.equal(resolveNativePseudoStatId('total_intelligence', statIndex), 'pseudo.pseudo_total_intelligence');
   assert.equal(resolveNativePseudoStatId('total_max_life', statIndex), 'pseudo.pseudo_total_life');
-  assert.equal(resolveNativePseudoStatId('total_max_mana', statIndex), 'pseudo.pseudo_total_mana');
   assert.equal(resolveNativePseudoStatId('total_ele_res', statIndex), 'pseudo.pseudo_total_elemental_resistance');
-  assert.equal(resolveNativePseudoStatId('total_all_res', statIndex), 'pseudo.pseudo_total_resistance');
-  assert.equal(resolveNativePseudoStatId('total_spirit', statIndex), undefined);
+  assert.equal(resolveNativePseudoStatId('total_chaos_res', statIndex), 'pseudo.pseudo_total_chaos_resistance');
+  assert.equal(resolveNativePseudoStatId('total_max_mana', statIndex), undefined);
 
   // Even when ONLY `+# total to all Attributes` exists in tradeStats, `total_attributes` MUST NOT match it
   const trapOnlyIndex = buildStatLookupIndex([
-    ...starterDb.tradeStats,
+    ...nonPseudoStarterStats,
     { id: 'pseudo.pseudo_total_all_attributes', text: '+# total to all Attributes', type: 'pseudo' },
   ]);
   assert.equal(resolveNativePseudoStatId('total_attributes', trapOnlyIndex), undefined);
 
-  // 3. Build pseudo mods on Gloves (plus a synthetic Spirit mod for fallback testing)
-  const glovesMods: ModDefinition[] = [
-    ...starterDb.modsByCategory['armour.gloves'],
-    {
-      id: 'armour.gloves::base::flat_spirit',
-      group: 'Spirit',
-      categoryId: 'armour.gloves',
-      text: '+# to Spirit',
-      affixType: 'prefix',
-      pool: 'base',
-      isRangeMod: false,
-      isLocal: false,
-      tradeStatId: 'explicit.stat_3981240776',
-      tiers: [{ id: 'SP1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 45, max: 50 }] }],
-    },
-  ];
+  // 3. Build pseudo mods on Gloves
+  const glovesMods: ModDefinition[] = starterDb.modsByCategory['armour.gloves'];
 
   const pseudos = buildAllPseudoMods({
     categoryId: 'armour.gloves',
@@ -10405,18 +10448,18 @@ test('v1.025 Native PoE 2 pseudo.* Stat Resolution: exact mapping, all-attribute
 
   const attrMod = pseudos.find((m) => m.pseudoKind === 'total_attributes')!;
   const lifeMod = pseudos.find((m) => m.pseudoKind === 'total_max_life')!;
-  const allResMod = pseudos.find((m) => m.pseudoKind === 'total_all_res')!;
+  const manaMod = pseudos.find((m) => m.pseudoKind === 'total_max_mana')!;
+  const chaosResMod = pseudos.find((m) => m.pseudoKind === 'total_chaos_res')!;
   const eleResMod = pseudos.find((m) => m.pseudoKind === 'total_ele_res')!;
-  const spiritMod = pseudos.find((m) => m.pseudoKind === 'total_spirit')!;
 
   assert.equal(attrMod.tradeStatId, 'pseudo.pseudo_total_attributes');
   assert.equal(attrMod.pseudoMeta?.nativePseudoStatId, 'pseudo.pseudo_total_attributes');
   assert.equal(lifeMod.tradeStatId, 'pseudo.pseudo_total_life');
-  assert.equal(allResMod.tradeStatId, 'pseudo.pseudo_total_resistance');
+  assert.equal(chaosResMod.tradeStatId, 'pseudo.pseudo_total_chaos_resistance');
   assert.equal(eleResMod.tradeStatId, 'pseudo.pseudo_total_elemental_resistance');
-  // Spirit has no native pseudo in this catalog -> falls back cleanly
-  assert.equal(spiritMod.pseudoMeta?.nativePseudoStatId, undefined);
-  assert.equal(spiritMod.tradeStatId, 'pseudo::total_spirit');
+  // Mana has no native pseudo in this custom catalog -> falls back cleanly
+  assert.equal(manaMod.pseudoMeta?.nativePseudoStatId, undefined);
+  assert.equal(manaMod.tradeStatId, 'pseudo::total_max_mana');
 
   // 4. Weighted Sum emits ONE single filter line per native pseudo mod
   const attrWeighted = expandPseudoModFilters({
@@ -10439,14 +10482,14 @@ test('v1.025 Native PoE 2 pseudo.* Stat Resolution: exact mapping, all-attribute
     { statId: 'pseudo.pseudo_total_life', weight: calculateFinalWeight(lifeMod.pseudoMeta!.vMaxPrimary, 1.5) },
   ]);
 
-  const allResWeighted = expandPseudoModFilters({
-    mod: allResMod,
+  const chaosResWeighted = expandPseudoModFilters({
+    mod: chaosResMod,
     multiplier: 1.0,
     tradeStats: nativePseudoStats,
     statIndex,
   });
-  assert.deepEqual(allResWeighted, [
-    { statId: 'pseudo.pseudo_total_resistance', weight: calculateFinalWeight(allResMod.pseudoMeta!.vMaxPrimary, 1.0) },
+  assert.deepEqual(chaosResWeighted, [
+    { statId: 'pseudo.pseudo_total_chaos_resistance', weight: calculateFinalWeight(chaosResMod.pseudoMeta!.vMaxPrimary, 1.0) },
   ]);
 
   // 5. REQ emits ONE single filter directly inside `and` (NO separate raw-multiplier weight group!)
@@ -10516,38 +10559,35 @@ test('v1.025 Native PoE 2 pseudo.* Stat Resolution: exact mapping, all-attribute
   assert.deepEqual(notGroup.filters, [{ id: 'pseudo.pseudo_total_elemental_resistance' }]);
   assert.deepEqual(countGroup.filters, [{ id: 'pseudo.pseudo_total_attributes', value: { min: 50 } }]);
 
-  // 7. Fallback safety: `total_spirit` (absent in nativePseudoStats) falls back to explicit + implicit + desecrated expansion
-  const spiritExpanded = expandPseudoModFilters({
-    mod: spiritMod,
+  // 7. Fallback safety: `total_max_mana` (omitted in nativePseudoStats) falls back to explicit + implicit + desecrated expansion
+  const manaExpanded = expandPseudoModFilters({
+    mod: manaMod,
     multiplier: 1.0,
     tradeStats: nativePseudoStats,
     statIndex,
   });
-  assert.equal(spiritExpanded.length, 3);
-  assert.deepEqual(
-    spiritExpanded.map((f) => f.statId).sort(),
-    ['desecrated.stat_3981240776', 'explicit.stat_3981240776', 'implicit.stat_3981240776']
-  );
-  const spiritReq = buildPseudoModRequiredConstraint({
-    mod: spiritMod,
-    reqMin: 40,
+  assert.ok(manaExpanded.length >= 3);
+  assert.ok(manaExpanded.some((f) => f.statId === 'explicit.stat_1050105434'));
+  const manaReq = buildPseudoModRequiredConstraint({
+    mod: manaMod,
+    reqMin: 80,
     tradeStats: nativePseudoStats,
     statIndex,
   });
-  assert.ok(spiritReq && spiritReq.kind === 'group');
-  assert.equal(spiritReq.group.type, 'weight');
-  assert.equal(spiritReq.group.value?.min, 40);
+  assert.ok(manaReq && manaReq.kind === 'group');
+  assert.equal(manaReq.group.type, 'weight');
+  assert.equal(manaReq.group.value?.min, 80);
 
-  // When `+# total to Spirit` IS present, `total_spirit` uses the single native pseudo ID
-  const withNativeSpirit = [
+  // When `+# total maximum Mana` IS present, `total_max_mana` uses the single native pseudo ID
+  const withNativeMana = [
     ...nativePseudoStats,
-    { id: 'pseudo.pseudo_total_spirit', text: '+# total to Spirit', type: 'pseudo' },
+    { id: 'pseudo.pseudo_total_mana', text: '+# total maximum Mana', type: 'pseudo' },
   ];
-  const withSpiritIndex = buildStatLookupIndex(withNativeSpirit);
-  assert.equal(resolveNativePseudoStatId('total_spirit', withSpiritIndex), 'pseudo.pseudo_total_spirit');
+  const withManaIndex = buildStatLookupIndex(withNativeMana);
+  assert.equal(resolveNativePseudoStatId('total_max_mana', withManaIndex), 'pseudo.pseudo_total_mana');
   assert.deepEqual(
-    expandPseudoModFilters({ mod: spiritMod, multiplier: 1.0, tradeStats: withNativeSpirit, statIndex: withSpiritIndex }),
-    [{ statId: 'pseudo.pseudo_total_spirit', weight: 2 }]
+    expandPseudoModFilters({ mod: manaMod, multiplier: 1.0, tradeStats: withNativeMana, statIndex: withManaIndex }),
+    [{ statId: 'pseudo.pseudo_total_mana', weight: calculateFinalWeight(manaMod.pseudoMeta!.vMaxPrimary, 1.0) }]
   );
 
   // 8. User `manualMappings` override takes precedence over native `pseudo.*` across Weight/REQ/NOT/COUNT
@@ -10635,9 +10675,374 @@ Item Level: 81
   assert.equal(evalRes.allReqsPassed, true);
 });
 
+test('v1.026 Native PSEUDO Catalog, Modifier-Count Option A Scoring, Automatic IN PSEUDO Suppression, Attribute Mutual Exclusion, Meta-Preset & Paste Item Sync', () => {
+  const starterDb = createStarterDatabase();
+  const statIndex = buildStatLookupIndex(starterDb.tradeStats);
 
+  // 1. Removed pseudos (`total_spirit`, `total_all_res`) are strictly absent across all categories & silently stripped on load
+  for (const cat of starterDb.categories) {
+    const pseudos = buildAllPseudoMods({
+      categoryId: cat.id,
+      categoryMods: starterDb.modsByCategory[cat.id] ?? [],
+      categoryBaseItems: starterDb.basesByCategory?.[cat.id],
+      maxIlvl: 82,
+      tradeStats: starterDb.tradeStats,
+      statIndex,
+    });
+    assert.equal(pseudos.some((m) => (m.pseudoKind as string) === 'total_spirit'), false, `${cat.id} must not emit total_spirit`);
+    assert.equal(pseudos.some((m) => (m.pseudoKind as string) === 'total_all_res'), false, `${cat.id} must not emit total_all_res`);
+    // Every category emits all 6 modifier-count pseudos
+    for (const countKind of MODIFIER_COUNT_PSEUDO_KINDS) {
+      assert.equal(pseudos.some((m) => m.pseudoKind === countKind), true, `${cat.id} must emit ${countKind}`);
+    }
+  }
 
+  assert.equal(isRemovedPseudoModId('armour.gloves::pseudo::total_all_res'), true);
+  assert.equal(isRemovedPseudoModId('armour.chest::pseudo::total_spirit'), true);
+  assert.equal(isRemovedPseudoModId('armour.gloves::pseudo::total_chaos_res'), false);
+  assert.equal(isRemovedMetaPseudoPoolKey('pseudo::total_all_res'), true);
+  assert.equal(isRemovedMetaPseudoPoolKey('pseudo::total_spirit'), true);
+  assert.equal(isRemovedMetaPseudoPoolKey('pseudo::count_empty_mods'), false);
 
+  const cleanedSavedMods = normalizeSavedSelectedMods([
+    { modId: 'armour.boots::pseudo::total_all_res', multiplier: 1, required: false, reqMin: '' },
+    { modId: 'armour.boots::pseudo::total_spirit', multiplier: 1, required: false, reqMin: '' },
+    { modId: 'armour.boots::pseudo::total_ele_res', multiplier: 1, required: false, reqMin: '' },
+  ]);
+  assert.equal(cleanedSavedMods.length, 1);
+  assert.equal(cleanedSavedMods[0].modId, 'armour.boots::pseudo::total_ele_res');
 
+  const cleanedMetaConfig = normalizeSavedMetaConfig({
+    gearScopeCategories: ['armour.gloves'],
+    defenseBases: ['str'],
+    maxIlvl: 82,
+    selectedMods: [
+      { poolKey: buildMetaModPoolKey('pseudo', '+#% total All Resistances (+ Chaos)'), section: 'pseudo', text: '+#% total All Resistances (+ Chaos)', multiplier: 1, mode: 'weighted' },
+      { poolKey: buildMetaModPoolKey('pseudo', '+# total Spirit'), section: 'pseudo', text: '+# total Spirit', multiplier: 1, mode: 'weighted' },
+      { poolKey: buildMetaModPoolKey('pseudo', '+#% total Chaos Resistance'), section: 'pseudo', text: '+#% total Chaos Resistance', multiplier: 1.2, mode: 'weighted' },
+    ],
+    autoHolisticArmour: 'on',
+    autoHolisticWeapon: 'off',
+  });
+  assert.ok(cleanedMetaConfig);
+  assert.deepEqual(cleanedMetaConfig!.selectedMods.map((m) => m.poolKey), [
+    buildMetaModPoolKey('pseudo', '+#% total Chaos Resistance'),
+  ]);
 
+  // Legacy share-link decode silently strips removed pseudo IDs without throwing
+  const legacyPayload = {
+    v: 1,
+    c: 'armour.boots',
+    d: 'all',
+    i: 82,
+    m: [
+      ['armour.boots::pseudo::total_all_res', 1, 0, ''],
+      ['armour.boots::pseudo::total_spirit', 1, 0, ''],
+      ['armour.boots::pseudo::total_ele_res', 1, 0, ''],
+    ],
+    t: [4, 85, '', 0],
+    f: {},
+  };
+  const encodedLegacy =
+    SHARE_HASH_PREFIX +
+    Buffer.from(JSON.stringify(legacyPayload), 'utf8')
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+  const decodedLegacy = decodeSharedSetupFromHash(encodedLegacy);
+  assert.ok(decodedLegacy);
+  assert.deepEqual(
+    decodedLegacy!.selectedMods.map((m) => m.modId),
+    ['armour.boots::pseudo::total_ele_res']
+  );
 
+  // 2. Exact native PoE 2 `pseudo.*` IDs for `total_chaos_res` and all 6 modifier-count pseudos
+  assert.equal(resolveNativePseudoStatId('total_chaos_res', statIndex), 'pseudo.pseudo_total_chaos_resistance');
+  assert.equal(resolveNativePseudoStatId('count_implicit_mods', statIndex), 'pseudo.pseudo_number_of_implicit_mods');
+  assert.equal(resolveNativePseudoStatId('count_prefix_mods', statIndex), 'pseudo.pseudo_number_of_prefix_mods');
+  assert.equal(resolveNativePseudoStatId('count_suffix_mods', statIndex), 'pseudo.pseudo_number_of_suffix_mods');
+  assert.equal(resolveNativePseudoStatId('count_empty_prefix_mods', statIndex), 'pseudo.pseudo_number_of_empty_prefix_mods');
+  assert.equal(resolveNativePseudoStatId('count_empty_suffix_mods', statIndex), 'pseudo.pseudo_number_of_empty_suffix_mods');
+  assert.equal(resolveNativePseudoStatId('count_empty_mods', statIndex), 'pseudo.pseudo_number_of_empty_affix_mods');
+
+  // 3. Option A scoring for modifier-count pseudos: w = 100 * Mult, 1-slot max (not uncapped), excluded from tier estimation
+  const glovesMods = starterDb.modsByCategory['armour.gloves'];
+  const glovesPseudos = buildAllPseudoMods({
+    categoryId: 'armour.gloves',
+    categoryMods: glovesMods,
+    maxIlvl: 82,
+    tradeStats: starterDb.tradeStats,
+    statIndex,
+  });
+  const emptyPrefixMod = glovesPseudos.find((m) => m.pseudoKind === 'count_empty_prefix_mods')!;
+  assert.equal(isModifierCountPseudoKind(emptyPrefixMod.pseudoKind), true);
+  assert.equal(emptyPrefixMod.pseudoMeta?.isModifierCount, true);
+  assert.equal(emptyPrefixMod.pseudoMeta?.vMaxPrimary, 1);
+  assert.equal(calculateFinalWeight(emptyPrefixMod.pseudoMeta!.vMaxPrimary, 1.0), 100);
+  assert.equal(calculateFinalWeight(emptyPrefixMod.pseudoMeta!.vMaxPrimary, 1.5), 150);
+
+  const expandedEmptyPrefix = expandPseudoModFilters({
+    mod: emptyPrefixMod,
+    multiplier: 1.5,
+    tradeStats: starterDb.tradeStats,
+    statIndex,
+  });
+  assert.deepEqual(expandedEmptyPrefix, [
+    { statId: 'pseudo.pseudo_number_of_empty_prefix_mods', weight: 150 },
+  ]);
+
+  // Top-N Theoretical Max: 100 * Mult (1 slot) when excluded from pseudoResistanceMultipliers
+  const countOnlyThreshold = calculateWeightedSumThreshold(
+    [1.5],
+    { targetMatchedMods: 4, targetPerfectionPct: 85, manualMinOverride: '', isMinCleared: false },
+    { pseudoResistanceMultipliers: [] }
+  );
+  assert.equal(countOnlyThreshold.effectiveN, 1);
+  assert.equal(countOnlyThreshold.maxScoreN, 150);
+  assert.equal(countOnlyThreshold.isUncappedByPseudo, false);
+
+  // Excluded from continuous average tier estimator
+  const tierEstimateCountOnly = estimateWeightedSumTier({
+    weightedEntries: [{ mod: emptyPrefixMod, multiplier: 1.0 }],
+    categoryMods: glovesMods,
+    maxIlvl: 82,
+    topNMax: 100,
+    targetScore: 80,
+  });
+  assert.equal(tierEstimateCountOnly, null);
+
+  // 4. Strict All-Components `IN PSEUDO` suppression rules
+  const totalLifeMod = glovesPseudos.find((m) => m.pseudoKind === 'total_max_life')!;
+  const totalEleMod = glovesPseudos.find((m) => m.pseudoKind === 'total_ele_res')!;
+  const totalChaosMod = glovesPseudos.find((m) => m.pseudoKind === 'total_chaos_res')!;
+  const totalStrMod = glovesPseudos.find((m) => m.pseudoKind === 'total_strength')!;
+  const totalDexMod =
+    glovesPseudos.find((m) => m.pseudoKind === 'total_dexterity') ??
+    ({ isPseudo: true, pseudoKind: 'total_dexterity' as const, text: '+# to total Dexterity' });
+  const totalAttrMod = glovesPseudos.find((m) => m.pseudoKind === 'total_attributes')!;
+
+  const lifeSubMod = glovesMods.find((m) => m.id === 'starter::armour.gloves::max_life')!;
+  const fireResSubMod = glovesMods.find((m) => m.text.includes('Fire Resistance'))!;
+  const chaosResSubMod = glovesMods.find((m) => m.text.includes('Chaos Resistance'))!;
+  const strSubMod = glovesMods.find((m) => m.text === '+# to Strength')!;
+
+  const hybridArmourLifeMod: ModDefinition = {
+    id: 'test::hybrid_ar_life',
+    group: 'HybridArLife',
+    categoryId: 'armour.gloves',
+    text: '#% increased Armour / +# to maximum Life',
+    statTexts: ['#% increased Armour', '+# to maximum Life'],
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tiers: [{ id: 'H1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 35, max: 42 }, { min: 30, max: 39 }] }],
+  };
+  const hybridStrDexMod: ModDefinition = {
+    id: 'test::str_dex',
+    group: 'StrDex',
+    categoryId: 'armour.gloves',
+    text: '+# to Strength and Dexterity',
+    affixType: 'suffix',
+    pool: 'desecrated',
+    isRangeMod: false,
+    isLocal: false,
+    tiers: [{ id: 'SD1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 18, max: 22 }] }],
+  };
+  const hybridFireChaosMod: ModDefinition = {
+    id: 'test::fire_chaos',
+    group: 'FireChaos',
+    categoryId: 'armour.gloves',
+    text: '+#% to Fire and Chaos Resistances',
+    affixType: 'suffix',
+    pool: 'desecrated',
+    isRangeMod: false,
+    isLocal: false,
+    tiers: [{ id: 'FC1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 15, max: 20 }] }],
+  };
+  const allEleResMod: ModDefinition = {
+    id: 'test::all_ele',
+    group: 'AllEle',
+    categoryId: 'armour.gloves',
+    text: '+#% to all Elemental Resistances',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    tiers: [{ id: 'AE1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 12, max: 16 }] }],
+  };
+
+  assert.deepEqual(getModAtomicPseudoDomains(hybridArmourLifeMod), null);
+  assert.deepEqual(getModAtomicPseudoDomains(hybridStrDexMod), ['str', 'dex']);
+  assert.deepEqual(getModAtomicPseudoDomains(hybridFireChaosMod), ['fire_res', 'chaos_res']);
+  assert.deepEqual(getModAtomicPseudoDomains(allEleResMod), ['fire_res', 'cold_res', 'lightning_res']);
+
+  // Active: total_max_life + total_ele_res (weighted)
+  const covLifeEle = getActivePseudoCoverage([
+    { mod: totalLifeMod, multiplier: 1.0, mode: 'weighted' },
+    { mod: totalEleMod, multiplier: 1.0, mode: 'weighted' },
+  ]);
+  assert.equal(isModCoveredByPseudo(lifeSubMod, covLifeEle.coveredDomains, covLifeEle.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(fireResSubMod, covLifeEle.coveredDomains, covLifeEle.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(allEleResMod, covLifeEle.coveredDomains, covLifeEle.activeWeightedPseudoKinds), true);
+  // NEVER suppress hybrids with uncovered components or Str under total_max_life alone
+  assert.equal(isModCoveredByPseudo(hybridArmourLifeMod, covLifeEle.coveredDomains, covLifeEle.activeWeightedPseudoKinds), false);
+  assert.equal(isModCoveredByPseudo(strSubMod, covLifeEle.coveredDomains, covLifeEle.activeWeightedPseudoKinds), false);
+  assert.equal(isModCoveredByPseudo(chaosResSubMod, covLifeEle.coveredDomains, covLifeEle.activeWeightedPseudoKinds), false);
+  assert.equal(isModCoveredByPseudo(hybridFireChaosMod, covLifeEle.coveredDomains, covLifeEle.activeWeightedPseudoKinds), false);
+
+  // When BOTH total_ele_res AND total_chaos_res are active -> hybrid Fire+Chaos IS covered!
+  const covEleChaos = getActivePseudoCoverage([
+    { mod: totalEleMod, multiplier: 1.0, mode: 'weighted' },
+    { mod: totalChaosMod, multiplier: 1.0, mode: 'weighted' },
+  ]);
+  assert.equal(isModCoveredByPseudo(hybridFireChaosMod, covEleChaos.coveredDomains, covEleChaos.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(chaosResSubMod, covEleChaos.coveredDomains, covEleChaos.activeWeightedPseudoKinds), true);
+
+  // Strength + Dexterity hybrid: NOT covered by total_strength alone, IS covered by total_strength + total_dexterity or total_attributes
+  const covStrOnly = getActivePseudoCoverage([{ mod: totalStrMod, multiplier: 1.0, mode: 'weighted' }]);
+  assert.equal(isModCoveredByPseudo(strSubMod, covStrOnly.coveredDomains, covStrOnly.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(hybridStrDexMod, covStrOnly.coveredDomains, covStrOnly.activeWeightedPseudoKinds), false);
+
+  const covStrDex = getActivePseudoCoverage([
+    { mod: totalStrMod, multiplier: 1.0, mode: 'weighted' },
+    { mod: totalDexMod, multiplier: 1.0, mode: 'weighted' },
+  ]);
+  assert.equal(isModCoveredByPseudo(hybridStrDexMod, covStrDex.coveredDomains, covStrDex.activeWeightedPseudoKinds), true);
+
+  // NOT-excluded or Mult=0 pseudo does NOT create coverage
+  const covInactive = getActivePseudoCoverage([
+    { mod: totalLifeMod, multiplier: 0, mode: 'req' },
+    { mod: totalEleMod, multiplier: 1.0, mode: 'not' },
+  ]);
+  assert.equal(isModCoveredByPseudo(lifeSubMod, covInactive.coveredDomains, covInactive.activeWeightedPseudoKinds), false);
+  assert.equal(isModCoveredByPseudo(fireResSubMod, covInactive.coveredDomains, covInactive.activeWeightedPseudoKinds), false);
+
+  // 5. Mutual Exclusion & Defensive Dominance between `total_attributes` and `total_strength`/`total_dexterity`/`total_intelligence`
+  assert.deepEqual(
+    getConflictingAttributePseudoKinds('total_attributes'),
+    ['total_strength', 'total_dexterity', 'total_intelligence']
+  );
+  assert.deepEqual(getConflictingAttributePseudoKinds('total_strength'), ['total_attributes']);
+  assert.deepEqual(getConflictingAttributePseudoKinds('total_dexterity'), ['total_attributes']);
+  assert.deepEqual(getConflictingAttributePseudoKinds('total_intelligence'), ['total_attributes']);
+  assert.deepEqual(getConflictingAttributePseudoKinds('total_max_life'), []);
+
+  const covTotalAttr = getActivePseudoCoverage([
+    { mod: totalAttrMod, multiplier: 1.0, mode: 'weighted' },
+    { mod: totalStrMod, multiplier: 1.0, mode: 'weighted' },
+  ]);
+  assert.equal(covTotalAttr.activeWeightedPseudoKinds.has('total_attributes'), true);
+  assert.equal(isModCoveredByPseudo(totalStrMod, covTotalAttr.coveredDomains, covTotalAttr.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(totalDexMod, covTotalAttr.coveredDomains, covTotalAttr.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(totalAttrMod, covTotalAttr.coveredDomains, covTotalAttr.activeWeightedPseudoKinds), false);
+  assert.equal(isModCoveredByPseudo(hybridStrDexMod, covTotalAttr.coveredDomains, covTotalAttr.activeWeightedPseudoKinds), true);
+
+  // 6. Meta-Preset projection skips plain-weighted `IN PSEUDO` sub-mods while preserving `NOT` exclusions
+  const metaPool = aggregateMetaModPool({
+    gearScopeCategories: ['armour.gloves'],
+    defenseBases: ['str'],
+    maxIlvl: 82,
+    database: starterDb,
+    customMods: [],
+    essenceExclusiveOnly: true,
+    statIndex,
+  });
+  const pseudoLifeMetaEntry = metaPool.pseudoMods.find((e) => e.pseudoKind === 'total_max_life')!;
+  const pseudoEleMetaEntry = metaPool.pseudoMods.find((e) => e.pseudoKind === 'total_ele_res')!;
+  const lifeMetaEntry = metaPool.basePrefixes.find((e) => e.text === '+# to maximum Life')!;
+  const fireMetaEntry = metaPool.baseSuffixes.find((e) => e.text === '+#% to Fire Resistance')!;
+  const projected = projectMetaPresetToSlot({
+    metaConfig: {
+      gearScopeCategories: ['armour.gloves'],
+      defenseBases: ['str'],
+      maxIlvl: 82,
+      selectedMods: [
+        { poolKey: pseudoLifeMetaEntry.poolKey, section: 'pseudo', text: pseudoLifeMetaEntry.text, multiplier: 1.0, mode: 'weighted' },
+        { poolKey: lifeMetaEntry.poolKey, section: 'base', text: lifeMetaEntry.text, multiplier: 1.0, mode: 'weighted' }, // covered -> skipped!
+        { poolKey: pseudoEleMetaEntry.poolKey, section: 'pseudo', text: pseudoEleMetaEntry.text, multiplier: 1.0, mode: 'weighted' },
+        { poolKey: fireMetaEntry.poolKey, section: 'base', text: fireMetaEntry.text, multiplier: 1.0, mode: 'not' }, // NOT constraint -> preserved!
+      ],
+      autoHolisticArmour: 'off',
+      autoHolisticWeapon: 'off',
+    },
+    metaPresetName: 'Test Meta',
+    targetCategoryId: 'armour.gloves',
+    currentCategoryId: 'armour.gloves',
+    currentDefenseSubtype: 'str',
+    currentBaseType: '',
+    currentHolisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' },
+    rareMaxIlvl: 82,
+    database: starterDb,
+    customMods: [],
+    statIndex,
+  });
+  assert.equal(projected.skippedPseudoCoveredCount, 1);
+  assert.equal(projected.selectedMods.some((m) => m.modId === 'armour.gloves::pseudo::total_max_life'), true);
+  assert.equal(projected.selectedMods.some((m) => m.modId === lifeSubMod.id), false);
+  const keptFireNot = projected.selectedMods.find((m) => m.modId === fireResSubMod.id);
+  assert.ok(keptFireNot);
+  assert.equal(keptFireNot!.mode, 'not');
+
+  // 7. Paste Item (Ctrl+C): modifier-count pseudos + `total_chaos_res` + automatic `IN PSEUDO` suppression
+  const rareItemWithImplicitsAndEmptySlots = [
+    'Item Class: Gloves',
+    'Rarity: Rare',
+    'Viper Grasp',
+    'Expert Moulded Mitts',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '+20 to maximum Life (implicit)',
+    '--------',
+    '+100 to maximum Life',
+    '+45% to Fire Resistance',
+    '+27% to Chaos Resistance',
+  ].join('\n');
+  const parsedItem = parsePoe2ItemText(rareItemWithImplicitsAndEmptySlots, starterDb);
+  assert.equal(parsedItem.pseudoTotals.implicitCount, 1);
+  assert.equal(parsedItem.pseudoTotals.prefixCount, 1); // +100 Life
+  assert.equal(parsedItem.pseudoTotals.suffixCount, 2); // Fire Res + Chaos Res
+  assert.equal(parsedItem.pseudoTotals.emptyPrefixCount, 2); // 3 - 1
+  assert.equal(parsedItem.pseudoTotals.emptySuffixCount, 1); // 3 - 2
+  assert.equal(parsedItem.pseudoTotals.emptyModCount, 3); // 6 - 3
+
+  const countEmptyMod = glovesPseudos.find((m) => m.pseudoKind === 'count_empty_mods')!;
+  const evalWithSuppressed = evaluateItemInPreset({
+    parsed: parsedItem,
+    activeCategoryId: 'armour.gloves',
+    activeCategoryLabel: 'Gloves',
+    resolvedSelectedMods: [
+      { mod: totalLifeMod, multiplier: 1.0, required: false, reqMin: '' },
+      { mod: lifeSubMod, multiplier: 1.0, required: true, reqMin: '90' }, // IN PSEUDO + REQ -> suppressed from score, REQ still checked!
+      { mod: totalChaosMod, multiplier: 1.0, required: false, reqMin: '' },
+      { mod: countEmptyMod, multiplier: 1.0, required: true, reqMin: '2' }, // 3 empty mods -> 300 pts & passes REQ >= 2
+    ],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: calculateWeightedSumThreshold(
+      [1.0, 1.0, 1.0],
+      { targetMatchedMods: 3, targetPerfectionPct: 85, manualMinOverride: '', isMinCleared: false },
+      { pseudoResistanceMultipliers: [1.0] }
+    ),
+    database: starterDb,
+    manualMappings: {},
+  });
+
+  const suppressedLifeRow = evalWithSuppressed.rows.find((r) => r.mod.id === lifeSubMod.id)!;
+  const pseudoLifeRow = evalWithSuppressed.rows.find((r) => r.mod.pseudoKind === 'total_max_life')!;
+  const pseudoChaosRow = evalWithSuppressed.rows.find((r) => r.mod.pseudoKind === 'total_chaos_res')!;
+  const emptyModsRow = evalWithSuppressed.rows.find((r) => r.mod.pseudoKind === 'count_empty_mods')!;
+
+  assert.equal(suppressedLifeRow.isCoveredByPseudo, true);
+  assert.equal(suppressedLifeRow.points, 0); // NO double-counting!
+  assert.equal(suppressedLifeRow.reqPassed, true); // REQ min 90 still enforced!
+  assert.equal(pseudoLifeRow.rolledValue, 120); // 100 explicit + 20 implicit
+  assert.equal(pseudoChaosRow.rolledValue, 27);
+  assert.ok(Math.abs(pseudoChaosRow.points - 100) < 0.2);
+  assert.equal(emptyModsRow.rolledValue, 3);
+  assert.equal(emptyModsRow.points, 300);
+  assert.equal(emptyModsRow.reqPassed, true);
+  assert.equal(evalWithSuppressed.allReqsPassed, true);
+});

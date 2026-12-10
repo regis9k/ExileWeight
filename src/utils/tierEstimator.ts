@@ -285,8 +285,9 @@ export function resolvePseudoReferenceMod(
 
   switch (pseudoKind) {
     case 'total_ele_res':
-    case 'total_all_res':
       return pickHighestVmax((t) => /^\+?#%\s+to\s+(?:fire|cold|lightning)\s+resistance$/i.test(t));
+    case 'total_chaos_res':
+      return pickHighestVmax((t) => /^\+?#%\s+to\s+chaos\s+resistance$/i.test(t));
     case 'total_max_life':
       return pickHighestVmax((t) => /^\+?#\s+to\s+maximum\s+life$/i.test(t));
     case 'total_max_mana':
@@ -301,8 +302,6 @@ export function resolvePseudoReferenceMod(
       return pickHighestVmax((t) => /^\+?#\s+to\s+(?:strength|dexterity|intelligence)$/i.test(t));
     case 'total_rarity':
       return pickHighestVmax((t) => /^#%\s+increased\s+rarity\s+of\s+items\s+found$/i.test(t));
-    case 'total_spirit':
-      return pickHighestVmax((t) => /^\+?#\s+to\s+spirit$/i.test(t));
     case 'total_ele_attack_dmg':
       return pickHighestVmax((t) =>
         /^adds\s+#\s+to\s+#\s+(?:fire|cold|lightning)\s+damage(?:\s+to\s+attacks)?$/i.test(t)
@@ -311,6 +310,12 @@ export function resolvePseudoReferenceMod(
       return pickHighestVmax((t) =>
         /^gain\s+#%\s+of\s+damage\s+as\s+extra\s+(?:fire|cold|lightning)\s+damage$/i.test(t)
       );
+    case 'count_implicit_mods':
+    case 'count_prefix_mods':
+    case 'count_suffix_mods':
+    case 'count_empty_prefix_mods':
+    case 'count_empty_suffix_mods':
+    case 'count_empty_mods':
     default:
       return null;
   }

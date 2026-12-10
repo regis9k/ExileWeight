@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Ban, ChevronDown, ChevronRight, Lock, Trash2, X } from 'lucide-react';
 import { ModConstraintMode, ModDefinition, VmaxOverrides } from '../types/poe2';
 import { getCountGroupStyle, getModeButtonLabel } from '../utils/modConstraintMode';
-import { ResistanceDoubleCountConflict } from '../utils/pseudoResistances';
 import { calculateFinalWeight, computeModRollSummary } from '../utils/weightCalculator';
 
 export interface ResolvedSelectedMod {
@@ -22,8 +21,7 @@ interface SelectedModsStripProps {
   selectedItems: ResolvedSelectedMod[];
   maxIlvl: number;
   vmaxOverrides: VmaxOverrides;
-  resistanceConflict?: ResistanceDoubleCountConflict;
-  onUncheckOverlappingResists?: () => void;
+  pseudoCoveredModIds?: Set<string>;
   onMultiplierChange: (modId: string, rawValue: string) => void;
   onCycleMode: (modId: string) => void;
   onReqMinChange: (modId: string, rawValue: string) => void;
@@ -36,8 +34,7 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
   selectedItems,
   maxIlvl,
   vmaxOverrides,
-  resistanceConflict,
-  onUncheckOverlappingResists,
+  pseudoCoveredModIds,
   onMultiplierChange,
   onCycleMode,
   onReqMinChange,
@@ -145,15 +142,6 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                   {countModeCount} COUNT
                 </span>
               )}
-              {resistanceConflict?.hasConflict && !isExpanded && (
-                <span
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#261e0e] border border-[#78591a] text-[#fde68a] whitespace-nowrap shrink-0"
-                  title="Potential resistance double-counting detected — expand to review"
-                >
-                  <AlertTriangle className="w-2.5 h-2.5 text-[#f59e0b] shrink-0" />
-                  Res overlap
-                </span>
-              )}
               {unmappedCount > 0 && (
                 <span
                   className="inline-flex items-center gap-1 text-[11px] text-[#fca5a5] whitespace-nowrap shrink-0"
@@ -192,34 +180,6 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
           data-testid="selected-mods-body"
           className="p-3 border-t border-[#24242f]"
         >
-          {/* Double-Counting Safeguard Banner for Pseudo Resistances */}
-          {resistanceConflict?.hasConflict && (
-            <div
-              role="alert"
-              className="mb-2.5 px-3 py-2 rounded-md bg-[#261e0e] border border-[#78591a] flex flex-wrap items-center justify-between gap-2 text-xs text-[#fde68a]"
-            >
-              <div className="flex items-start gap-2 min-w-0 flex-1">
-                <AlertTriangle className="w-3.5 h-3.5 text-[#f59e0b] shrink-0 mt-0.5" />
-                <span>
-                  {resistanceConflict.overlappingModIds.length > 0
-                    ? `Potential double-counting: Pseudo Total Resistance is checked alongside ${resistanceConflict.overlappingModIds.length} individual resistance ${
-                        resistanceConflict.overlappingModIds.length === 1 ? 'mod' : 'mods'
-                      }.`
-                    : 'Both Pseudo Elemental Resistance and Pseudo All Resistances are checked — uncheck one to avoid double-counting elemental resistances.'}
-                </span>
-              </div>
-              {resistanceConflict.overlappingModIds.length > 0 && onUncheckOverlappingResists && (
-                <button
-                  type="button"
-                  onClick={onUncheckOverlappingResists}
-                  className="px-2.5 py-1 rounded text-[11px] font-semibold bg-[#3b2c12] border border-[#b48125] text-[#fef08a] hover:bg-[#4f3b18] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  Uncheck individual resists
-                </button>
-              )}
-            </div>
-          )}
-
           {selectedItems.length === 0 ? (
             <p className="text-xs text-[#85827a] py-0.5">
               Click any mod row below to normalize its weight for a PoE 2 Weighted Sum trade search.
@@ -248,10 +208,6 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
               const eleWeight = mod.isPseudo
                 ? calculateFinalWeight(primaryPseudoVMax, multiplier)
                 : weight;
-              const chaosWeight =
-                mod.isPseudo && mod.pseudoKind === 'total_all_res' && mod.pseudoMeta?.vMaxChaos
-                  ? calculateFinalWeight(mod.pseudoMeta.vMaxChaos, multiplier)
-                  : 0;
               const displayVal =
                 rawMultiplier !== undefined
                   ? rawMultiplier
@@ -259,11 +215,13 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                     ? multiplier.toFixed(1)
                     : String(multiplier);
 
+              const isInPseudo = Boolean(pseudoCoveredModIds && pseudoCoveredModIds.has(mod.id));
               const isReqMode = mode === 'req';
               const isNotMode = mode === 'not';
               const isCountMode = mode === 'count';
-              const isRequiredOnly = isReqMode && multiplier === 0;
-              const isCountOnly = isCountMode && multiplier === 0;
+              const isPseudoSuppressedWeighted = isInPseudo && mode === 'weighted';
+              const isRequiredOnly = isReqMode && (multiplier === 0 || isInPseudo);
+              const isCountOnly = isCountMode && (multiplier === 0 || isInPseudo);
               const showMinInput = isReqMode || isCountMode;
               const countStyle = isCountMode ? getCountGroupStyle(countGroup) : null;
               const modeLabel = getModeButtonLabel(mode, countGroup);
@@ -316,6 +274,15 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                     >
                       {mod.text}
                     </span>
+
+                    {isInPseudo && (
+                      <span
+                        className="px-1 py-0.5 rounded text-[8.5px] font-mono font-semibold tracking-wider bg-[#102338] text-[#7dd3fc] border border-[#24517a] shrink-0"
+                        title="Covered by active PSEUDO mod — omitted from Weighted Sum (REQ / NOT / COUNT still apply)"
+                      >
+                        IN PSEUDO
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0 ml-auto">
@@ -340,8 +307,8 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                       </button>
                     )}
 
-                    {/* 1. Mult input (dimmed when NOT) */}
-                    <div className={`flex items-center gap-0.5 shrink-0 transition-opacity ${isNotMode ? 'opacity-45' : ''}`}>
+                    {/* 1. Mult input (dimmed when NOT or IN PSEUDO) */}
+                    <div className={`flex items-center gap-0.5 shrink-0 transition-opacity ${isNotMode || isInPseudo ? 'opacity-45' : ''}`}>
                       <span className="text-[10px] text-[#7a7870] font-mono">×</span>
                       <input
                         type="number"
@@ -352,7 +319,9 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                         title={
                           isNotMode
                             ? 'Excluded (NOT): omitted from Weighted Sum'
-                            : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
+                            : isInPseudo
+                              ? 'Covered by active PSEUDO mod — weighted score suppressed (REQ / NOT / COUNT still apply)'
+                              : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
                         }
                         value={displayVal}
                         onChange={(e) => onMultiplierChange(mod.id, e.target.value)}
@@ -425,7 +394,11 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                     ) : isRequiredOnly ? (
                       <span
                         className="font-mono text-[10px] font-semibold text-[#e0b455] w-[62px] text-right shrink-0 whitespace-nowrap"
-                        title="Required only (excluded from Weighted Sum)"
+                        title={
+                          isInPseudo
+                            ? 'Covered by active PSEUDO mod — REQ filter enforced, weighted score suppressed'
+                            : 'Required only (excluded from Weighted Sum)'
+                        }
                       >
                         REQ ONLY
                       </span>
@@ -434,16 +407,20 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                         className={`font-mono text-[10px] font-semibold w-[62px] text-right shrink-0 whitespace-nowrap ${
                           countStyle ? countStyle.badgeTextClass : 'text-[#34d399]'
                         }`}
-                        title={`${modeLabel} only (excluded from Weighted Sum)`}
+                        title={
+                          isInPseudo
+                            ? `Covered by active PSEUDO mod — ${modeLabel} filter enforced, weighted score suppressed`
+                            : `${modeLabel} only (excluded from Weighted Sum)`
+                        }
                       >
                         CNT ONLY
                       </span>
-                    ) : mod.isPseudo && mod.pseudoKind === 'total_all_res' && chaosWeight > 0 ? (
+                    ) : isPseudoSuppressedWeighted ? (
                       <span
-                        className="font-mono tabular-nums text-[10px] text-[#e0b455] w-[62px] text-right shrink-0 whitespace-nowrap"
-                        title={`Ele w=${eleWeight.toFixed(3)} · Chaos w=${chaosWeight.toFixed(3)}`}
+                        className="font-mono text-[10px] font-semibold text-[#7dd3fc]/85 w-[62px] text-right shrink-0 whitespace-nowrap"
+                        title="Covered by active PSEUDO mod — omitted from Weighted Sum"
                       >
-                        {eleWeight.toFixed(1)}/{chaosWeight.toFixed(1)}
+                        IN PSEUDO
                       </span>
                     ) : (
                       <span className="font-mono tabular-nums text-[11px] text-[#e0b455] w-[62px] text-right shrink-0 whitespace-nowrap">

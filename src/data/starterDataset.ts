@@ -7,9 +7,21 @@ import { parseAllPob2UniquesFiles } from '../utils/uniqueParser';
  * Allows immediate testing of Weighted Sum searches, Open Affix filters, and Map ID picker.
  */
 export const STARTER_TRADE_STATS: TradeStatEntry[] = [
-  // Empty affix pseudo stats (PoE 2 Trade API)
+  // Official PoE 2 Trade API native pseudo.* stats
+  { id: 'pseudo.pseudo_total_elemental_resistance', text: '#% total Elemental Resistance', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_chaos_resistance', text: '#% total to Chaos Resistance', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_attributes', text: '+# total to Attributes', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_strength', text: '+# total to Strength', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_dexterity', text: '+# total to Dexterity', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_intelligence', text: '+# total to Intelligence', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_life', text: '+# total maximum Life', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_mana', text: '+# total maximum Mana', type: 'pseudo' },
+  { id: 'pseudo.pseudo_number_of_implicit_mods', text: '# Implicit Modifiers', type: 'pseudo' },
+  { id: 'pseudo.pseudo_number_of_prefix_mods', text: '# Prefix Modifiers', type: 'pseudo' },
+  { id: 'pseudo.pseudo_number_of_suffix_mods', text: '# Suffix Modifiers', type: 'pseudo' },
   { id: 'pseudo.pseudo_number_of_empty_prefix_mods', text: '# Empty Prefix Modifiers', type: 'pseudo' },
   { id: 'pseudo.pseudo_number_of_empty_suffix_mods', text: '# Empty Suffix Modifiers', type: 'pseudo' },
+  { id: 'pseudo.pseudo_number_of_empty_affix_mods', text: '# Empty Modifiers', type: 'pseudo' },
 
   // Explicit Armour / Life / Defences
   { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },
