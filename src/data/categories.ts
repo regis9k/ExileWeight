@@ -500,6 +500,7 @@ export function buildTradeCategorySlugIndex(
 /**
  * O(1) resolution of a category (or raw class name) to its official PoE 2 Trade API
  * `type_filters.category.option` slug:
+ *  0. Explicit user `categorySlugOverrides` (saved in localStorage) — instant launch-day escape hatch.
  *  1. Exact ID or case-insensitive / singular-plural label match against live cached
  *     `/api/trade2/data/filters` options (handles Patch 1.0 Traps & any new class automatically).
  *  2. Category's pre-resolved `tradeCategorySlug` (if present).
@@ -507,8 +508,18 @@ export function buildTradeCategorySlugIndex(
  */
 export function resolveTradeCategorySlug(
   categoryOrName: string | Pick<ItemCategoryMeta, 'id' | 'label' | 'itemClass' | 'tradeCategorySlug'>,
-  cachedTradeCategories?: ReadonlyArray<{ id: string; text: string }>
+  cachedTradeCategories?: ReadonlyArray<{ id: string; text: string }>,
+  categorySlugOverrides?: Readonly<Record<string, string>>
 ): string {
+  // Priority 0: Explicit user slug override (O(1) key lookup)
+  if (categorySlugOverrides) {
+    const overrideKey = typeof categoryOrName === 'string' ? categoryOrName : categoryOrName.id;
+    const directOverride = categorySlugOverrides[overrideKey];
+    if (typeof directOverride === 'string' && directOverride.trim()) {
+      return directOverride.trim();
+    }
+  }
+
   const index = buildTradeCategorySlugIndex(cachedTradeCategories);
 
   const lookupInLiveIndex = (candidate?: string): string | undefined => {

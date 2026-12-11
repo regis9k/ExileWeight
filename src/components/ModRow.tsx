@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { ModConstraintMode, ModDefinition } from '../types/poe2';
 import { getCountGroupStyle, getModeButtonLabel } from '../utils/modConstraintMode';
+import { parseLocaleDecimal } from '../utils/numberInput';
 import { TradeStatResolutionTier } from '../utils/statMatcher';
 import {
   calculateFinalWeight,
@@ -149,8 +150,8 @@ const ModRowInner: React.FC<ModRowProps> = ({
   };
 
   const commitVmax = () => {
-    const parsed = Number(draftVmax);
-    if (Number.isFinite(parsed) && parsed > 0) {
+    const parsed = parseLocaleDecimal(draftVmax);
+    if (parsed !== null && Number.isFinite(parsed) && parsed > 0) {
       if (Math.abs(parsed - summary.baseVMax) < 1e-6) {
         onClearVmaxOverride(mod.id);
       } else {
@@ -348,9 +349,8 @@ const ModRowInner: React.FC<ModRowProps> = ({
                 >
                   <span className="text-[10px] font-mono text-[#c89b3c]">Vmax=</span>
                   <input
-                    type="number"
-                    step="any"
-                    min="0.01"
+                    type="text"
+                    inputMode="decimal"
                     autoFocus
                     aria-label={`Override Vmax for ${mod.text}`}
                     value={draftVmax}
@@ -532,10 +532,8 @@ const ModRowInner: React.FC<ModRowProps> = ({
             </span>
             <input
               id={multId}
-              type="number"
-              step="0.1"
-              min="0"
-              max="10"
+              type="text"
+              inputMode="decimal"
               value={inputDisplayValue}
               disabled={!hasAvailableTiers}
               onChange={(e) => onMultiplierChange(mod.id, e.target.value)}
@@ -571,9 +569,8 @@ const ModRowInner: React.FC<ModRowProps> = ({
               <input
                 id={reqMinId}
                 data-testid={`mod-min-input-${mod.id}`}
-                type="number"
-                step="any"
-                min="0"
+                type="text"
+                inputMode="decimal"
                 placeholder="Any"
                 value={reqMin}
                 onChange={(e) => onReqMinChange(mod.id, e.target.value)}

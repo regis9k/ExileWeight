@@ -15,6 +15,7 @@ import {
   bulkCandidateToCustomMod,
   parseBulkEssenceTable,
 } from '../utils/bulkModParser';
+import { parseLocaleDecimal } from '../utils/numberInput';
 import { calculateFinalWeight, formatNumberCompact } from '../utils/weightCalculator';
 
 interface BulkPasteEssenceModalProps {
@@ -92,8 +93,8 @@ export const BulkPasteEssenceModal: React.FC<BulkPasteEssenceModalProps> = ({
   if (!isOpen) return null;
 
   const readyToImportRows = rows.filter((r) => {
-    const num = Number(r.vMaxInput);
-    return r.selected && Boolean(r.matchedStatId) && Number.isFinite(num) && num > 0;
+    const num = parseLocaleDecimal(r.vMaxInput);
+    return r.selected && Boolean(r.matchedStatId) && num !== null && num > 0;
   });
 
   const matchedCount = rows.filter((r) => Boolean(r.matchedStatId)).length;
@@ -112,14 +113,14 @@ export const BulkPasteEssenceModal: React.FC<BulkPasteEssenceModalProps> = ({
   };
 
   const handleVmaxInputChange = (key: string, val: string) => {
-    const parsed = Number(val);
+    const parsed = parseLocaleDecimal(val);
     setRows((prev) =>
       prev.map((r) =>
         r.key === key
           ? {
               ...r,
               vMaxInput: val,
-              vMax: Number.isFinite(parsed) && parsed > 0 ? parsed : r.vMax,
+              vMax: parsed !== null && parsed > 0 ? parsed : r.vMax,
               // If user manually edits Vmax on a range mod, switch to direct Vmax override
               isRangeMod: false,
               rangeMin: undefined,
@@ -151,7 +152,7 @@ export const BulkPasteEssenceModal: React.FC<BulkPasteEssenceModalProps> = ({
   const handleImport = () => {
     const modsToImport: CustomEssenceMod[] = [];
     readyToImportRows.forEach((row, idx) => {
-      const numericVmax = Number(row.vMaxInput);
+      const numericVmax = parseLocaleDecimal(row.vMaxInput) ?? row.vMax;
       const custom = bulkCandidateToCustomMod(
         {
           ...row,
@@ -332,9 +333,9 @@ export const BulkPasteEssenceModal: React.FC<BulkPasteEssenceModalProps> = ({
 
               <div className="rounded-lg border border-[#24242f] bg-[#0e0e13] divide-y divide-[#1d1d26] max-h-72 overflow-y-auto">
                 {rows.map((row) => {
-                  const numVmax = Number(row.vMaxInput);
+                  const numVmax = parseLocaleDecimal(row.vMaxInput);
                   const weight =
-                    Number.isFinite(numVmax) && numVmax > 0
+                    numVmax !== null && numVmax > 0
                       ? calculateFinalWeight(numVmax, 1.0)
                       : 0;
                   const isPicking = pickingStatKey === row.key;

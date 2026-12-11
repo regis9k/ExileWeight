@@ -13,6 +13,7 @@ import {
   parseNonNegativeIntFilter,
   parsePositiveIntFilter,
   replaceTradeUrlLeague,
+  sanitizeTradePayload,
 } from './tradeUrlBuilder';
 import {
   VERIFIED_REPOE_TRADE_MAP,
@@ -96,10 +97,12 @@ import {
   DEFAULT_QUICK_FILTERS,
   DEFAULT_THRESHOLD_SETTINGS,
   MAX_PRESET_NOTE_LENGTH,
+  buildEmergencyBackupJsonFromLocalStorage,
   clearAllManualMappings,
   createBackupPayload,
   createExampleBootsPreset,
   customModToModDefinition,
+  loadCategorySlugOverrides,
   loadCustomMods,
   loadFolders,
   loadManualMappings,
@@ -112,12 +115,27 @@ import {
   normalizeSavedSelectedMods,
   normalizeSavedUniqueConfig,
   parseBackupJson,
+  saveCategorySlugOverrides,
   saveCustomMods,
   saveFolders,
   saveLeague,
   saveManualMappings,
   savePresets,
+  subscribeStorageWarnings,
 } from './presetsStorage';
+import {
+  detectOfficialTradeJsonKind,
+  parseManualTradeFiltersJson,
+} from './manualTradeImport';
+import {
+  normalizeDecimalString,
+  parseBoundedInt,
+  parseLocaleDecimal,
+  parseNonNegativeLocaleDecimal,
+  parsePositiveLocaleDecimal,
+  resolveSafeSocketRange,
+} from './numberInput';
+import { isValidModDatabaseShape } from './indexedDb';
 import {
   ALL_CONCRETE_DEFENSE_BASES,
   DEFAULT_META_CORE_CATEGORIES,
@@ -259,7 +277,16 @@ import {
   hydrateRarePresetAgainstDb,
   hydrateUniquePresetAgainstDb,
 } from './presetHydration';
-import type { ModDatabase, PresetFolder, SavedPreset, TradeStatEntry } from '../types/poe2';
+import type {
+  ItemCategoryMeta,
+  ModDatabase,
+  Poe2TradePayload,
+  PresetFolder,
+  SavedPreset,
+  SelectedUniqueStatConfig,
+  TradeStatEntry,
+  UniqueStatLine,
+} from '../types/poe2';
 import { CustomEssenceMod, ModDefinition } from '../types/poe2';
 
 test('single-value mod V_max and normalized weight calculation', () => {
@@ -4167,8 +4194,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.027 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.027');
+  // 3. APP_VERSION bumped to 1.028 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.028');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -11665,4 +11692,437 @@ test('v1.027 Post-Patch Preset Hydration & Stale manualMappings Safety', () => {
   assert.equal(resolvedUniqueStat.statId, 'explicit.stat_3299347043');
   assert.equal(resolvedUniqueStat.isManual, false);
 });
+
+test('v1.028 Plan B Manual Trade Filters JSON, Auto-Detect (stats/filters/leagues) & Inline Category Slug Overrides', () => {
+  const sampleStatsJson = JSON.stringify({
+    result: [
+      {
+        id: 'explicit',
+        label: 'Explicit',
+        entries: [{ id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' }],
+      },
+    ],
+  });
+  const sampleFiltersJson = JSON.stringify({
+    result: [
+      {
+        id: 'type_filters',
+        title: 'Type Filters',
+        filters: [
+          {
+            id: 'category',
+            option: {
+              options: [
+                { id: null, text: 'Any' },
+                { id: 'weapon.trap', text: 'Trap Tool' },
+                { id: 'armour.boots', text: 'Boots' },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const sampleLeaguesJson = JSON.stringify({
+    result: [
+      { id: 'PoE2 - Patch 1.0', realm: 'poe2', text: 'Patch 1.0' },
+      { id: 'Standard', realm: 'poe2', text: 'Standard' },
+    ],
+  });
+
+  // 1. Auto-detect handles official stats, filters, leagues, and unknown payloads cleanly
+  assert.equal(detectOfficialTradeJsonKind(sampleStatsJson).kind, 'stats');
+  assert.equal(detectOfficialTradeJsonKind(sampleFiltersJson).kind, 'filters');
+  assert.equal(detectOfficialTradeJsonKind(sampleLeaguesJson).kind, 'leagues');
+  assert.equal(detectOfficialTradeJsonKind('not json at all').kind, 'unknown');
+  assert.equal(detectOfficialTradeJsonKind('{}').kind, 'unknown');
+
+  // 2. Manual Trade Filters JSON parser extracts official PoE 2 category slugs cleanly
+  const parsedFilters = parseManualTradeFiltersJson(sampleFiltersJson);
+  assert.equal(parsedFilters.length, 2);
+  assert.equal(parsedFilters[0].id, 'weapon.trap');
+  assert.equal(parsedFilters[0].text, 'Trap Tool');
+  assert.throws(() => parseManualTradeFiltersJson('{bad json'), /Invalid JSON/);
+  assert.throws(() => parseManualTradeFiltersJson('{"result": []}'), /No Trade item categories/);
+
+  // 3. Priority 0 manual categorySlugOverrides wins over synced tradeCategories & derived slugs
+  const trapCat: ItemCategoryMeta = {
+    id: 'weapon.traptool',
+    label: 'Trap Tool',
+    group: 'weapon',
+    itemClass: 'TrapTool',
+    tradeCategorySlug: 'weapon.traptool',
+    isWeapon: true,
+    hasDefenseSubtypes: false,
+    defaultTags: ['traptool'],
+    isDynamic: true,
+  };
+  // Without override, synced Trade filters map Trap Tool -> weapon.trap
+  assert.equal(resolveTradeCategorySlug(trapCat, parsedFilters), 'weapon.trap');
+  // With user inline override, Priority 0 wins cleanly
+  assert.equal(
+    resolveTradeCategorySlug(trapCat, parsedFilters, {
+      'weapon.traptool': 'weapon.custom_trap',
+    }),
+    'weapon.custom_trap'
+  );
+  // Built trade payload uses Priority 0 override immediately
+  const trapPayload = buildTradePayload({
+    category: trapCat,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: 50,
+    filters: { ...DEFAULT_QUICK_FILTERS, league: 'Standard' },
+    tradeCategories: parsedFilters,
+    categorySlugOverrides: { 'weapon.traptool': 'weapon.custom_trap' },
+  });
+  assert.equal(
+    (trapPayload.query.filters as Record<string, Record<string, Record<string, { option?: string }>>>)
+      ?.type_filters?.filters?.category?.option,
+    'weapon.custom_trap'
+  );
+});
+
+test('v1.028 Locale Decimal Parsing, Socket Min/Max Conflict Handling & Deterministic sanitizeTradePayload Gate', () => {
+  // 1. European comma & dot decimal support without NaN or zero-resets
+  assert.equal(normalizeDecimalString('0,5'), '0.5');
+  assert.equal(parseLocaleDecimal('0,5'), 0.5);
+  assert.equal(parseLocaleDecimal('1,25'), 1.25);
+  assert.equal(parseLocaleDecimal(' 2.75 '), 2.75);
+  assert.equal(parseLocaleDecimal('-10,5'), -10.5);
+  assert.equal(parseLocaleDecimal(''), null);
+  assert.equal(parseLocaleDecimal('abc'), null);
+  assert.equal(parseLocaleDecimal('Infinity'), null);
+  assert.equal(parsePositiveLocaleDecimal('0,5'), 0.5);
+  assert.equal(parsePositiveLocaleDecimal('0'), null);
+  assert.equal(parsePositiveLocaleDecimal('-1,5'), null);
+  assert.equal(parseNonNegativeLocaleDecimal('0'), 0);
+  assert.equal(parseNonNegativeLocaleDecimal('0,0'), 0);
+  assert.equal(parseBoundedInt('4', 0, 6), 4);
+  assert.equal(parseBoundedInt('99', 0, 6), null);
+  assert.equal(parseBoundedInt('-2', 0, 6), null);
+
+  // 2. Socket range Min > Max conflict omits impossible max cleanly
+  const conflictRange = resolveSafeSocketRange('4', '2');
+  assert.equal(conflictRange.min, 4);
+  assert.equal(conflictRange.max, undefined);
+  assert.equal(conflictRange.hasConflict, true);
+
+  const okRange = resolveSafeSocketRange('2', '4');
+  assert.equal(okRange.min, 2);
+  assert.equal(okRange.max, 4);
+  assert.equal(okRange.hasConflict, false);
+
+  // 3. Weight calculator & uniqueMath accept comma decimals cleanly
+  const starter = createStarterDatabase();
+  const boots = starter.categories.find((c) => c.id === 'armour.boots')!;
+  const threshold = calculateWeightedSumThreshold([100, 100], {
+    targetMatchedMods: 2,
+    targetPerfectionPct: 80,
+    manualMinOverride: '150,5',
+    isMinCleared: false,
+  });
+  assert.equal(threshold.isManualOverride, true);
+  assert.equal(threshold.effectiveMin, 150.5);
+
+  const uniqueSampleStats: UniqueStatLine[] = [
+    {
+      id: 'u1',
+      section: 'explicit',
+      rawText: '+(50-100) to maximum Life',
+      normalizedTemplate: '+# to maximum Life',
+      min: 50,
+      max: 100,
+      isFixed: false,
+      isDualRange: false,
+      defaultDirection: 'up',
+    },
+  ];
+  const selectedUniqueMap = new Map<string, SelectedUniqueStatConfig>([
+    ['u1', { statLineId: 'u1', multiplier: 1.5, direction: 'up', required: true, reqValue: '75,5' }],
+  ]);
+  const uniqueMathRes = calculateUniqueDeltaWeights({
+    rollableStats: uniqueSampleStats,
+    selectedStatMap: selectedUniqueMap,
+    resolvedStatByLineId: new Map([
+      [
+        'u1',
+        {
+          statId: 'explicit.stat_3299347043',
+          statText: '+# to maximum Life',
+          isManual: false,
+          source: 'trade_index',
+          allSameTextCandidates: [],
+        },
+      ],
+    ]),
+    vaalMods: [],
+    selectedVaalMods: [],
+    vaalCountGroupMins: {},
+    vaalStatIdByModId: new Map(),
+    maxIlvl: 85,
+    vmaxOverrides: {},
+    perfectionPct: 80,
+    manualMinOverride: '210,5',
+    isMinCleared: false,
+  });
+  assert.equal(uniqueMathRes.isManualOverride, true);
+  assert.equal(uniqueMathRes.tradeMin, 210.5);
+  assert.equal(uniqueMathRes.requiredFilters[0]?.min, 75.5);
+
+  // 4. Trade payload accepts comma decimals for maxPrice/equipment & handles socket conflict
+  const builtPayload = buildTradePayload({
+    category: boots,
+    weightedFilters: [
+      { statId: 'explicit.stat_3299347043', weight: 1.25 },
+      { statId: 'explicit.stat_3299347043', weight: 1.25 }, // duplicate should be deduped!
+      { statId: 'explicit.stat_bad_nan', weight: Number.NaN },
+      { statId: 'explicit.stat_zero', weight: 0 },
+    ],
+    minWeightSum: 120,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      league: 'Standard',
+      maxPrice: '1,5',
+      currency: 'divine',
+      minArmour: '250,5',
+      minSockets: '4',
+      maxSockets: '2',
+    },
+    validRuneStatIds: new Set(['rune.stat_valid_only']),
+  });
+  const weightGroup = builtPayload.query.stats.find((g) => g.type === 'weight')!;
+  assert.equal(weightGroup.filters.length, 1);
+  assert.equal(weightGroup.filters[0].id, 'explicit.stat_3299347043');
+  const filtersRec = builtPayload.query.filters as Record<string, { filters?: Record<string, unknown> }>;
+  assert.equal((filtersRec.trade_filters?.filters?.price as { max?: number })?.max, 1.5);
+  assert.equal((filtersRec.equipment_filters?.filters?.ar as { min?: number })?.min, 250.5);
+  assert.deepEqual(filtersRec.equipment_filters?.filters?.rune_sockets, { min: 4 });
+
+  // 5. Direct sanitizeTradePayload gate strips corrupted Unique query.type, NaN/Infinity, empty {}, and unknown rune.* IDs
+  const dirtyPayload: Poe2TradePayload = {
+    query: {
+      status: { option: 'online' },
+      name: 'Hand of Wisdom and Action',
+      type: 'Variant: Pre 0.2.0',
+      stats: [
+        {
+          type: 'weight',
+          value: { min: Number.NaN },
+          filters: [
+            { id: 'explicit.stat_1', value: { weight: 2.3456 } },
+            { id: 'explicit.stat_1', value: { weight: 9.9 } },
+            { id: 'explicit.stat_inf', value: { weight: Number.POSITIVE_INFINITY } },
+          ],
+        },
+        {
+          type: 'not',
+          filters: [
+            { id: 'rune.stat_unknown_removed' },
+            { id: 'rune.stat_valid_only' },
+            { id: 'rune.stat_valid_only' },
+          ],
+        },
+        {
+          type: 'and',
+          filters: [],
+        },
+      ],
+      filters: {
+        type_filters: {
+          filters: {
+            rarity: { option: 'unique' },
+          },
+        },
+        equipment_filters: {
+          filters: {
+            ar: { min: Number.NaN },
+            rune_sockets: { min: 5, max: 2 },
+          },
+        },
+      },
+    },
+    sort: { 'statgroup.0': 'desc' },
+  };
+  const clean = sanitizeTradePayload(dirtyPayload, {
+    validRuneStatIds: new Set(['rune.stat_valid_only']),
+  });
+  assert.equal(clean.query.type, undefined);
+  assert.equal(clean.query.stats.length, 2);
+  assert.equal(clean.query.stats[0].value, undefined);
+  assert.equal(clean.query.stats[0].filters.length, 1);
+  assert.equal(clean.query.stats[0].filters[0].value?.weight, 2.346);
+  assert.equal(clean.query.stats[1].filters.length, 1);
+  assert.equal(clean.query.stats[1].filters[0].id, 'rune.stat_valid_only');
+  assert.deepEqual(
+    (clean.query.filters as Record<string, { filters?: Record<string, unknown> }>)?.equipment_filters
+      ?.filters,
+    { rune_sockets: { min: 5 } }
+  );
+  // Valid JSON serialization without NaN/Infinity
+  assert.ok(!JSON.stringify(clean).includes('NaN'));
+});
+
+test('v1.028 Storage Corruption Armor, QuotaExceededError Toast, IndexedDB Validator & Oversized Share Hash Rejection', () => {
+  // 1. IndexedDB structural validator catches corrupted/truncated records
+  const starter = createStarterDatabase();
+  assert.equal(isValidModDatabaseShape(starter), true);
+  assert.equal(isValidModDatabaseShape(null), false);
+  assert.equal(isValidModDatabaseShape({}), false);
+  assert.equal(isValidModDatabaseShape({ ...starter, categories: [] }), false);
+  assert.equal(isValidModDatabaseShape({ ...starter, modsByCategory: null }), false);
+
+  // 2. Oversized, malformed, or wrong-shape #s=... share hashes return null safely without throwing
+  assert.equal(decodeSharedSetupFromHash(`#s=${'A'.repeat(40000)}`), null);
+  assert.equal(decodeSharedSetupFromHash('#s=$$invalid_chars$$'), null);
+  const badJsonB64 = Buffer.from('{"v":1,"c":12345,"m":"not-an-array"}').toString('base64url');
+  assert.equal(decodeSharedSetupFromHash(`#s=${badJsonB64}`), null);
+  const badModeB64 = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      im: 'hacked_mode',
+      c: 'armour.boots',
+      d: 'all',
+      i: 82,
+      m: [],
+      t: [6, 80, '', 0],
+      f: {},
+    })
+  ).toString('base64url');
+  assert.equal(decodeSharedSetupFromHash(`#s=${badModeB64}`), null);
+
+  const clampedRareB64 = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      c: 'armour.boots',
+      d: 'all',
+      i: 999999,
+      m: [],
+      t: [99, -50, '', 0],
+      f: {},
+    })
+  ).toString('base64url');
+  const sanitizedDecoded = decodeSharedSetupFromHash(`#s=${clampedRareB64}`);
+  assert.ok(sanitizedDecoded);
+  assert.equal(sanitizedDecoded!.itemMode, 'rare');
+  assert.equal(sanitizedDecoded!.maxIlvl, 85);
+  assert.equal(sanitizedDecoded!.threshold.targetMatchedMods, 6);
+  assert.equal(sanitizedDecoded!.threshold.targetPerfectionPct, 80);
+
+  // 3. Corrupt localStorage + QuotaExceededError emit warning without throwing + Emergency Backup export works
+  const originalLocalStorage = (globalThis as unknown as { localStorage?: Storage }).localStorage;
+  const warnings: string[] = [];
+  const unsubscribe = subscribeStorageWarnings((msg) => warnings.push(msg));
+  try {
+    const store = new Map<string, string>();
+    let throwQuota = false;
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+      get length() {
+        return store.size;
+      },
+      clear() {
+        store.clear();
+      },
+      getItem(key: string) {
+        return store.has(key) ? store.get(key)! : null;
+      },
+      key(i: number) {
+        return Array.from(store.keys())[i] ?? null;
+      },
+      removeItem(key: string) {
+        store.delete(key);
+      },
+      setItem(key: string, value: string) {
+        if (throwQuota) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        store.set(key, String(value));
+      },
+    };
+
+    // Corrupt JSON in localStorage never crashes loaders
+    store.set('exileweight_presets_v1', '{broken json!!!');
+    store.set('exileweight_folders_v1', 'not-an-array');
+    store.set('exileweight_category_slug_overrides_v1', '[]');
+    assert.deepEqual(loadPresets(), []);
+    assert.ok(Array.isArray(loadFolders()));
+    assert.deepEqual(loadCategorySlugOverrides(), {});
+
+    // Valid slug override save/load round-trip
+    saveCategorySlugOverrides({ 'weapon.traptool': 'weapon.trap' });
+    assert.deepEqual(loadCategorySlugOverrides(), { 'weapon.traptool': 'weapon.trap' });
+
+    // Emergency backup directly from localStorage succeeds cleanly
+    const emergencyJson = buildEmergencyBackupJsonFromLocalStorage();
+    const parsedEmergency = parseBackupJson(emergencyJson);
+    assert.deepEqual(parsedEmergency.categorySlugOverrides, { 'weapon.traptool': 'weapon.trap' });
+
+    // QuotaExceededError emits user-friendly warning instead of throwing
+    throwQuota = true;
+    savePresets([]);
+    assert.ok(warnings.some((w) => w.toLowerCase().includes('quota')));
+  } finally {
+    unsubscribe();
+    if (originalLocalStorage === undefined) {
+      delete (globalThis as unknown as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as unknown as { localStorage: Storage }).localStorage = originalLocalStorage;
+    }
+  }
+});
+
+test('v1.028 Deep Math Edge-Case Safety (tierEstimator, holisticEngine, weightCalculator NaN/0/Infinity guards)', () => {
+  // tierEstimator guards against NaN, 0, Infinity, and empty tier curves
+  assert.equal(evalAffixTierCurve([], 0.5), 0);
+  assert.equal(evalAffixTierCurve([{ tierNumber: 1, min: 10, max: 20, mid: 15 }], Number.NaN), 20);
+  const nanSolve = solveContinuousTier({
+    targetValue: Number.NaN,
+    maxTier: 5,
+    evalAtTier: () => 50,
+  });
+  assert.equal(nanSolve.belowLowestTier, true);
+  assert.equal(formatTierDescriptor(Number.NaN, Number.NaN), 'T1 (low, 0%)');
+
+  // weightCalculator handles Vmax = 0, negative, NaN, Infinity cleanly
+  assert.equal(calculateFinalWeight(0, 1), 0);
+  assert.equal(calculateFinalWeight(-10, 1), 0);
+  assert.equal(calculateFinalWeight(Number.NaN, 1), 0);
+  assert.equal(calculateFinalWeight(100, Number.NaN), 0);
+  assert.equal(calculateFinalWeight(100, Number.POSITIVE_INFINITY), 0);
+
+  // holisticEngine guards NaN perfectionPct / extreme budgets without producing NaN ceilings
+  const starter = createStarterDatabase();
+  const chestMods = starter.modsByCategory['armour.chest'] ?? [];
+  const res = calculateHolisticTarget({
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    maxIlvl: 85,
+    maxReqLvl: '',
+    categoryBases: starter.basesByCategory?.['armour.chest'] ?? [],
+    categoryMods: chestMods,
+    selectedMods: [],
+    modMap: new Map(chestMods.map((m) => [m.id, m])),
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 6,
+    state: {
+      mode: 'ar',
+      perfectionPct: Number.NaN,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+      excludeInflatingRunes: true,
+    },
+    categories: starter.categories,
+  });
+  assert.equal(res.isActive, true);
+  for (const s of res.stats) {
+    assert.ok(Number.isFinite(s.maxCeiling));
+    assert.ok(Number.isFinite(s.targetFloor));
+  }
+});
+
+
 

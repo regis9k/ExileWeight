@@ -160,9 +160,8 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
           <div className="flex items-center gap-1">
             <span className="text-[10px] text-[#7a7870] hidden md:inline">Mult</span>
             <input
-              type="number"
-              step="0.1"
-              min="0"
+              type="text"
+              inputMode="decimal"
               disabled={!isChecked}
               value={multDisplay}
               onChange={(e) => onMultiplierChange(stat.id, e.target.value)}
@@ -186,8 +185,8 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
                 {isDown ? '≤' : '≥'}
               </span>
               <input
-                type="number"
-                step="any"
+                type="text"
+                inputMode="decimal"
                 placeholder="Any"
                 value={selectedConfig?.reqValue ?? ''}
                 onChange={(e) => onReqValueChange(stat.id, e.target.value)}

@@ -25,6 +25,7 @@ import { createStarterDatabase } from './data/starterDataset';
 import {
   AppItemMode,
   BackupPayload,
+  CategorySlugOverrides,
   ConcreteDefenseSubtype,
   CountGroupMins,
   CustomEssenceMod,
@@ -102,6 +103,7 @@ import {
   clearAllManualMappings,
   createBackupPayload,
   isWelcomeGuideDismissed,
+  loadCategorySlugOverrides,
   loadCustomMods,
   loadInitialFoldersAndPresets,
   loadManualMappings,
@@ -113,6 +115,7 @@ import {
   normalizeQuickTradeFilters,
   normalizeSavedSelectedMods,
   parseBackupJson,
+  saveCategorySlugOverrides,
   saveCustomMods,
   saveFolders,
   saveLeague,
@@ -120,7 +123,9 @@ import {
   savePresets,
   saveVmaxOverrides,
   setWelcomeGuideDismissed,
+  subscribeStorageWarnings,
 } from './utils/presetsStorage';
+import { parseLocaleDecimal } from './utils/numberInput';
 import {
   getActiveCountGroups,
   getNextModConstraintState,
@@ -220,6 +225,7 @@ import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
 import { BaseTypeDropdown } from './components/BaseTypeDropdown';
 import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { HolisticTargetBar } from './components/HolisticTargetBar';
 import { ImportBackupModal } from './components/ImportBackupModal';
 import { MetaPresetSidebar } from './components/MetaPresetSidebar';
@@ -314,6 +320,9 @@ export default function App() {
   );
   const [customMods, setCustomMods] = useState<CustomEssenceMod[]>(() => loadCustomMods());
   const [vmaxOverrides, setVmaxOverrides] = useState<VmaxOverrides>(() => loadVmaxOverrides());
+  const [categorySlugOverrides, setCategorySlugOverrides] = useState<CategorySlugOverrides>(() =>
+    loadCategorySlugOverrides()
+  );
 
   // Active PoE 2 Trade Leagues State (cached + custom leagues persisted in localStorage)
   const [leagueState, setLeagueState] = useState<StoredLeagueState>(
@@ -857,6 +866,16 @@ export default function App() {
   }, [vmaxOverrides]);
 
   useEffect(() => {
+    saveCategorySlugOverrides(categorySlugOverrides);
+  }, [categorySlugOverrides]);
+
+  useEffect(() => {
+    return subscribeStorageWarnings((msg) => {
+      setHydrationWarningToast(msg);
+    });
+  }, []);
+
+  useEffect(() => {
     saveLeague(quickFilters.league);
   }, [quickFilters.league]);
 
@@ -1165,9 +1184,9 @@ export default function App() {
       if (item.mode === 'weighted') continue;
 
       const trimmedMin = item.reqMin.trim();
-      const parsedMin = trimmedMin !== '' ? Number(trimmedMin) : undefined;
+      const parsedMin = trimmedMin !== '' ? parseLocaleDecimal(trimmedMin) : null;
       const validMin =
-        parsedMin !== undefined && Number.isFinite(parsedMin) && parsedMin >= 0
+        parsedMin !== null && Number.isFinite(parsedMin) && parsedMin >= 0
           ? parsedMin
           : undefined;
 
@@ -1798,6 +1817,17 @@ export default function App() {
     effectiveQuickFilters,
   ]);
 
+  // O(1) lookup set of recognized rune.* stat IDs for Trade payload sanitization
+  const validRuneStatIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of database.tradeStats) {
+      if (s.id.startsWith('rune.')) {
+        set.add(s.id);
+      }
+    }
+    return set;
+  }, [database.tradeStats]);
+
   // PoE 2 Trade Payload & Direct URL (Rare / Craft vs Unique)
   const rareTradePayload = useMemo(() => {
     return buildTradePayload({
@@ -1813,6 +1843,8 @@ export default function App() {
       emptyPrefixStatId: database.emptyPrefixStatId,
       emptySuffixStatId: database.emptySuffixStatId,
       tradeCategories: database.tradeCategories,
+      categorySlugOverrides,
+      validRuneStatIds,
     });
   }, [
     activeCategory,
@@ -1827,6 +1859,8 @@ export default function App() {
     database.emptyPrefixStatId,
     database.emptySuffixStatId,
     database.tradeCategories,
+    categorySlugOverrides,
+    validRuneStatIds,
   ]);
 
   const uniqueTradePayload = useMemo(() => {
@@ -1847,6 +1881,8 @@ export default function App() {
         openSuffix: false,
       },
       tradeCategories: database.tradeCategories,
+      categorySlugOverrides,
+      validRuneStatIds,
     });
   }, [
     uniqueActiveCategory,
@@ -1855,6 +1891,8 @@ export default function App() {
     uniqueDeltaCalc,
     uniqueQuickFilters,
     database.tradeCategories,
+    categorySlugOverrides,
+    validRuneStatIds,
   ]);
 
   const tradePayload = itemMode === 'unique' ? uniqueTradePayload : rareTradePayload;
@@ -2054,8 +2092,8 @@ export default function App() {
   }, []);
 
   const handleMultiplierChange = useCallback((modId: string, rawValue: string) => {
-    const parsed = Number(rawValue);
-    const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+    const parsed = parseLocaleDecimal(rawValue);
+    const numeric = parsed === null ? 0 : Math.max(0, parsed);
 
     setSelectedMods((prev) => {
       const exists = prev.some((m) => m.modId === modId);
@@ -2285,8 +2323,8 @@ export default function App() {
 
   const handleUniqueStatMultiplierChange = useCallback(
     (statLineId: string, rawValue: string) => {
-      const parsed = Number(rawValue);
-      const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+      const parsed = parseLocaleDecimal(rawValue);
+      const numeric = parsed === null ? 0 : Math.max(0, parsed);
       setSelectedUniqueStats((prev) =>
         prev.map((s) =>
           s.statLineId === statLineId
@@ -2354,8 +2392,8 @@ export default function App() {
   }, []);
 
   const handleUniqueVaalMultiplierChange = useCallback((modId: string, rawValue: string) => {
-    const parsed = Number(rawValue);
-    const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+    const parsed = parseLocaleDecimal(rawValue);
+    const numeric = parsed === null ? 0 : Math.max(0, parsed);
     setUniqueVaalMods((prev) => {
       if (prev.some((m) => m.modId === modId)) {
         return prev.map((m) =>
@@ -2443,8 +2481,8 @@ export default function App() {
   }, []);
 
   const handleMetaMultiplierChange = useCallback((poolKey: string, rawValue: string) => {
-    const parsed = Number(rawValue);
-    const numeric = rawValue.trim() === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+    const parsed = parseLocaleDecimal(rawValue);
+    const numeric = parsed === null ? 0 : Math.max(0, parsed);
     setMetaSelectedMods((prev) => {
       if (prev.some((m) => m.poolKey === poolKey)) {
         return prev.map((m) =>
@@ -3538,13 +3576,30 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleSaveCategorySlugOverride = useCallback(
+    (catId: string, slug: string | null) => {
+      setCategorySlugOverrides((prev) => {
+        const next = { ...prev };
+        const cleanSlug = slug?.trim() ?? '';
+        if (!cleanSlug) {
+          delete next[catId];
+        } else {
+          next[catId] = cleanSlug;
+        }
+        return next;
+      });
+    },
+    []
+  );
+
   const handleExportBackup = () => {
     const payload = createBackupPayload(
       folders,
       presets,
       manualMappings,
       customMods,
-      vmaxOverrides
+      vmaxOverrides,
+      categorySlugOverrides
     );
     triggerJsonDownload(
       payload,
@@ -3584,6 +3639,9 @@ export default function App() {
     }
     if (imported.vmaxOverrides) {
       setVmaxOverrides(imported.vmaxOverrides);
+    }
+    if (imported.categorySlugOverrides) {
+      setCategorySlugOverrides(imported.categorySlugOverrides);
     }
     const customCount = imported.customMods?.length ?? 0;
     const overrideCount = Object.keys(imported.vmaxOverrides ?? {}).length;
@@ -3625,6 +3683,7 @@ export default function App() {
         manualMappings,
         customMods,
         vmaxOverrides,
+        categorySlugOverrides,
       },
       pendingImportBackup
     );
@@ -3633,6 +3692,7 @@ export default function App() {
     setManualMappings(merged.manualMappings);
     setCustomMods(merged.customMods);
     setVmaxOverrides(merged.vmaxOverrides);
+    setCategorySlugOverrides(merged.categorySlugOverrides);
     setPendingImportBackup(null);
     showSidebarToast(
       'success',
@@ -4670,17 +4730,25 @@ export default function App() {
         onReplace={handleConfirmImportReplace}
       />
 
-      <UpdateDatabaseModal
-        isOpen={updateModalOpen}
-        database={database}
-        statIndex={statLookupIndex}
-        manualMappings={manualMappings}
-        onClose={() => setUpdateModalOpen(false)}
-        onDatabaseUpdated={handleDatabaseUpdated}
-        onLeaguesUpdated={handleLeaguesUpdated}
-        onResetToStarter={handleResetToStarter}
-        onResetAllManualMappings={handleResetAllManualMappings}
-      />
+      <ErrorBoundary
+        variant="modal"
+        title="Update Database Modal Error"
+        onResetView={() => setUpdateModalOpen(false)}
+      >
+        <UpdateDatabaseModal
+          isOpen={updateModalOpen}
+          database={database}
+          statIndex={statLookupIndex}
+          manualMappings={manualMappings}
+          categorySlugOverrides={categorySlugOverrides}
+          onClose={() => setUpdateModalOpen(false)}
+          onDatabaseUpdated={handleDatabaseUpdated}
+          onLeaguesUpdated={handleLeaguesUpdated}
+          onResetToStarter={handleResetToStarter}
+          onResetAllManualMappings={handleResetAllManualMappings}
+          onSaveCategorySlugOverride={handleSaveCategorySlugOverride}
+        />
+      </ErrorBoundary>
 
       <StatIdMapperModal
         mod={mappingMod}
@@ -4694,65 +4762,71 @@ export default function App() {
         onClearManualMapping={handleClearManualMapping}
       />
 
-      <SavePresetModal
-        isOpen={Boolean(presetModalState)}
-        mode={presetModalState?.mode ?? 'create'}
-        targetPreset={presetModalState?.preset ?? null}
-        defaultName={defaultPresetMeta.defaultName}
-        defaultNote={defaultPresetMeta.defaultNote}
-        itemMode={itemMode}
-        uniqueSummary={
-          itemMode === 'unique' && selectedUnique
-            ? {
-                uniqueName: selectedUnique.name,
-                baseType: activeUniqueBaseType || selectedUnique.baseType,
-                statCount: selectedUniqueStats.length,
-                perfectionPct: uniquePerfectionPct,
-              }
-            : null
-        }
-        metaSummary={
-          itemMode === 'meta'
-            ? {
-                modCount: metaSelectedMods.length,
-                weightedCount: metaCounts.weightedCount,
-                notCount: metaCounts.notCount,
-                slotCount: metaGearScopeCategories.length,
-                defenseSummary: formatDefenseBasesSummary(metaDefenseBases, '/'),
-              }
-            : null
-        }
-        folders={folders}
-        category={
-          presetModalState?.mode === 'edit' && presetModalState.preset
-            ? database.categories.find((c) => c.id === presetModalState.preset!.categoryId) ??
-              activeCategory
-            : itemMode === 'unique'
-              ? uniqueActiveCategory
-              : activeCategory
-        }
-        defenseSubtype={defenseSubtype}
-        baseType={itemMode === 'unique' ? activeUniqueBaseType : baseType}
-        maxIlvl={itemMode === 'meta' ? metaMaxIlvl : maxIlvl}
-        selectedCount={
-          itemMode === 'meta'
-            ? metaSelectedMods.length
-            : itemMode === 'unique'
-              ? selectedUniqueStats.length
-              : resolvedSelectedMods.length
-        }
-        onClose={() => setPresetModalState(null)}
-        onSave={(name, folderId, note) => {
-          if (presetModalState?.mode === 'edit' && presetModalState.preset) {
-            handleEditPresetSave(presetModalState.preset.id, name, folderId, note);
-          } else if (presetModalState?.mode === 'overwrite' && presetModalState.preset) {
-            handleOverwritePresetSave(presetModalState.preset.id, name, folderId, note);
-          } else {
-            handleSavePreset(name, folderId, note);
+      <ErrorBoundary
+        variant="modal"
+        title="Save Preset Modal Error"
+        onResetView={() => setPresetModalState(null)}
+      >
+        <SavePresetModal
+          isOpen={Boolean(presetModalState)}
+          mode={presetModalState?.mode ?? 'create'}
+          targetPreset={presetModalState?.preset ?? null}
+          defaultName={defaultPresetMeta.defaultName}
+          defaultNote={defaultPresetMeta.defaultNote}
+          itemMode={itemMode}
+          uniqueSummary={
+            itemMode === 'unique' && selectedUnique
+              ? {
+                  uniqueName: selectedUnique.name,
+                  baseType: activeUniqueBaseType || selectedUnique.baseType,
+                  statCount: selectedUniqueStats.length,
+                  perfectionPct: uniquePerfectionPct,
+                }
+              : null
           }
-        }}
-        onCreateFolder={handleCreateFolder}
-      />
+          metaSummary={
+            itemMode === 'meta'
+              ? {
+                  modCount: metaSelectedMods.length,
+                  weightedCount: metaCounts.weightedCount,
+                  notCount: metaCounts.notCount,
+                  slotCount: metaGearScopeCategories.length,
+                  defenseSummary: formatDefenseBasesSummary(metaDefenseBases, '/'),
+                }
+              : null
+          }
+          folders={folders}
+          category={
+            presetModalState?.mode === 'edit' && presetModalState.preset
+              ? database.categories.find((c) => c.id === presetModalState.preset!.categoryId) ??
+                activeCategory
+              : itemMode === 'unique'
+                ? uniqueActiveCategory
+                : activeCategory
+          }
+          defenseSubtype={defenseSubtype}
+          baseType={itemMode === 'unique' ? activeUniqueBaseType : baseType}
+          maxIlvl={itemMode === 'meta' ? metaMaxIlvl : maxIlvl}
+          selectedCount={
+            itemMode === 'meta'
+              ? metaSelectedMods.length
+              : itemMode === 'unique'
+                ? selectedUniqueStats.length
+                : resolvedSelectedMods.length
+          }
+          onClose={() => setPresetModalState(null)}
+          onSave={(name, folderId, note) => {
+            if (presetModalState?.mode === 'edit' && presetModalState.preset) {
+              handleEditPresetSave(presetModalState.preset.id, name, folderId, note);
+            } else if (presetModalState?.mode === 'overwrite' && presetModalState.preset) {
+              handleOverwritePresetSave(presetModalState.preset.id, name, folderId, note);
+            } else {
+              handleSavePreset(name, folderId, note);
+            }
+          }}
+          onCreateFolder={handleCreateFolder}
+        />
+      </ErrorBoundary>
 
       <AddCustomModModal
         isOpen={addCustomModModalOpen}
@@ -4770,32 +4844,38 @@ export default function App() {
         onImportCustomMods={handleBulkImportCustomMods}
       />
 
-      <PasteItemModal
-        isOpen={pasteItemModalOpen}
-        initialText={pasteItemInitialText}
-        database={database}
-        customMods={customMods}
-        manualMappings={manualMappings}
-        activeCategory={activeCategory}
-        activeDefenseSubtype={defenseSubtype}
-        maxIlvl={maxIlvl}
-        vmaxOverrides={vmaxOverrides}
-        resolvedSelectedMods={resolvedSelectedMods}
-        countGroupMins={countGroupMins}
-        thresholdSettings={thresholdSettings}
-        thresholdCalc={thresholdCalc}
-        activeHolisticTarget={holisticTarget}
-        activeHolisticResult={holisticResult}
-        itemMode={itemMode === 'unique' ? 'unique' : 'rare'}
-        uniqueNameIndex={uniqueNameIndex}
-        statLookupIndex={statLookupIndex}
-        activeUnique={selectedUnique}
-        activeUniqueSelectedStats={selectedUniqueStats}
-        activeUniqueDeltaCalc={uniqueDeltaCalc}
-        onClose={() => setPasteItemModalOpen(false)}
-        onApplyLoadPlan={handleApplyPastedItem}
-        onApplyUniqueLoadPlan={handleApplyUniqueLoadPlan}
-      />
+      <ErrorBoundary
+        variant="modal"
+        title="Paste Item Modal Error"
+        onResetView={() => setPasteItemModalOpen(false)}
+      >
+        <PasteItemModal
+          isOpen={pasteItemModalOpen}
+          initialText={pasteItemInitialText}
+          database={database}
+          customMods={customMods}
+          manualMappings={manualMappings}
+          activeCategory={activeCategory}
+          activeDefenseSubtype={defenseSubtype}
+          maxIlvl={maxIlvl}
+          vmaxOverrides={vmaxOverrides}
+          resolvedSelectedMods={resolvedSelectedMods}
+          countGroupMins={countGroupMins}
+          thresholdSettings={thresholdSettings}
+          thresholdCalc={thresholdCalc}
+          activeHolisticTarget={holisticTarget}
+          activeHolisticResult={holisticResult}
+          itemMode={itemMode === 'unique' ? 'unique' : 'rare'}
+          uniqueNameIndex={uniqueNameIndex}
+          statLookupIndex={statLookupIndex}
+          activeUnique={selectedUnique}
+          activeUniqueSelectedStats={selectedUniqueStats}
+          activeUniqueDeltaCalc={uniqueDeltaCalc}
+          onClose={() => setPasteItemModalOpen(false)}
+          onApplyLoadPlan={handleApplyPastedItem}
+          onApplyUniqueLoadPlan={handleApplyUniqueLoadPlan}
+        />
+      </ErrorBoundary>
     </div>
   );
 }

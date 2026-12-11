@@ -757,9 +757,10 @@ export function loadLeagueState(): StoredLeagueState {
 
 export function saveLeagueState(state: StoredLeagueState): void {
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(LEAGUES_STATE_KEY, JSON.stringify(state));
   } catch {
-    // Ignore storage quota issues
+    // Ignore storage quota or SecurityError issues cleanly
   }
 }
 

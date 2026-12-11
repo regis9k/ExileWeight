@@ -967,7 +967,11 @@ function evalSingleDefenceAtScale(
   incVal: number,
   scale: number
 ): number {
-  return Math.floor((baseVal + flatVal * scale) * (1 + (incVal * scale) / 100) * 1.2);
+  const safeBase = Number.isFinite(baseVal) && baseVal > 0 ? baseVal : 0;
+  const safeFlat = Number.isFinite(flatVal) && flatVal > 0 ? flatVal : 0;
+  const safeInc = Number.isFinite(incVal) && incVal > 0 ? incVal : 0;
+  const safeScale = Number.isFinite(scale) ? Math.max(0, scale) : 0;
+  return Math.floor((safeBase + safeFlat * safeScale) * (1 + (safeInc * safeScale) / 100) * 1.2);
 }
 
 function solveRollQualityRatio(
@@ -1149,7 +1153,13 @@ export function calculateHolisticTarget(
     };
   }
 
-  const effectiveMode = adaptHolisticModeForContext(state.mode, categoryId, defenseSubtype, true);
+  const effectiveMode = adaptHolisticModeForContext(
+    state.mode,
+    categoryId,
+    defenseSubtype,
+    true,
+    categories
+  );
   if (effectiveMode === 'off') {
     return {
       isSupported,
@@ -1176,7 +1186,8 @@ export function calculateHolisticTarget(
     defenseSubtype,
     effectiveMode,
     maxIlvl,
-    true
+    true,
+    categories
   );
 
   const budget = computeLocalSlotBudget({
@@ -1200,7 +1211,8 @@ export function calculateHolisticTarget(
           defenseSubtype,
           effectiveMode,
           maxIlvl,
-          false
+          false,
+          categories
         )
       : tentativeLocalModIds;
 
@@ -1208,8 +1220,9 @@ export function calculateHolisticTarget(
     .filter((cfg) => resolveModConstraintMode(cfg).mode !== 'not' && localModIds.has(cfg.modId))
     .map((cfg) => cfg.modId);
 
-  const pct = Math.max(0, Math.min(100, state.perfectionPct));
-  const P = budget.effectivePrefixBudget;
+  const rawPct = Number.isFinite(state.perfectionPct) ? state.perfectionPct : 0;
+  const pct = Math.max(0, Math.min(100, rawPct));
+  const P = Math.max(0, Math.min(3, Number.isFinite(budget.effectivePrefixBudget) ? budget.effectivePrefixBudget : 0));
 
   if (kind === 'defence') {
     return computeDefenceHolistic({

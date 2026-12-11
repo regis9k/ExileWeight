@@ -11,12 +11,14 @@ import {
   Download,
   ExternalLink,
   FileSearch,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  CategorySlugOverrides,
   DatabaseSourceKey,
   DatabaseUpdateDiff,
   ManualStatMappings,
@@ -29,6 +31,11 @@ import {
 } from '../utils/databaseAutoUpdater';
 import { resolveTradeCategorySlug } from '../data/categories';
 import { loadDatabaseFromIndexedDB } from '../utils/indexedDb';
+import {
+  OFFICIAL_TRADE_FILTERS_URL,
+  detectOfficialTradeJsonKind,
+  parseManualTradeFiltersJson,
+} from '../utils/manualTradeImport';
 import {
   StatLookupIndex,
   buildUnverifiedAmbiguousAudit,
@@ -54,6 +61,8 @@ interface UpdateDatabaseModalProps {
   database: ModDatabase;
   statIndex: StatLookupIndex;
   manualMappings: ManualStatMappings;
+  categorySlugOverrides?: CategorySlugOverrides;
+  onSaveCategorySlugOverride?: (categoryId: string, slug: string | null) => void;
   onClose: () => void;
   onDatabaseUpdated: (newDb: ModDatabase, diff?: DatabaseUpdateDiff) => Promise<void>;
   onLeaguesUpdated?: (leagues: string[], sourceLabel: string) => void;
@@ -87,6 +96,8 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
   database,
   statIndex,
   manualMappings,
+  categorySlugOverrides = {},
+  onSaveCategorySlugOverride,
   onClose,
   onDatabaseUpdated,
   onLeaguesUpdated,
@@ -110,11 +121,21 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
   const [confirmingResetOverrides, setConfirmingResetOverrides] = useState(false);
   const [isResettingOverrides, setIsResettingOverrides] = useState(false);
 
-  // Plan B Manual Fallback Trade Stats Import state
+  // Plan B Manual Fallback Trade Stats / Auto-Detect Import state
   const [manualStatsText, setManualStatsText] = useState('');
   const [isProcessingManual, setIsProcessingManual] = useState(false);
   const [manualFeedback, setManualFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Manual Trade Filters JSON paste fallback state (Category Slugs)
+  const [filtersPasteOpen, setFiltersPasteOpen] = useState(false);
+  const [manualFiltersText, setManualFiltersText] = useState('');
+  const [isProcessingFilters, setIsProcessingFilters] = useState(false);
+  const [manualFiltersFeedback, setManualFiltersFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const filtersFileInputRef = useRef<HTMLInputElement>(null);
 
   // Manual Leagues JSON paste fallback state
   const [leaguesPasteOpen, setLeaguesPasteOpen] = useState(false);
@@ -124,7 +145,12 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
     message: string;
   } | null>(null);
 
+  // Inline category slug override editor in Diagnostics
+  const [editingSlugCatId, setEditingSlugCatId] = useState<string | null>(null);
+  const [draftSlugValue, setDraftSlugValue] = useState('');
+
   const manualOverrideCount = Object.keys(manualMappings).length;
+  const slugOverrideCount = Object.keys(categorySlugOverrides).length;
 
   const ambiguousAuditEntries = useMemo(() => {
     if (!isOpen) return [];
@@ -222,32 +248,117 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
     }
   };
 
+  const applyManualTradeFiltersJson = async (rawText: string): Promise<string> => {
+    const parsedCategories = parseManualTradeFiltersJson(rawText);
+    const storedDb = await loadDatabaseFromIndexedDB();
+    const targetDb = storedDb ?? database;
+    const nowIso = new Date().toISOString();
+
+    const updatedCategories = targetDb.categories.map((cat) => ({
+      ...cat,
+      tradeCategorySlug: resolveTradeCategorySlug(
+        { ...cat, tradeCategorySlug: undefined },
+        parsedCategories
+      ),
+    }));
+
+    const nextDiagnostics: RepoeFilesDiagnostics | undefined = targetDb.repoeDiagnostics
+      ? {
+          ...targetDb.repoeDiagnostics,
+          tradeCategoriesCount: parsedCategories.length,
+          tradeCategoriesSource: 'Manual Official Trade Filters JSON',
+        }
+      : undefined;
+
+    const updatedDb: ModDatabase = {
+      ...targetDb,
+      updatedAt: nowIso,
+      categories: updatedCategories,
+      tradeCategories: parsedCategories,
+      sourceTimestamps: {
+        ...(targetDb.sourceTimestamps ?? {}),
+        tradeFilters: nowIso,
+      },
+      ...(nextDiagnostics ? { repoeDiagnostics: nextDiagnostics } : {}),
+    };
+
+    await onDatabaseUpdated(updatedDb);
+    if (nextDiagnostics) {
+      setDiagnostics(nextDiagnostics);
+    }
+
+    return `Synced ${parsedCategories.length} live PoE 2 Trade category slugs and re-resolved all ${updatedCategories.length} equipment categories.`;
+  };
+
   const handleProcessManualStats = async () => {
     setManualFeedback(null);
     if (!manualStatsText.trim()) {
       setManualFeedback({
         type: 'error',
-        message: 'Paste the raw JSON from pathofexile.com/api/trade2/data/stats or upload a .json file first.',
+        message: 'Paste raw JSON from official PoE 2 Trade API (stats, filters, or leagues) or upload a .json file first.',
       });
       return;
     }
 
     setIsProcessingManual(true);
     try {
+      const detected = detectOfficialTradeJsonKind(manualStatsText);
+
+      // Auto-route official `/api/trade2/data/filters` JSON
+      if (detected.kind === 'filters') {
+        const msg = await applyManualTradeFiltersJson(manualStatsText);
+        setManualFeedback({
+          type: 'success',
+          message: `Auto-detected Trade Filters JSON: ${msg}`,
+        });
+        setManualStatsText('');
+        return;
+      }
+
+      // Auto-route official `/api/trade2/data/leagues` JSON
+      if (detected.kind === 'leagues') {
+        const parsedLeagues = parseLeaguesPayload(manualStatsText);
+        if (parsedLeagues.length === 0) {
+          throw new Error('No trade leagues found in the pasted JSON (SSF leagues are filtered out).');
+        }
+        onLeaguesUpdated?.(parsedLeagues, 'Manual Official Trade API Import');
+        const storedDb = await loadDatabaseFromIndexedDB();
+        const targetDb = storedDb ?? database;
+        const nowIso = new Date().toISOString();
+        await onDatabaseUpdated({
+          ...targetDb,
+          sourceTimestamps: {
+            ...(targetDb.sourceTimestamps ?? {}),
+            leagues: nowIso,
+          },
+        });
+        setManualFeedback({
+          type: 'success',
+          message: `Auto-detected Trade Leagues JSON: imported ${parsedLeagues.length} PoE 2 trade leagues (${parsedLeagues.join(', ')}).`,
+        });
+        setManualStatsText('');
+        return;
+      }
+
+      // Default: parse official Trade Stats JSON (or NDJSON)
       const parsed = parseTradeStatsJson(manualStatsText);
-      // Always load the latest full RePoE database from IndexedDB so Plan B re-maps the full dataset
       const storedDb = await loadDatabaseFromIndexedDB();
       const targetDb = storedDb ?? database;
       const remapped = remapAllCategoryMods(targetDb.modsByCategory, parsed.entries, manualMappings);
+      const nowIso = new Date().toISOString();
 
       const updatedDb: ModDatabase = {
         ...targetDb,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
         tradeStatsSource: 'Manual Official Trade API Import',
         tradeStats: parsed.entries,
         modsByCategory: remapped.modsByCategory,
         emptyPrefixStatId: parsed.emptyPrefixStatId ?? targetDb.emptyPrefixStatId,
         emptySuffixStatId: parsed.emptySuffixStatId ?? targetDb.emptySuffixStatId,
+        sourceTimestamps: {
+          ...(targetDb.sourceTimestamps ?? {}),
+          tradeStats: nowIso,
+        },
       };
 
       await onDatabaseUpdated(updatedDb);
@@ -264,7 +375,7 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
         message:
           err instanceof Error
             ? err.message
-            : 'Could not parse the pasted Trade stats JSON.',
+            : 'Could not parse the pasted Trade JSON.',
       });
     } finally {
       setIsProcessingManual(false);
@@ -288,7 +399,55 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
     e.target.value = '';
   };
 
-  const handleImportManualLeagues = () => {
+  const handleProcessManualFilters = async () => {
+    setManualFiltersFeedback(null);
+    if (!manualFiltersText.trim()) {
+      setManualFiltersFeedback({
+        type: 'error',
+        message: 'Paste raw JSON from pathofexile.com/api/trade2/data/filters or upload a .json file first.',
+      });
+      return;
+    }
+
+    setIsProcessingFilters(true);
+    try {
+      const msg = await applyManualTradeFiltersJson(manualFiltersText);
+      setManualFiltersFeedback({ type: 'success', message: msg });
+      setManualFiltersText('');
+    } catch (err) {
+      setManualFiltersFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Could not parse the pasted Trade filters JSON.',
+      });
+    } finally {
+      setIsProcessingFilters(false);
+    }
+  };
+
+  const handleFiltersFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setManualFiltersText(reader.result);
+        setManualFiltersFeedback(null);
+      }
+    };
+    reader.onerror = () => {
+      setManualFiltersFeedback({
+        type: 'error',
+        message: 'Failed to read the selected Trade filters JSON file.',
+      });
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleImportManualLeagues = async () => {
     setManualLeaguesFeedback(null);
     if (!manualLeaguesText.trim()) {
       setManualLeaguesFeedback({
@@ -307,6 +466,15 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
         return;
       }
       onLeaguesUpdated?.(parsed, 'Manual Official Trade API Import');
+      const storedDb = await loadDatabaseFromIndexedDB();
+      const targetDb = storedDb ?? database;
+      await onDatabaseUpdated({
+        ...targetDb,
+        sourceTimestamps: {
+          ...(targetDb.sourceTimestamps ?? {}),
+          leagues: new Date().toISOString(),
+        },
+      });
       setManualLeaguesFeedback({
         type: 'success',
         message: `Imported ${parsed.length} PoE 2 trade leagues: ${parsed.join(', ')}.`,
@@ -318,6 +486,13 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
         message: err instanceof Error ? err.message : 'Failed to parse pasted leagues JSON.',
       });
     }
+  };
+
+  const commitCategorySlugOverride = (categoryId: string) => {
+    const clean = draftSlugValue.trim();
+    onSaveCategorySlugOverride?.(categoryId, clean || null);
+    setEditingSlugCatId(null);
+    setDraftSlugValue('');
   };
 
   const totalIndexedMods = Object.values(database.modsByCategory).reduce(
@@ -685,16 +860,28 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                                 (+{dynamicCategoriesCount} dynamic)
                               </span>
                             )}
+                            {slugOverrideCount > 0 && (
+                              <span className="ml-1.5 text-[#fbbf24]">
+                                · {slugOverrideCount} custom slug{slugOverrideCount === 1 ? '' : 's'}
+                              </span>
+                            )}
                           </span>
                         </div>
-                        <div className="font-mono text-[10px] text-[#9c9990] bg-[#121219] border border-[#242432] rounded px-2 py-1.5 max-h-32 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5">
+                        <div className="font-mono text-[10px] text-[#9c9990] bg-[#121219] border border-[#242432] rounded px-2 py-1.5 max-h-36 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5">
                           {database.categories.map((cat) => {
-                            const slug = resolveTradeCategorySlug(cat, database.tradeCategories);
+                            const slug = resolveTradeCategorySlug(
+                              cat,
+                              database.tradeCategories,
+                              categorySlugOverrides
+                            );
+                            const isOverridden = Boolean(categorySlugOverrides[cat.id]);
                             const modsCnt = database.modsByCategory[cat.id]?.length ?? 0;
+                            const isEditing = editingSlugCatId === cat.id;
+
                             return (
                               <div
                                 key={cat.id}
-                                className="flex items-center justify-between gap-1.5 leading-snug"
+                                className="flex items-center justify-between gap-1.5 leading-snug min-h-[20px]"
                               >
                                 <span className="truncate text-[#e6e3da]">
                                   {cat.label}
@@ -704,9 +891,92 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                                     </span>
                                   )}
                                 </span>
-                                <span className="text-[#7c7971] shrink-0">
-                                  {slug} · {modsCnt}m
-                                </span>
+
+                                {isEditing ? (
+                                  <span className="inline-flex items-center gap-0.5 shrink-0">
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      data-testid={`edit-slug-input-${cat.id}`}
+                                      aria-label={`Override Trade slug for ${cat.label}`}
+                                      value={draftSlugValue}
+                                      onChange={(e) => setDraftSlugValue(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          commitCategorySlugOverride(cat.id);
+                                        } else if (e.key === 'Escape') {
+                                          e.preventDefault();
+                                          setEditingSlugCatId(null);
+                                          setDraftSlugValue('');
+                                        }
+                                      }}
+                                      placeholder={resolveTradeCategorySlug(cat, database.tradeCategories)}
+                                      className="w-28 px-1 py-0 h-5 text-[10px] font-mono rounded bg-[#0a0a0e] border border-[#c89b3c] text-[#f5f3ec] focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => commitCategorySlugOverride(cat.id)}
+                                      aria-label={`Save Trade slug for ${cat.label}`}
+                                      title="Save Trade category slug override"
+                                      className="p-0.5 rounded text-[#34d399] hover:bg-[#143026] cursor-pointer"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingSlugCatId(null);
+                                        setDraftSlugValue('');
+                                      }}
+                                      aria-label={`Cancel Trade slug edit for ${cat.label}`}
+                                      title="Cancel"
+                                      className="p-0.5 rounded text-[#9c9990] hover:text-[#ecebe6] cursor-pointer"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 shrink-0">
+                                    <span
+                                      className={isOverridden ? 'text-[#fbbf24]' : 'text-[#7c7971]'}
+                                      title={
+                                        isOverridden
+                                          ? `Custom Trade slug override (default: ${resolveTradeCategorySlug(cat, database.tradeCategories)})`
+                                          : `Resolved Trade category slug: ${slug}`
+                                      }
+                                    >
+                                      {slug} · {modsCnt}m
+                                    </span>
+                                    {onSaveCategorySlugOverride && (
+                                      <button
+                                        type="button"
+                                        data-testid={`edit-slug-btn-${cat.id}`}
+                                        onClick={() => {
+                                          setEditingSlugCatId(cat.id);
+                                          setDraftSlugValue(slug);
+                                        }}
+                                        aria-label={`Edit Trade slug for ${cat.label}`}
+                                        title={`Edit Trade category slug for ${cat.label}`}
+                                        className="p-0.5 rounded text-[#66645e] hover:text-[#e0b455] transition-colors cursor-pointer"
+                                      >
+                                        <Pencil className="w-2.5 h-2.5" />
+                                      </button>
+                                    )}
+                                    {isOverridden && onSaveCategorySlugOverride && (
+                                      <button
+                                        type="button"
+                                        data-testid={`reset-slug-btn-${cat.id}`}
+                                        onClick={() => onSaveCategorySlugOverride(cat.id, null)}
+                                        aria-label={`Reset Trade slug override for ${cat.label}`}
+                                        title="Reset to auto-resolved Trade slug"
+                                        className="p-0.5 rounded text-[#9c9990] hover:text-[#f87171] transition-colors cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-2.5 h-2.5" />
+                                      </button>
+                                    )}
+                                  </span>
+                                )}
                               </div>
                             );
                           })}
@@ -1008,13 +1278,14 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[#ecebe6]">
-                  2. Manual / Fallback Trade Stats Import (Patch-Proof Plan B)
+                  2. Manual / Fallback Trade JSON Import (Patch-Proof Plan B)
                 </h3>
                 <p className="text-xs text-[#9c9990] mt-0.5">
-                  Official PoE Trade API blocks browser CORS. Open the stats endpoint, press{' '}
+                  Official PoE Trade API blocks browser CORS. Open any endpoint (<code className="font-mono">stats</code>,{' '}
+                  <code className="font-mono">filters</code>, or <code className="font-mono">leagues</code>), press{' '}
                   <kbd className="px-1 py-0.5 rounded bg-[#1d1d26] border border-[#303040] font-mono text-[10px]">Ctrl+A</kbd>,{' '}
                   <kbd className="px-1 py-0.5 rounded bg-[#1d1d26] border border-[#303040] font-mono text-[10px]">Ctrl+C</kbd>,
-                  and paste below — or upload a saved <code className="font-mono">.json</code> file.
+                  and paste below (auto-detected) — or upload a saved <code className="font-mono">.json</code> file.
                 </p>
               </div>
             </div>
@@ -1049,14 +1320,14 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
 
             <div>
               <label htmlFor="manual-trade-stats-textarea" className="sr-only">
-                Paste Official PoE 2 Trade Stats JSON
+                Paste Official PoE 2 Trade Stats, Filters, or Leagues JSON
               </label>
               <textarea
                 id="manual-trade-stats-textarea"
                 rows={5}
                 value={manualStatsText}
                 onChange={(e) => setManualStatsText(e.target.value)}
-                placeholder='Paste raw JSON from https://www.pathofexile.com/api/trade2/data/stats here... e.g. {"result":[{"id":"explicit","entries":[...]}]}'
+                placeholder='Paste raw JSON from /api/trade2/data/stats, /filters, or /leagues (auto-detected)...'
                 className="w-full p-2.5 text-xs font-mono rounded bg-[#0c0c10] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5e5c56] focus:border-[#c89b3c] focus:outline-none"
               />
             </div>
@@ -1095,6 +1366,108 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                 <span>{manualFeedback.message}</span>
               </div>
             )}
+
+            {/* Collapsible Patch-Proof Trade Filters JSON Fallback (Category Slugs) */}
+            <div className="pt-2 border-t border-[#20202b]">
+              <button
+                type="button"
+                data-testid="toggle-manual-filters-fallback"
+                onClick={() => setFiltersPasteOpen((prev) => !prev)}
+                aria-expanded={filtersPasteOpen}
+                className="flex items-center gap-1.5 text-xs text-[#b7b4aa] hover:text-[#e5d8b8] cursor-pointer"
+              >
+                {filtersPasteOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#c89b3c]" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-[#c89b3c]" />
+                )}
+                <span>Manual PoE 2 Trade Filters JSON Fallback (Category Slugs)</span>
+              </button>
+
+              {filtersPasteOpen && (
+                <div
+                  data-testid="manual-filters-fallback-panel"
+                  className="mt-2.5 space-y-2.5 rounded-md bg-[#0e0e13] border border-[#22222c] p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-[#9c9990]">
+                      Sync exact live category slugs (e.g. Patch 1.0 Traps) from official <code className="font-mono">/api/trade2/data/filters</code> JSON.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={OFFICIAL_TRADE_FILTERS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-[#e0b455] hover:underline whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open Official PoE 2 Trade Filters JSON</span>
+                      </a>
+                      <input
+                        ref={filtersFileInputRef}
+                        type="file"
+                        accept=".json,application/json,text/plain"
+                        onChange={handleFiltersFileUpload}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => filtersFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-[#1a1a23] border border-[#2f2f3c] text-[#d4d1c8] hover:bg-[#232330] cursor-pointer whitespace-nowrap"
+                      >
+                        <Upload className="w-3 h-3" />
+                        <span>Upload .json</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    rows={3}
+                    data-testid="manual-trade-filters-textarea"
+                    value={manualFiltersText}
+                    onChange={(e) => setManualFiltersText(e.target.value)}
+                    aria-label="Paste Official PoE 2 Trade Filters JSON"
+                    placeholder='Paste raw JSON from https://www.pathofexile.com/api/trade2/data/filters...'
+                    className="w-full p-2 text-xs font-mono rounded bg-[#0a0a0e] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5e5c56] focus:border-[#c89b3c] focus:outline-none"
+                  />
+
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      data-testid="manual-trade-filters-save-btn"
+                      disabled={isProcessingFilters}
+                      onClick={handleProcessManualFilters}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-[#262633] border border-[#c89b3c]/60 text-[#f0e6cc] hover:bg-[#c89b3c] hover:text-[#0c0c0e] disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{isProcessingFilters ? 'Processing...' : 'Process & Save'}</span>
+                    </button>
+                    {manualFiltersText.length > 0 && (
+                      <span className="text-[11px] font-mono text-[#9c9990]">
+                        {(manualFiltersText.length / 1024).toFixed(1)} KB pasted
+                      </span>
+                    )}
+                  </div>
+
+                  {manualFiltersFeedback && (
+                    <div
+                      className={`rounded p-2 text-xs flex items-start gap-2 border ${
+                        manualFiltersFeedback.type === 'success'
+                          ? 'bg-[#11261e] border-[#245943] text-[#bbf7d0]'
+                          : 'bg-[#2a1414] border-[#6e2b2b] text-[#fecaca]'
+                      }`}
+                    >
+                      {manualFiltersFeedback.type === 'success' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#34d399]" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#f87171]" />
+                      )}
+                      <span>{manualFiltersFeedback.message}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             {/* Collapsible Patch-Proof Leagues JSON Paste Fallback */}
             <div className="pt-2 border-t border-[#20202b]">

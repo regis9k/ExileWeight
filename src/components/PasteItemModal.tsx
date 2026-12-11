@@ -31,6 +31,7 @@ import {
 } from '../types/poe2';
 import { HolisticCalculationResult } from '../utils/holisticEngine';
 import { getCountGroupStyle } from '../utils/modConstraintMode';
+import { parseLocaleDecimal } from '../utils/numberInput';
 import {
   HolisticUpgradeOffset,
   IgnoredLineReason,
@@ -249,8 +250,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
         uniqueUpgradeOffset
       );
     }
-    const parsedNum = Number(uniqueCustomTargetInput);
-    if (uniqueCustomTargetInput.trim() !== '' && Number.isFinite(parsedNum)) {
+    const parsedNum = parseLocaleDecimal(uniqueCustomTargetInput);
+    if (parsedNum !== null && Number.isFinite(parsedNum)) {
       return Math.max(0, Math.min(100, Math.round(parsedNum)));
     }
     return computeUniqueUpgradeTargetPct(
@@ -361,8 +362,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   };
 
   const handleEvalMultChange = (modId: string, rawValue: string) => {
-    const parsedNum = Number(rawValue);
-    const numeric = rawValue.trim() === '' || !Number.isFinite(parsedNum) ? 0 : Math.max(0, parsedNum);
+    const parsedNum = parseLocaleDecimal(rawValue);
+    const numeric = parsedNum === null ? 0 : Math.max(0, parsedNum);
     setEvalRowOverrides((prev) => ({
       ...prev,
       [modId]: { ...prev[modId], multiplier: numeric, rawMultiplier: rawValue },
@@ -377,8 +378,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   };
 
   const handleLoadMultChange = (modId: string, rawValue: string) => {
-    const parsedNum = Number(rawValue);
-    const numeric = rawValue.trim() === '' || !Number.isFinite(parsedNum) ? 0 : Math.max(0, parsedNum);
+    const parsedNum = parseLocaleDecimal(rawValue);
+    const numeric = parsedNum === null ? 0 : Math.max(0, parsedNum);
     setLoadRowOverrides((prev) => ({
       ...prev,
       [modId]: { ...prev[modId], multiplier: numeric, rawMultiplier: rawValue },
@@ -403,8 +404,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   };
 
   const handleChangeUniqueLoadMult = (statLineId: string, rawValue: string) => {
-    const parsedNum = Number(rawValue);
-    const numeric = rawValue.trim() === '' || !Number.isFinite(parsedNum) ? 0 : Math.max(0, parsedNum);
+    const parsedNum = parseLocaleDecimal(rawValue);
+    const numeric = parsedNum === null ? 0 : Math.max(0, parsedNum);
     setUniqueLoadOverrides((prev) => ({
       ...prev,
       [statLineId]: { ...prev[statLineId], multiplier: numeric, rawMultiplier: rawValue },

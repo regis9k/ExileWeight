@@ -1,5 +1,6 @@
 import {
   BackupPayload,
+  CategorySlugOverrides,
   ConcreteDefenseSubtype,
   CustomEssenceMod,
   ManualStatMappings,
@@ -38,9 +39,56 @@ const PRESETS_KEY = 'exileweight_presets_v1';
 const MANUAL_MAPPINGS_KEY = 'exileweight_manual_mappings_v1';
 const CUSTOM_MODS_KEY = 'exileweight_custom_mods_v1';
 const VMAX_OVERRIDES_KEY = 'exileweight_vmax_overrides_v1';
+const CATEGORY_SLUG_OVERRIDES_KEY = 'exileweight_category_slug_overrides_v1';
 const LEAGUE_KEY = 'exileweight_league_v1';
 const SOURCE_URLS_KEY = 'exileweight_source_urls_v1';
 export const WELCOME_DISMISSED_KEY = 'exileweight_welcome_dismissed_v1';
+
+type StorageWarningListener = (message: string) => void;
+const storageWarningListeners = new Set<StorageWarningListener>();
+
+export function subscribeStorageWarnings(listener: StorageWarningListener): () => void {
+  storageWarningListeners.add(listener);
+  return () => {
+    storageWarningListeners.delete(listener);
+  };
+}
+
+export function emitStorageWarning(message: string): void {
+  for (const listener of storageWarningListeners) {
+    try {
+      listener(message);
+    } catch {
+      // Never allow listener errors to break storage calls
+    }
+  }
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number; message?: string };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014 ||
+    (typeof e.message === 'string' && /quota/i.test(e.message))
+  );
+}
+
+function getStorageSafe(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Blocked storage (e.g. private browsing / SecurityError)
+  }
+  return null;
+}
 
 export const DEFAULT_REPOE_URL = 'https://repoe-fork.github.io/poe2/';
 export const DEFAULT_TRADE_STATS_MIRROR_URL =
@@ -404,19 +452,41 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
 
 function safeReadJson<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key);
+    const storage = getStorageSafe();
+    if (!storage) return fallback;
+    const raw = storage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw);
+    return parsed === null || parsed === undefined ? fallback : (parsed as T);
   } catch {
     return fallback;
   }
 }
 
-function safeWriteJson(key: string, value: unknown): void {
+function safeWriteJson(key: string, value: unknown, critical = true): boolean {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota issues for non-critical settings
+    const storage = getStorageSafe();
+    if (!storage) {
+      if (critical) {
+        emitStorageWarning(
+          'Browser localStorage is unavailable (private browsing or blocked storage). Export a .json backup to preserve your presets.'
+        );
+      }
+      return false;
+    }
+    storage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      emitStorageWarning(
+        'Browser storage quota exceeded — recent changes could not be saved locally. Export a .json backup or remove unused presets.'
+      );
+    } else if (critical) {
+      emitStorageWarning(
+        'Browser storage blocked this save. Export a .json backup to keep your presets safe.'
+      );
+    }
+    return false;
   }
 }
 
@@ -604,8 +674,25 @@ export function savePresets(presets: SavedPreset[]): void {
 }
 
 export function loadManualMappings(): ManualStatMappings {
-  const stored = safeReadJson<ManualStatMappings>(MANUAL_MAPPINGS_KEY, {});
-  return stored && typeof stored === 'object' ? stored : {};
+  const stored = safeReadJson<unknown>(MANUAL_MAPPINGS_KEY, {});
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+  const clean: ManualStatMappings = {};
+  for (const [k, v] of Object.entries(stored as Record<string, unknown>)) {
+    if (
+      v &&
+      typeof v === 'object' &&
+      !Array.isArray(v) &&
+      typeof (v as { statId?: unknown }).statId === 'string' &&
+      (v as { statId: string }).statId.trim().length > 0
+    ) {
+      const rec = v as { statId: string; statText?: unknown };
+      clean[k] = {
+        statId: rec.statId.trim(),
+        statText: typeof rec.statText === 'string' ? rec.statText : rec.statId.trim(),
+      };
+    }
+  }
+  return clean;
 }
 
 export function saveManualMappings(mappings: ManualStatMappings): void {
@@ -618,19 +705,29 @@ export function saveManualMappings(mappings: ManualStatMappings): void {
  */
 export function clearAllManualMappings(): void {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(MANUAL_MAPPINGS_KEY);
-    } else if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      globalThis.localStorage.removeItem(MANUAL_MAPPINGS_KEY);
-    }
+    const storage = getStorageSafe();
+    storage?.removeItem(MANUAL_MAPPINGS_KEY);
   } catch {
     // Ignore storage errors in restricted contexts
   }
 }
 
 export function loadCustomMods(): CustomEssenceMod[] {
-  const stored = safeReadJson<CustomEssenceMod[]>(CUSTOM_MODS_KEY, []);
-  return Array.isArray(stored) ? stored : [];
+  const stored = safeReadJson<unknown>(CUSTOM_MODS_KEY, []);
+  if (!Array.isArray(stored)) return [];
+  return stored.filter(
+    (m): m is CustomEssenceMod =>
+      Boolean(m) &&
+      typeof m === 'object' &&
+      !Array.isArray(m) &&
+      typeof (m as CustomEssenceMod).id === 'string' &&
+      typeof (m as CustomEssenceMod).categoryId === 'string' &&
+      typeof (m as CustomEssenceMod).tradeStatId === 'string' &&
+      typeof (m as CustomEssenceMod).tradeStatText === 'string' &&
+      typeof (m as CustomEssenceMod).maxRoll === 'number' &&
+      Number.isFinite((m as CustomEssenceMod).maxRoll) &&
+      (m as CustomEssenceMod).maxRoll > 0
+  );
 }
 
 export function saveCustomMods(customMods: CustomEssenceMod[]): void {
@@ -638,12 +735,51 @@ export function saveCustomMods(customMods: CustomEssenceMod[]): void {
 }
 
 export function loadVmaxOverrides(): VmaxOverrides {
-  const stored = safeReadJson<VmaxOverrides>(VMAX_OVERRIDES_KEY, {});
-  return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  const stored = safeReadJson<unknown>(VMAX_OVERRIDES_KEY, {});
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+  const clean: VmaxOverrides = {};
+  for (const [k, v] of Object.entries(stored as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      clean[k] = v;
+    }
+  }
+  return clean;
 }
 
 export function saveVmaxOverrides(overrides: VmaxOverrides): void {
   safeWriteJson(VMAX_OVERRIDES_KEY, overrides);
+}
+
+export function loadCategorySlugOverrides(): CategorySlugOverrides {
+  const stored = safeReadJson<unknown>(CATEGORY_SLUG_OVERRIDES_KEY, {});
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+  const clean: CategorySlugOverrides = {};
+  for (const [k, v] of Object.entries(stored as Record<string, unknown>)) {
+    if (typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim()) {
+      clean[k.trim()] = v.trim();
+    }
+  }
+  return clean;
+}
+
+export function saveCategorySlugOverrides(overrides: CategorySlugOverrides): void {
+  safeWriteJson(CATEGORY_SLUG_OVERRIDES_KEY, overrides);
+}
+
+/**
+ * Reads user presets, folders, manual mappings, custom mods, Vmax overrides, and category slug overrides
+ * directly from raw `localStorage` so Emergency Backup in ErrorBoundary works even if React state crashed.
+ */
+export function buildEmergencyBackupJsonFromLocalStorage(): string {
+  const payload = createBackupPayload(
+    loadFolders(),
+    loadPresets(),
+    loadManualMappings(),
+    loadCustomMods(),
+    loadVmaxOverrides(),
+    loadCategorySlugOverrides()
+  );
+  return JSON.stringify(payload, null, 2);
 }
 
 /**
@@ -790,7 +926,8 @@ export function createBackupPayload(
   presets: SavedPreset[],
   manualMappings: ManualStatMappings,
   customMods: CustomEssenceMod[] = [],
-  vmaxOverrides: VmaxOverrides = {}
+  vmaxOverrides: VmaxOverrides = {},
+  categorySlugOverrides: CategorySlugOverrides = {}
 ): BackupPayload {
   return {
     schemaVersion: 3,
@@ -800,6 +937,7 @@ export function createBackupPayload(
     manualMappings,
     customMods,
     vmaxOverrides,
+    ...(Object.keys(categorySlugOverrides).length > 0 ? { categorySlugOverrides } : {}),
   };
 }
 
@@ -832,6 +970,7 @@ export function parseBackupJson(rawText: string): BackupPayload {
           typeof m.tradeStatId === 'string' &&
           typeof m.tradeStatText === 'string' &&
           typeof m.maxRoll === 'number' &&
+          Number.isFinite(m.maxRoll) &&
           m.maxRoll > 0
       )
     : [];
@@ -845,17 +984,33 @@ export function parseBackupJson(rawText: string): BackupPayload {
     }
   }
 
+  const validSlugOverrides: CategorySlugOverrides = {};
+  if (
+    candidate.categorySlugOverrides &&
+    typeof candidate.categorySlugOverrides === 'object' &&
+    !Array.isArray(candidate.categorySlugOverrides)
+  ) {
+    for (const [k, v] of Object.entries(candidate.categorySlugOverrides)) {
+      if (typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim()) {
+        validSlugOverrides[k.trim()] = v.trim();
+      }
+    }
+  }
+
   return {
     schemaVersion: typeof candidate.schemaVersion === 'number' ? candidate.schemaVersion : 1,
     exportedAt: typeof candidate.exportedAt === 'string' ? candidate.exportedAt : new Date().toISOString(),
     folders: normalizedFolders,
     presets: candidate.presets.map((preset, idx) => normalizeSavedPresetRecord(preset, idx)),
     manualMappings:
-      candidate.manualMappings && typeof candidate.manualMappings === 'object'
+      candidate.manualMappings && typeof candidate.manualMappings === 'object' && !Array.isArray(candidate.manualMappings)
         ? candidate.manualMappings
         : {},
     customMods: validCustomMods,
     vmaxOverrides: validVmaxOverrides,
+    ...(Object.keys(validSlugOverrides).length > 0
+      ? { categorySlugOverrides: validSlugOverrides }
+      : {}),
   };
 }
 
@@ -865,9 +1020,11 @@ export interface MergeBackupState {
   manualMappings: ManualStatMappings;
   customMods: CustomEssenceMod[];
   vmaxOverrides: VmaxOverrides;
+  categorySlugOverrides?: CategorySlugOverrides;
 }
 
 export interface MergeBackupResult extends MergeBackupState {
+  categorySlugOverrides: CategorySlugOverrides;
   addedFolderCount: number;
   addedPresetCount: number;
   addedCustomModCount: number;
@@ -999,12 +1156,19 @@ export function mergeImportedBackup(
     }
   }
 
+  // Merge category slug overrides (existing entries win on conflict)
+  const mergedSlugOverrides: CategorySlugOverrides = {
+    ...(imported.categorySlugOverrides ?? {}),
+    ...(existing.categorySlugOverrides ?? {}),
+  };
+
   return {
     folders: mergedFolders,
     presets: mergedPresets,
     manualMappings: mergedManualMappings,
     customMods: mergedCustomMods,
     vmaxOverrides: mergedVmaxOverrides,
+    categorySlugOverrides: mergedSlugOverrides,
     addedFolderCount: remappedImportedFolders.length,
     addedPresetCount: remappedImportedPresets.length,
     addedCustomModCount: addedCustomMods.length,

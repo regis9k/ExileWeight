@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Plus, Search, Sparkles, X } from 'lucide-react';
 import { CustomEssenceMod, ItemCategoryMeta, TradeStatEntry } from '../types/poe2';
+import { parseLocaleDecimal } from '../utils/numberInput';
 import { calculateFinalWeight, formatNumberCompact } from '../utils/weightCalculator';
 
 interface AddCustomModModalProps {
@@ -96,15 +97,15 @@ export const AddCustomModModal: React.FC<AddCustomModModalProps> = ({
 
   const computedVMax = (() => {
     if (isRangeMode) {
-      const a = Number(rangeMinInput);
-      const b = Number(rangeMaxInput);
-      if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0) {
+      const a = parseLocaleDecimal(rangeMinInput);
+      const b = parseLocaleDecimal(rangeMaxInput);
+      if (a !== null && b !== null && a > 0 && b > 0) {
         return Math.round(((a + b) / 2) * 100) / 100;
       }
       return 0;
     }
-    const v = Number(maxRollInput);
-    return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0;
+    const v = parseLocaleDecimal(maxRollInput);
+    return v !== null && v > 0 ? Math.round(v * 100) / 100 : 0;
   })();
 
   const previewWeight = computedVMax > 0 ? calculateFinalWeight(computedVMax, 1.0) : 0;
@@ -143,8 +144,8 @@ export const AddCustomModModal: React.FC<AddCustomModModalProps> = ({
       affixType,
       isRangeMod: isRangeMode,
       maxRoll: computedVMax,
-      rangeMin: isRangeMode ? Number(rangeMinInput) : undefined,
-      rangeMax: isRangeMode ? Number(rangeMaxInput) : undefined,
+      rangeMin: isRangeMode ? (parseLocaleDecimal(rangeMinInput) ?? undefined) : undefined,
+      rangeMax: isRangeMode ? (parseLocaleDecimal(rangeMaxInput) ?? undefined) : undefined,
       label: customLabel.trim() || 'Essence / Custom',
       createdAt: new Date().toISOString(),
     };

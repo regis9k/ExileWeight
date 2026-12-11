@@ -121,16 +121,16 @@ export function extractStatIndexTierSteps(
 export function evalAffixTierCurve(steps: TierStep[], u: number): number {
   const M = steps.length;
   if (M === 0) return 0;
-
-  if (u <= 0) return steps[0].max;
+  if (!Number.isFinite(u) || u <= 0) return steps[0].max;
   if (u >= M) return steps[M - 1].min;
 
-  const k = Math.floor(u) + 1; // 1..M
-  const pos = k - u; // in (0, 1]
+  const k = Math.min(M, Math.max(1, Math.floor(u) + 1)); // 1..M
+  const pos = Math.max(0, Math.min(1, k - u)); // in [0, 1]
   const bUpper = k === 1 ? steps[0].max : (steps[k - 2].min + steps[k - 1].max) / 2;
   const bLower = k === M ? steps[M - 1].min : (steps[k - 1].min + steps[k].max) / 2;
 
-  return bLower + pos * (bUpper - bLower);
+  const result = bLower + pos * (bUpper - bLower);
+  return Number.isFinite(result) ? result : 0;
 }
 
 /**
@@ -138,8 +138,9 @@ export function evalAffixTierCurve(steps: TierStep[], u: number): number {
  * descriptor without any `≈` prefix (e.g. `T1 (high, 100%)`, `T2 (mid, 50%)`, `T3 (low, 12%)`).
  */
 export function formatTierDescriptor(u: number, maxTier: number): string {
-  const safeMax = Math.max(1, Math.round(maxTier));
-  const clamped = Math.max(0, Math.min(safeMax, u));
+  const safeMax = Number.isFinite(maxTier) ? Math.max(1, Math.round(maxTier)) : 1;
+  const safeU = Number.isFinite(u) ? u : safeMax;
+  const clamped = Math.max(0, Math.min(safeMax, safeU));
 
   let k: number;
   let pct: number;
@@ -187,9 +188,22 @@ export function solveContinuousTier(params: {
   baseZeroValue?: number;
 }): ContinuousTierSolveResult {
   const { targetValue, evalAtTier, baseZeroValue } = params;
-  const maxTier = Math.max(1, Math.round(params.maxTier));
+  const maxTier = Number.isFinite(params.maxTier) ? Math.max(1, Math.round(params.maxTier)) : 1;
 
-  if (baseZeroValue !== undefined && targetValue <= baseZeroValue) {
+  if (!Number.isFinite(targetValue)) {
+    return {
+      isAtOrBelowBase: baseZeroValue !== undefined,
+      belowLowestTier: baseZeroValue === undefined,
+      tier: baseZeroValue !== undefined ? null : maxTier,
+      maxTier,
+      label: formatAverageTier(baseZeroValue !== undefined ? null : maxTier, maxTier, {
+        isAtOrBelowBase: baseZeroValue !== undefined,
+        belowLowestTier: baseZeroValue === undefined,
+      }),
+    };
+  }
+
+  if (baseZeroValue !== undefined && Number.isFinite(baseZeroValue) && targetValue <= baseZeroValue) {
     return {
       isAtOrBelowBase: true,
       belowLowestTier: false,
@@ -202,7 +216,20 @@ export function solveContinuousTier(params: {
   const valAtBest = evalAtTier(0);
   const valAtWorst = evalAtTier(maxTier);
 
-  if (baseZeroValue !== undefined && valAtBest <= baseZeroValue) {
+  if (!Number.isFinite(valAtBest) || !Number.isFinite(valAtWorst)) {
+    return {
+      isAtOrBelowBase: baseZeroValue !== undefined,
+      belowLowestTier: baseZeroValue === undefined,
+      tier: baseZeroValue !== undefined ? null : maxTier,
+      maxTier,
+      label: formatAverageTier(baseZeroValue !== undefined ? null : maxTier, maxTier, {
+        isAtOrBelowBase: baseZeroValue !== undefined,
+        belowLowestTier: baseZeroValue === undefined,
+      }),
+    };
+  }
+
+  if (baseZeroValue !== undefined && Number.isFinite(baseZeroValue) && valAtBest <= baseZeroValue) {
     return {
       isAtOrBelowBase: true,
       belowLowestTier: false,

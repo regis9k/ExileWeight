@@ -1,5 +1,6 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
 if (
@@ -13,4 +14,8 @@ if (
   document.head.appendChild(analyticsScript);
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary variant="root">
+    <App />
+  </ErrorBoundary>
+);

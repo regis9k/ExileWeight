@@ -32,6 +32,7 @@ import {
   getAvailableSortOptions,
 } from '../utils/holisticEngine';
 import { ActiveCountGroupInfo, getCountGroupStyle } from '../utils/modConstraintMode';
+import { resolveSafeSocketRange } from '../utils/numberInput';
 import { WeightedSumTierEstimate } from '../utils/tierEstimator';
 import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
 import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
@@ -112,6 +113,9 @@ const COMPACT_NUM_INPUT =
 
 const COMPACT_SOCKET_INPUT =
   'w-full px-1 py-1 h-7 text-center text-[11px] font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#5c5a54] focus:border-[#c89b3c] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
+
+const COMPACT_SOCKET_CONFLICT_INPUT =
+  'w-full px-1 py-1 h-7 text-center text-[11px] font-mono tabular-nums rounded bg-[#1b150e] border border-[#f59e0b]/80 text-[#fde68a] placeholder:text-[#5c5a54] focus:border-[#fbbf24] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
 
 const COMPACT_AUTO_NUM_INPUT =
   'w-full px-1.5 py-1 h-7 text-xs font-mono tabular-nums rounded bg-[#181510] border border-[#c89b3c]/65 text-[#f7dca0] placeholder:text-[#5c5a54] focus:border-[#e0b455] focus:outline-none';
@@ -202,6 +206,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   const derivedIlvlFromReqLvl = deriveMaxIlvlFromCharLevel(filters.maxReqLvl ?? '');
   const showAutoSyncedIlvlHint =
     parsedReqLvl !== null && derivedIlvlFromReqLvl !== null && maxIlvl === derivedIlvlFromReqLvl;
+  const socketRange = resolveSafeSocketRange(filters.minSockets, filters.maxSockets);
 
   const minInputDisplayValue =
     isFilterOnlyQuery || thresholdSettings.isMinCleared
@@ -330,8 +335,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                       <input
                         id="unique-manual-min-override"
                         data-testid="unique-min-threshold-input"
-                        type="number"
-                        step="0.1"
+                        type="text"
+                        inputMode="decimal"
                         placeholder="No min (sorted)"
                         value={displayVal}
                         onChange={(e) => {
@@ -580,9 +585,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             <div className="relative flex-1">
               <input
                 id="manual-min-override"
-                type="number"
-                step="1"
-                min="0"
+                type="text"
+                inputMode="decimal"
                 placeholder="No min (omitted)"
                 value={minInputDisplayValue}
                 onChange={(e) => {
@@ -848,9 +852,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           <div className="flex gap-1.5">
             <input
               id="max-price-input"
-              type="number"
-              min="0"
-              step="1"
+              type="text"
+              inputMode="decimal"
               placeholder="Any"
               value={filters.maxPrice}
               onChange={(e) => onFiltersChange({ maxPrice: e.target.value })}
@@ -1077,8 +1080,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 <input
                   id="min-dps-input"
                   aria-label="Min Total DPS"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="Any"
                   value={filters.minDps}
                   onChange={(e) => onFiltersChange({ minDps: e.target.value })}
@@ -1095,8 +1098,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 <input
                   id="min-pdps-input"
                   aria-label="Min pDPS"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="Any"
                   value={filters.minPdps}
                   onChange={(e) => onFiltersChange({ minPdps: e.target.value })}
@@ -1113,8 +1116,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 <input
                   id="min-edps-input"
                   aria-label="Min eDPS"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="Any"
                   value={filters.minEdps}
                   onChange={(e) => onFiltersChange({ minEdps: e.target.value })}
@@ -1124,10 +1127,22 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               <div>
                 <label
                   htmlFor="min-sockets-input"
-                  title="Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)"
-                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                  title={
+                    socketRange.hasConflict
+                      ? 'Min Sockets exceeds Max Sockets — impossible Max is omitted from Trade payload'
+                      : 'Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)'
+                  }
+                  className="flex items-center justify-between gap-1 text-[10px] text-[#9c9990] mb-0.5"
                 >
-                  Sockets
+                  <span>Sockets</span>
+                  {socketRange.hasConflict && (
+                    <span
+                      data-testid="sockets-conflict-hint"
+                      className="text-[9px] font-mono text-[#fbbf24]"
+                    >
+                      Min&gt;Max
+                    </span>
+                  )}
                 </label>
                 <div className="grid grid-cols-2 gap-0.5">
                   <input
@@ -1153,10 +1168,14 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                     max="6"
                     step="1"
                     placeholder="Max"
-                    title="Maximum Augmentable Sockets (0–6)"
+                    title={
+                      socketRange.hasConflict
+                        ? 'Max is below Min and will be omitted from Trade payload'
+                        : 'Maximum Augmentable Sockets (0–6)'
+                    }
                     value={filters.maxSockets ?? ''}
                     onChange={(e) => onFiltersChange({ maxSockets: e.target.value })}
-                    className={COMPACT_SOCKET_INPUT}
+                    className={socketRange.hasConflict ? COMPACT_SOCKET_CONFLICT_INPUT : COMPACT_SOCKET_INPUT}
                   />
                 </div>
               </div>
@@ -1177,8 +1196,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 </label>
                 <input
                   id="min-spirit-input"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="Any"
                   value={filters.minSpirit ?? ''}
                   onChange={(e) => onFiltersChange({ minSpirit: e.target.value })}
@@ -1188,10 +1207,22 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               <div>
                 <label
                   htmlFor="min-sockets-input"
-                  title="Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)"
-                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                  title={
+                    socketRange.hasConflict
+                      ? 'Min Sockets exceeds Max Sockets — impossible Max is omitted from Trade payload'
+                      : 'Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)'
+                  }
+                  className="flex items-center justify-between gap-1 text-[10px] text-[#9c9990] mb-0.5"
                 >
-                  Sockets
+                  <span>Sockets</span>
+                  {socketRange.hasConflict && (
+                    <span
+                      data-testid="sockets-conflict-hint"
+                      className="text-[9px] font-mono text-[#fbbf24]"
+                    >
+                      Min&gt;Max
+                    </span>
+                  )}
                 </label>
                 <div className="grid grid-cols-2 gap-1">
                   <input
@@ -1217,10 +1248,14 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                     max="6"
                     step="1"
                     placeholder="Max"
-                    title="Maximum Augmentable Sockets (0–6)"
+                    title={
+                      socketRange.hasConflict
+                        ? 'Max is below Min and will be omitted from Trade payload'
+                        : 'Maximum Augmentable Sockets (0–6)'
+                    }
                     value={filters.maxSockets ?? ''}
                     onChange={(e) => onFiltersChange({ maxSockets: e.target.value })}
-                    className={COMPACT_SOCKET_INPUT}
+                    className={socketRange.hasConflict ? COMPACT_SOCKET_CONFLICT_INPUT : COMPACT_SOCKET_INPUT}
                   />
                 </div>
               </div>
@@ -1241,10 +1276,22 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 <div>
                   <label
                     htmlFor="min-sockets-input"
-                    title="Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)"
-                    className="block text-[10px] text-[#9c9990] mb-0.5"
+                    title={
+                      socketRange.hasConflict
+                        ? 'Min Sockets exceeds Max Sockets — impossible Max is omitted from Trade payload'
+                        : 'Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)'
+                    }
+                    className="flex items-center justify-between gap-1 text-[10px] text-[#9c9990] mb-0.5"
                   >
-                    Sockets
+                    <span>Sockets</span>
+                    {socketRange.hasConflict && (
+                      <span
+                        data-testid="sockets-conflict-hint"
+                        className="text-[9px] font-mono text-[#fbbf24]"
+                      >
+                        Min&gt;Max
+                      </span>
+                    )}
                   </label>
                   <div className="grid grid-cols-2 gap-1">
                     <input
@@ -1270,10 +1317,14 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                       max="6"
                       step="1"
                       placeholder="Max"
-                      title="Maximum Augmentable Sockets (0–6)"
+                      title={
+                        socketRange.hasConflict
+                          ? 'Max is below Min and will be omitted from Trade payload'
+                          : 'Maximum Augmentable Sockets (0–6)'
+                      }
                       value={filters.maxSockets ?? ''}
                       onChange={(e) => onFiltersChange({ maxSockets: e.target.value })}
-                      className={COMPACT_SOCKET_INPUT}
+                      className={socketRange.hasConflict ? COMPACT_SOCKET_CONFLICT_INPUT : COMPACT_SOCKET_INPUT}
                     />
                   </div>
                 </div>
@@ -1297,8 +1348,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 </label>
                 <input
                   id="min-armour-input"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="Any"
                   value={filters.minArmour ?? ''}
                   onChange={(e) => onFiltersChange({ minArmour: e.target.value })}
@@ -1314,8 +1365,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 </label>
                 <input
                   id="min-evasion-input"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="Any"
                   value={filters.minEvasion ?? ''}
                   onChange={(e) => onFiltersChange({ minEvasion: e.target.value })}
@@ -1332,8 +1383,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 <input
                   id="min-es-input"
                   aria-label="Min Energy Shield"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="Any"
                   value={filters.minEnergyShield ?? ''}
                   onChange={(e) => onFiltersChange({ minEnergyShield: e.target.value })}
@@ -1346,8 +1397,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                 </label>
                 <input
                   id="min-spirit-input"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="Any"
                   value={filters.minSpirit ?? ''}
                   onChange={(e) => onFiltersChange({ minSpirit: e.target.value })}
@@ -1357,10 +1408,22 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               <div className="col-span-2">
                 <label
                   htmlFor="min-sockets-input"
-                  title="Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)"
-                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                  title={
+                    socketRange.hasConflict
+                      ? 'Min Sockets exceeds Max Sockets — impossible Max is omitted from Trade payload'
+                      : 'Augmentable Sockets (Runes / Soul Cores) — Min / Max (0–6)'
+                  }
+                  className="flex items-center justify-between gap-1 text-[10px] text-[#9c9990] mb-0.5"
                 >
-                  Sockets
+                  <span>Sockets</span>
+                  {socketRange.hasConflict && (
+                    <span
+                      data-testid="sockets-conflict-hint"
+                      className="text-[9px] font-mono text-[#fbbf24]"
+                    >
+                      Min&gt;Max
+                    </span>
+                  )}
                 </label>
                 <div className="grid grid-cols-2 gap-1">
                   <input
@@ -1386,10 +1449,14 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                     max="6"
                     step="1"
                     placeholder="Max"
-                    title="Maximum Augmentable Sockets (0–6)"
+                    title={
+                      socketRange.hasConflict
+                        ? 'Max is below Min and will be omitted from Trade payload'
+                        : 'Maximum Augmentable Sockets (0–6)'
+                    }
                     value={filters.maxSockets ?? ''}
                     onChange={(e) => onFiltersChange({ maxSockets: e.target.value })}
-                    className={COMPACT_SOCKET_INPUT}
+                    className={socketRange.hasConflict ? COMPACT_SOCKET_CONFLICT_INPUT : COMPACT_SOCKET_INPUT}
                   />
                 </div>
               </div>

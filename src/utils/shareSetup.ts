@@ -319,20 +319,46 @@ export function encodeSharedSetupToHash(input: {
   return `${SHARE_HASH_PREFIX}${toBase64Url(JSON.stringify(payload))}`;
 }
 
+const MAX_SHARE_HASH_LENGTH = 32768;
+const MAX_SHARED_ITEMS = 128;
+const MAX_SHARED_STRING_LEN = 256;
+
+function clampSharedString(raw: unknown, maxLen = MAX_SHARED_STRING_LEN): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function clampSharedMultiplier(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 1;
+  return Math.min(100, raw);
+}
+
 /**
  * Decodes and validates a `#s=...` URL hash into a `SharedSetupState`.
- * Returns `null` if the hash is absent or malformed.
+ * Returns `null` if the hash is absent, oversized, or malformed.
  */
 export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null {
-  if (!hash || !hash.startsWith(SHARE_HASH_PREFIX)) return null;
+  if (typeof hash !== 'string' || !hash.startsWith(SHARE_HASH_PREFIX)) return null;
+  if (hash.length > MAX_SHARE_HASH_LENGTH) return null;
   const encoded = hash.slice(SHARE_HASH_PREFIX.length).trim();
-  if (!encoded) return null;
+  if (!encoded || encoded.length > MAX_SHARE_HASH_LENGTH) return null;
+  if (!/^[A-Za-z0-9\-_=]+$/.test(encoded)) return null;
 
   try {
     const rawJson = fromBase64Url(encoded);
+    if (!rawJson || rawJson.length > MAX_SHARE_HASH_LENGTH * 2) return null;
     const parsed = JSON.parse(rawJson) as Partial<CompactSharedPayloadV1>;
-    if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) return null;
-    if (typeof parsed.c !== 'string' || !parsed.c.trim()) return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.v !== 1) {
+      return null;
+    }
+
+    const cleanCategoryId = clampSharedString(parsed.c, 96);
+    if (!cleanCategoryId) return null;
+
+    if (parsed.im !== undefined && parsed.im !== 'u' && parsed.im !== 'm') {
+      return null;
+    }
 
     const defenseSubtype: DefenseSubtype = VALID_DEFENSE_SUBTYPES.has(
       parsed.d as DefenseSubtype
@@ -345,13 +371,14 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         ? Math.max(1, Math.min(85, Math.round(parsed.i)))
         : DEFAULT_MAX_ILVL;
 
-    const rawMods = Array.isArray(parsed.m) ? parsed.m : [];
+    const rawMods = Array.isArray(parsed.m) ? parsed.m.slice(0, MAX_SHARED_ITEMS) : [];
     const selectedMods: SharedModDescriptor[] = [];
     for (const row of rawMods) {
-      if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[0].trim()) continue;
-      if (isRemovedPseudoModId(row[0])) continue;
-      const mult =
-        typeof row[1] === 'number' && Number.isFinite(row[1]) && row[1] >= 0 ? row[1] : 1;
+      if (!Array.isArray(row)) continue;
+      const modId = clampSharedString(row[0], 180);
+      if (!modId) continue;
+      if (isRemovedPseudoModId(modId)) continue;
+      const mult = clampSharedMultiplier(row[1]);
       const rawFlag = row[2];
       let mode: ModConstraintMode = 'weighted';
       let countGroup: number | undefined;
@@ -363,19 +390,23 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         mode = 'count';
         countGroup = Number(rawFlag.slice(1));
       }
-      const reqMin = typeof row[3] === 'string' ? row[3].trim() : '';
+      const reqMin = clampSharedString(row[3], 32);
       const keepMin = (mode === 'req' || mode === 'count') && reqMin !== '';
+      const tradeStatId = clampSharedString(row[4], 128);
+      const pool = clampSharedString(row[5], 32);
+      const affixType = clampSharedString(row[6], 32);
+      const text = clampSharedString(row[7], MAX_SHARED_STRING_LEN);
       selectedMods.push({
-        modId: row[0],
+        modId,
         multiplier: mult,
         ...(mode !== 'weighted' ? { mode } : {}),
         ...(mode === 'count' && countGroup !== undefined ? { countGroup } : {}),
         ...(mode === 'req' ? { required: true } : {}),
         ...(keepMin ? { reqMin } : {}),
-        ...(typeof row[4] === 'string' && row[4] ? { tradeStatId: row[4] } : {}),
-        ...(typeof row[5] === 'string' && row[5] ? { pool: row[5] } : {}),
-        ...(typeof row[6] === 'string' && row[6] ? { affixType: row[6] } : {}),
-        ...(typeof row[7] === 'string' && row[7] ? { text: row[7] } : {}),
+        ...(tradeStatId ? { tradeStatId } : {}),
+        ...(pool ? { pool } : {}),
+        ...(affixType ? { affixType } : {}),
+        ...(text ? { text } : {}),
       });
     }
 
@@ -383,33 +414,40 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
     const threshold: ThresholdSettings = rawThreshold
       ? {
           targetMatchedMods:
-            typeof rawThreshold[0] === 'number' && rawThreshold[0] >= 1 && rawThreshold[0] <= 6
+            typeof rawThreshold[0] === 'number' &&
+            Number.isFinite(rawThreshold[0]) &&
+            rawThreshold[0] >= 1 &&
+            rawThreshold[0] <= 6
               ? Math.round(rawThreshold[0])
               : DEFAULT_THRESHOLD_SETTINGS.targetMatchedMods,
           targetPerfectionPct:
-            typeof rawThreshold[1] === 'number' && rawThreshold[1] >= 0 && rawThreshold[1] <= 100
+            typeof rawThreshold[1] === 'number' &&
+            Number.isFinite(rawThreshold[1]) &&
+            rawThreshold[1] >= 0 &&
+            rawThreshold[1] <= 100
               ? Math.round(rawThreshold[1])
               : DEFAULT_THRESHOLD_SETTINGS.targetPerfectionPct,
-          manualMinOverride: typeof rawThreshold[2] === 'string' ? rawThreshold[2] : '',
+          manualMinOverride: clampSharedString(rawThreshold[2], 32),
           isMinCleared: rawThreshold[3] === 1,
         }
       : { ...DEFAULT_THRESHOLD_SETTINGS };
 
     const filters: Partial<QuickTradeFilters> =
-      parsed.f && typeof parsed.f === 'object'
+      parsed.f && typeof parsed.f === 'object' && !Array.isArray(parsed.f)
         ? normalizeQuickTradeFilters({
             ...DEFAULT_QUICK_FILTERS,
             ...parsed.f,
           })
         : { ...DEFAULT_QUICK_FILTERS };
 
-    const baseType = typeof parsed.b === 'string' ? parsed.b.trim() : '';
+    const baseType = clampSharedString(parsed.b, 128);
     const countGroupMins = normalizeCountGroupMins(parsed.g);
     const rawH = Array.isArray(parsed.h) ? parsed.h : null;
     const holisticTarget = rawH
       ? normalizeHolisticTarget({
           mode: rawH[0] as HolisticTargetMode,
-          perfectionPct: typeof rawH[1] === 'number' ? rawH[1] : undefined,
+          perfectionPct:
+            typeof rawH[1] === 'number' && Number.isFinite(rawH[1]) ? rawH[1] : undefined,
           prefixOverride: rawH[2] as HolisticPrefixOverride,
           asOverride: rawH[3] as HolisticAsOverride,
           excludeInflatingRunes: rawH[4] === 0 ? false : true,
@@ -417,29 +455,36 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       : normalizeHolisticTarget(null);
 
     let uniqueConfig: SavedUniqueConfig | undefined;
-    if (parsed.im === 'u' && parsed.u && typeof parsed.u === 'object') {
+    if (
+      parsed.im === 'u' &&
+      parsed.u &&
+      typeof parsed.u === 'object' &&
+      !Array.isArray(parsed.u)
+    ) {
       const rawU = parsed.u;
       const statsList = Array.isArray(rawU.s)
         ? rawU.s
-            .filter((row): row is [string, number, 'u' | 'd', 0 | 1, string] =>
-              Array.isArray(row) && typeof row[0] === 'string' && row[0].trim().length > 0
+            .slice(0, MAX_SHARED_ITEMS)
+            .filter(
+              (row): row is [string, number, 'u' | 'd', 0 | 1, string] =>
+                Array.isArray(row) && typeof row[0] === 'string' && row[0].trim().length > 0
             )
             .map((row) => ({
-              statLineId: row[0],
-              multiplier:
-                typeof row[1] === 'number' && Number.isFinite(row[1]) && row[1] >= 0 ? row[1] : 1,
+              statLineId: clampSharedString(row[0], 180),
+              multiplier: clampSharedMultiplier(row[1]),
               direction: (row[2] === 'd' ? 'down' : 'up') as UniqueRollDirection,
               ...(row[3] === 1 ? { required: true } : {}),
-              ...(row[3] === 1 && typeof row[4] === 'string' && row[4].trim()
-                ? { reqValue: row[4].trim() }
+              ...(row[3] === 1 && clampSharedString(row[4], 32)
+                ? { reqValue: clampSharedString(row[4], 32) }
                 : {}),
             }))
         : [];
       uniqueConfig = normalizeSavedUniqueConfig({
-        uniqueId: rawU.id,
-        uniqueName: rawU.n,
-        baseType: rawU.b,
-        variant: rawU.vr,
+        uniqueId: clampSharedString(rawU.id, 180),
+        uniqueName: clampSharedString(rawU.n, 160),
+        baseType: clampSharedString(rawU.b, 128),
+        variant:
+          typeof rawU.vr === 'number' && Number.isFinite(rawU.vr) ? Math.max(1, Math.round(rawU.vr)) : 1,
         selectedStats: statsList,
         vaalMods: selectedMods.map((m) => ({
           modId: m.modId,
@@ -450,34 +495,41 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
           ...(m.reqMin ? { reqMin: m.reqMin } : {}),
         })),
         vaalCountGroupMins: countGroupMins,
-        perfectionPct: rawU.p,
-        manualMinOverride: rawU.mo,
+        perfectionPct:
+          typeof rawU.p === 'number' && Number.isFinite(rawU.p) ? rawU.p : 80,
+        manualMinOverride: clampSharedString(rawU.mo, 32),
         isMinCleared: rawU.cl === 1,
       });
     }
 
     let metaConfig: SavedMetaPresetConfig | undefined;
-    if (parsed.im === 'm' && parsed.mp && typeof parsed.mp === 'object') {
+    if (
+      parsed.im === 'm' &&
+      parsed.mp &&
+      typeof parsed.mp === 'object' &&
+      !Array.isArray(parsed.mp)
+    ) {
       const rawMp = parsed.mp;
       const metaMods: SavedMetaPresetConfig['selectedMods'] = Array.isArray(rawMp.m)
         ? rawMp.m
+            .slice(0, MAX_SHARED_ITEMS)
             .filter(
               (row): row is [string, MetaPresetSection, string, number, 0 | 1] =>
                 Array.isArray(row) && typeof row[0] === 'string' && row[0].trim().length > 0
             )
             .map((row) => ({
-              poolKey: row[0],
+              poolKey: clampSharedString(row[0], MAX_SHARED_STRING_LEN),
               section: row[1],
-              text: typeof row[2] === 'string' ? row[2] : row[0],
-              multiplier:
-                typeof row[3] === 'number' && Number.isFinite(row[3]) && row[3] >= 0 ? row[3] : 1,
+              text: clampSharedString(row[2], MAX_SHARED_STRING_LEN) || clampSharedString(row[0], MAX_SHARED_STRING_LEN),
+              multiplier: clampSharedMultiplier(row[3]),
               mode: (row[4] === 1 ? 'not' : 'weighted') as MetaModMode,
             }))
         : [];
       metaConfig = normalizeSavedMetaConfig({
-        gearScopeCategories: rawMp.g,
-        defenseBases: rawMp.db,
-        maxIlvl: rawMp.i,
+        gearScopeCategories: Array.isArray(rawMp.g) ? rawMp.g.slice(0, 64) : undefined,
+        defenseBases: Array.isArray(rawMp.db) ? rawMp.db.slice(0, 12) : undefined,
+        maxIlvl:
+          typeof rawMp.i === 'number' && Number.isFinite(rawMp.i) ? rawMp.i : DEFAULT_MAX_ILVL,
         autoHolisticArmour: rawMp.ha === 1 ? 'on' : 'off',
         autoHolisticWeapon: rawMp.hw,
         selectedMods: metaMods,
@@ -490,7 +542,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         : uniqueConfig
           ? { itemMode: 'unique' as const, uniqueConfig }
           : { itemMode: 'rare' as const }),
-      categoryId: parsed.c.trim(),
+      categoryId: cleanCategoryId,
       defenseSubtype,
       baseType,
       maxIlvl,

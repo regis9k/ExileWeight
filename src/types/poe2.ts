@@ -579,6 +579,8 @@ export interface CustomEssenceMod {
 
 export type VmaxOverrides = Record<string, number>;
 
+export type CategorySlugOverrides = Record<string, string>;
+
 export interface BackupPayload {
   schemaVersion: number;
   exportedAt: string;
@@ -587,6 +589,7 @@ export interface BackupPayload {
   manualMappings: ManualStatMappings;
   customMods?: CustomEssenceMod[];
   vmaxOverrides?: VmaxOverrides;
+  categorySlugOverrides?: CategorySlugOverrides;
 }
 
 export interface TradeWeightFilter {

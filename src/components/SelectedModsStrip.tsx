@@ -311,10 +311,8 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                     <div className={`flex items-center gap-0.5 shrink-0 transition-opacity ${isNotMode || isInPseudo ? 'opacity-45' : ''}`}>
                       <span className="text-[10px] text-[#7a7870] font-mono">×</span>
                       <input
-                        type="number"
-                        step="0.1"
-                        min="0"
-                        max="10"
+                        type="text"
+                        inputMode="decimal"
                         aria-label={`Selected multiplier for ${mod.text}`}
                         title={
                           isNotMode
@@ -341,9 +339,8 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                           ≥
                         </span>
                         <input
-                          type="number"
-                          step="any"
-                          min="0"
+                          type="text"
+                          inputMode="decimal"
                           placeholder="Any"
                           aria-label={`Summary minimum roll for ${mod.text}`}
                           value={reqMin}

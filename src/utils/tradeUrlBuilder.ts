@@ -6,12 +6,17 @@ import {
   resolveTradeCategorySlug,
 } from '../data/categories';
 import {
+  CategorySlugOverrides,
   ItemCategoryMeta,
   Poe2TradePayload,
   QuickTradeFilters,
   TradeCategoryOption,
   TradeStatGroup,
 } from '../types/poe2';
+import {
+  parsePositiveLocaleDecimal,
+  resolveSafeSocketRange,
+} from './numberInput';
 
 export interface WeightedFilterEntry {
   statId: string;
@@ -54,6 +59,8 @@ export interface BuildTradePayloadInput {
   emptyPrefixStatId?: string;
   emptySuffixStatId?: string;
   tradeCategories?: TradeCategoryOption[];
+  categorySlugOverrides?: CategorySlugOverrides;
+  validRuneStatIds?: ReadonlySet<string>;
 }
 
 /**
@@ -116,6 +123,8 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     emptyPrefixStatId,
     emptySuffixStatId,
     tradeCategories,
+    categorySlugOverrides,
+    validRuneStatIds,
   } = input;
 
   const cleanUniqueName = (uniqueName ?? '').trim();
@@ -279,7 +288,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
           }
         : {
             category: {
-              option: resolveTradeCategorySlug(category, tradeCategories),
+              option: resolveTradeCategorySlug(category, tradeCategories, categorySlugOverrides),
             },
             ...(filters.rarity && filters.rarity !== 'any'
               ? {
@@ -292,9 +301,9 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     },
   };
 
-  // Max price filter
-  const parsedMaxPrice = Number(filters.maxPrice.trim());
-  if (filters.maxPrice.trim() !== '' && Number.isFinite(parsedMaxPrice) && parsedMaxPrice > 0) {
+  // Max price filter (supports both `.` and `,` decimal separators)
+  const parsedMaxPrice = parsePositiveLocaleDecimal(filters.maxPrice);
+  if (parsedMaxPrice !== null) {
     queryFilters.trade_filters = {
       filters: {
         price: {
@@ -324,56 +333,36 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   const equipFilters: NonNullable<Poe2TradePayload['query']['filters']['equipment_filters']>['filters'] = {};
 
   if (isAttackWeaponCategory(category)) {
-    const rawDps = (filters.minDps ?? '').trim();
-    const rawPdps = (filters.minPdps ?? '').trim();
-    const rawEdps = (filters.minEdps ?? '').trim();
-    const dps = Number(rawDps);
-    const pdps = Number(rawPdps);
-    const edps = Number(rawEdps);
+    const dps = parsePositiveLocaleDecimal(filters.minDps);
+    const pdps = parsePositiveLocaleDecimal(filters.minPdps);
+    const edps = parsePositiveLocaleDecimal(filters.minEdps);
 
-    if (rawDps !== '' && Number.isFinite(dps) && dps > 0) {
-      equipFilters.dps = { min: dps };
-    }
-    if (rawPdps !== '' && Number.isFinite(pdps) && pdps > 0) {
-      equipFilters.pdps = { min: pdps };
-    }
-    if (rawEdps !== '' && Number.isFinite(edps) && edps > 0) {
-      equipFilters.edps = { min: edps };
-    }
+    if (dps !== null) equipFilters.dps = { min: dps };
+    if (pdps !== null) equipFilters.pdps = { min: pdps };
+    if (edps !== null) equipFilters.edps = { min: edps };
   } else if (isArmourDefenseCategory(category)) {
-    const rawAr = (filters.minArmour ?? '').trim();
-    const rawEv = (filters.minEvasion ?? '').trim();
-    const rawEs = (filters.minEnergyShield ?? '').trim();
-    const ar = Number(rawAr);
-    const ev = Number(rawEv);
-    const es = Number(rawEs);
+    const ar = parsePositiveLocaleDecimal(filters.minArmour);
+    const ev = parsePositiveLocaleDecimal(filters.minEvasion);
+    const es = parsePositiveLocaleDecimal(filters.minEnergyShield);
 
-    if (rawAr !== '' && Number.isFinite(ar) && ar > 0) {
-      equipFilters.ar = { min: ar };
-    }
-    if (rawEv !== '' && Number.isFinite(ev) && ev > 0) {
-      equipFilters.ev = { min: ev };
-    }
-    if (rawEs !== '' && Number.isFinite(es) && es > 0) {
-      equipFilters.es = { min: es };
-    }
+    if (ar !== null) equipFilters.ar = { min: ar };
+    if (ev !== null) equipFilters.ev = { min: ev };
+    if (es !== null) equipFilters.es = { min: es };
   }
 
   if (hasEquipmentSpiritFilter(category)) {
-    const rawSpirit = (filters.minSpirit ?? '').trim();
-    const spirit = Number(rawSpirit);
-    if (rawSpirit !== '' && Number.isFinite(spirit) && spirit > 0) {
+    const spirit = parsePositiveLocaleDecimal(filters.minSpirit);
+    if (spirit !== null) {
       equipFilters.spirit = { min: spirit };
     }
   }
 
   if (isSocketableCategory(category)) {
-    const minSockets = parseNonNegativeIntFilter(filters.minSockets, 6);
-    const maxSockets = parseNonNegativeIntFilter(filters.maxSockets, 6);
-    if (minSockets !== null || maxSockets !== null) {
+    const safeSockets = resolveSafeSocketRange(filters.minSockets, filters.maxSockets);
+    if (safeSockets.min !== undefined || safeSockets.max !== undefined) {
       equipFilters.rune_sockets = {
-        ...(minSockets !== null ? { min: minSockets } : {}),
-        ...(maxSockets !== null ? { max: maxSockets } : {}),
+        ...(safeSockets.min !== undefined ? { min: safeSockets.min } : {}),
+        ...(safeSockets.max !== undefined ? { max: safeSockets.max } : {}),
       };
     }
   }
@@ -435,7 +424,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   const shouldEmitBaseType =
     cleanBaseType.length > 0 && (!isUniqueQuery || !/[:{}]/.test(cleanBaseType));
 
-  return {
+  const rawPayload: Poe2TradePayload = {
     query: {
       status: {
         option: filters.status,
@@ -446,6 +435,245 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
       filters: queryFilters,
     },
     sort,
+  };
+
+  return sanitizeTradePayload(rawPayload, {
+    allowSignedWeights,
+    validRuneStatIds,
+  });
+}
+
+export interface SanitizeTradePayloadOptions {
+  allowSignedWeights?: boolean;
+  validRuneStatIds?: ReadonlySet<string>;
+}
+
+function roundTradeWeight(w: number): number {
+  const rounded = Math.round(w * 1000) / 1000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * Single deterministic final gate run on every PoE 2 Trade payload before URL encoding
+ * or JSON preview rendering:
+ * - Strips any `NaN`, `Infinity`, `-Infinity`, `undefined`, or empty `{}` filter objects.
+ * - Deduplicates `stat_id` within every `weight`, `not`, `and`, and `count` group.
+ * - Ensures `query.type` in Unique mode never contains `:`, `{`, or `}`.
+ * - Ensures all `weight` values are cleanly rounded finite non-zero numbers.
+ * - Ensures `rune_sockets` never has `min > max`.
+ * - When `validRuneStatIds` is provided, strips any `rune.*` ID in `not` groups not in loaded `tradeStats`.
+ */
+export function sanitizeTradePayload(
+  payload: Poe2TradePayload,
+  options?: SanitizeTradePayloadOptions
+): Poe2TradePayload {
+  const allowSignedWeights = Boolean(options?.allowSignedWeights);
+  const validRuneStatIds = options?.validRuneStatIds;
+
+  const isUniqueQuery =
+    Boolean(payload.query.name?.trim()) ||
+    payload.query.filters?.type_filters?.filters?.rarity?.option === 'unique';
+
+  // 1. Sanitize stat groups
+  const sanitizedStats: TradeStatGroup[] = [];
+  for (const group of payload.query.stats ?? []) {
+    if (!group || !Array.isArray(group.filters) || group.filters.length === 0) continue;
+
+    if (group.type === 'weight') {
+      const seen = new Set<string>();
+      const cleanFilters: TradeStatGroup['filters'] = [];
+      for (const f of group.filters) {
+        const id = typeof f?.id === 'string' ? f.id.trim() : '';
+        const rawW = f?.value?.weight;
+        if (!id || seen.has(id) || typeof rawW !== 'number' || !Number.isFinite(rawW)) continue;
+        const w = roundTradeWeight(rawW);
+        if (allowSignedWeights ? w === 0 : w <= 0) continue;
+        seen.add(id);
+        cleanFilters.push({ id, value: { weight: w } });
+      }
+      if (cleanFilters.length === 0) continue;
+
+      const rawMin = group.value?.min;
+      const keepMin =
+        typeof rawMin === 'number' &&
+        Number.isFinite(rawMin) &&
+        (allowSignedWeights ? true : rawMin > 0);
+      sanitizedStats.push({
+        type: 'weight',
+        ...(keepMin ? { value: { min: Math.round(rawMin! * 10) / 10 } } : {}),
+        filters: cleanFilters,
+      });
+    } else if (group.type === 'not') {
+      const seen = new Set<string>();
+      const cleanFilters: TradeStatGroup['filters'] = [];
+      for (const f of group.filters) {
+        const id = typeof f?.id === 'string' ? f.id.trim() : '';
+        if (!id || seen.has(id)) continue;
+        if (validRuneStatIds && id.startsWith('rune.') && !validRuneStatIds.has(id)) {
+          continue;
+        }
+        seen.add(id);
+        cleanFilters.push({ id });
+      }
+      if (cleanFilters.length === 0) continue;
+      sanitizedStats.push({ type: 'not', filters: cleanFilters });
+    } else if (group.type === 'and' || group.type === 'count') {
+      const seen = new Set<string>();
+      const cleanFilters: TradeStatGroup['filters'] = [];
+      for (const f of group.filters) {
+        const id = typeof f?.id === 'string' ? f.id.trim() : '';
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const minVal =
+          typeof f.value?.min === 'number' && Number.isFinite(f.value.min)
+            ? f.value.min
+            : undefined;
+        const maxVal =
+          typeof f.value?.max === 'number' && Number.isFinite(f.value.max)
+            ? f.value.max
+            : undefined;
+        // Guard impossible min > max on a single stat filter
+        const safeMax =
+          minVal !== undefined && maxVal !== undefined && minVal > maxVal ? undefined : maxVal;
+        if (minVal !== undefined || safeMax !== undefined) {
+          cleanFilters.push({
+            id,
+            value: {
+              ...(minVal !== undefined ? { min: minVal } : {}),
+              ...(safeMax !== undefined ? { max: safeMax } : {}),
+            },
+          });
+        } else {
+          cleanFilters.push({ id });
+        }
+      }
+      if (cleanFilters.length === 0) continue;
+      if (group.type === 'count') {
+        const rawMin = group.value?.min;
+        const safeMin =
+          typeof rawMin === 'number' && Number.isFinite(rawMin)
+            ? Math.max(1, Math.min(cleanFilters.length, Math.floor(rawMin)))
+            : 1;
+        sanitizedStats.push({
+          type: 'count',
+          value: { min: safeMin },
+          filters: cleanFilters,
+        });
+      } else {
+        sanitizedStats.push({ type: 'and', filters: cleanFilters });
+      }
+    }
+  }
+
+  // 2. Sanitize filters (strip NaN/Infinity/empty objects, validate rune_sockets min <= max)
+  const rawFilters = payload.query.filters ?? { type_filters: { filters: {} } };
+  const cleanTypeFilters: NonNullable<Poe2TradePayload['query']['filters']['type_filters']>['filters'] = {};
+  if (rawFilters.type_filters?.filters?.category?.option?.trim()) {
+    cleanTypeFilters.category = {
+      option: rawFilters.type_filters.filters.category.option.trim(),
+    };
+  }
+  if (rawFilters.type_filters?.filters?.rarity?.option) {
+    cleanTypeFilters.rarity = {
+      option: rawFilters.type_filters.filters.rarity.option,
+    };
+  }
+
+  const sanitizedFilters: Poe2TradePayload['query']['filters'] = {
+    type_filters: {
+      filters: cleanTypeFilters,
+    },
+  };
+
+  const price = rawFilters.trade_filters?.filters?.price;
+  if (price && typeof price.max === 'number' && Number.isFinite(price.max) && price.max > 0 && price.option) {
+    sanitizedFilters.trade_filters = {
+      filters: {
+        price: { max: price.max, option: price.option },
+      },
+    };
+  }
+
+  const corrupted = rawFilters.misc_filters?.filters?.corrupted;
+  if (corrupted && (corrupted.option === 'true' || corrupted.option === 'false')) {
+    sanitizedFilters.misc_filters = {
+      filters: {
+        corrupted: { option: corrupted.option },
+      },
+    };
+  }
+
+  const rawEquip = rawFilters.equipment_filters?.filters;
+  if (rawEquip && typeof rawEquip === 'object') {
+    const cleanEquip: NonNullable<Poe2TradePayload['query']['filters']['equipment_filters']>['filters'] = {};
+    const numericMinKeys = ['dps', 'pdps', 'edps', 'ar', 'ev', 'es', 'spirit'] as const;
+    for (const key of numericMinKeys) {
+      const val = rawEquip[key]?.min;
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        cleanEquip[key] = { min: val };
+      }
+    }
+    const rs = rawEquip.rune_sockets;
+    if (rs && typeof rs === 'object') {
+      const rMin =
+        typeof rs.min === 'number' && Number.isFinite(rs.min) && rs.min >= 0 && rs.min <= 6
+          ? Math.floor(rs.min)
+          : undefined;
+      const rMax =
+        typeof rs.max === 'number' && Number.isFinite(rs.max) && rs.max >= 0 && rs.max <= 6
+          ? Math.floor(rs.max)
+          : undefined;
+      const safeMax = rMin !== undefined && rMax !== undefined && rMin > rMax ? undefined : rMax;
+      if (rMin !== undefined || safeMax !== undefined) {
+        cleanEquip.rune_sockets = {
+          ...(rMin !== undefined ? { min: rMin } : {}),
+          ...(safeMax !== undefined ? { max: safeMax } : {}),
+        };
+      }
+    }
+    if (Object.keys(cleanEquip).length > 0) {
+      sanitizedFilters.equipment_filters = { filters: cleanEquip };
+    }
+  }
+
+  const rawReq = rawFilters.req_filters?.filters;
+  if (rawReq && typeof rawReq === 'object') {
+    const cleanReq: NonNullable<Poe2TradePayload['query']['filters']['req_filters']>['filters'] = {};
+    for (const key of ['lvl', 'str', 'dex', 'int'] as const) {
+      const val = rawReq[key]?.max;
+      if (typeof val === 'number' && Number.isFinite(val) && val >= 1) {
+        cleanReq[key] = { max: Math.floor(val) };
+      }
+    }
+    if (Object.keys(cleanReq).length > 0) {
+      sanitizedFilters.req_filters = { filters: cleanReq };
+    }
+  }
+
+  // 3. Sanitize Unique name & type (never emit `:`, `{`, or `}` in Unique `query.type`)
+  const cleanName = typeof payload.query.name === 'string' ? payload.query.name.trim() : '';
+  const rawType = typeof payload.query.type === 'string' ? payload.query.type.trim() : '';
+  const cleanType =
+    rawType.length > 0 && (!isUniqueQuery || !/[:{}]/.test(rawType)) ? rawType : '';
+
+  // 4. Ensure sort `statgroup.0` only appears when stats[0] is actually a weight group
+  const hasLeadWeightGroup = sanitizedStats.length > 0 && sanitizedStats[0].type === 'weight';
+  let sanitizedSort: Poe2TradePayload['sort'] = payload.sort;
+  if ('statgroup.0' in sanitizedSort && !hasLeadWeightGroup) {
+    sanitizedSort = { price: 'asc' };
+  }
+
+  return {
+    query: {
+      status: {
+        option: payload.query.status?.option ?? 'online',
+      },
+      ...(cleanName ? { name: cleanName } : {}),
+      ...(cleanType ? { type: cleanType } : {}),
+      stats: sanitizedStats,
+      filters: sanitizedFilters,
+    },
+    sort: sanitizedSort,
   };
 }
 

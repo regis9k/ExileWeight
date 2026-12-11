@@ -1,4 +1,5 @@
 import { DefenseSubtype, ModDefinition, ModTier, ThresholdSettings } from '../types/poe2';
+import { parseLocaleDecimal } from './numberInput';
 
 export interface ModRollSummary {
   availableTiers: ModTier[];
@@ -282,8 +283,8 @@ export function calculateWeightedSumThreshold(
 
   const trimmedOverride = settings.manualMinOverride.trim();
   if (trimmedOverride !== '') {
-    const parsed = Number(trimmedOverride);
-    if (Number.isFinite(parsed) && parsed >= 0) {
+    const parsed = parseLocaleDecimal(trimmedOverride);
+    if (parsed !== null && Number.isFinite(parsed) && parsed >= 0) {
       return {
         effectiveN,
         maxScoreN,

@@ -233,10 +233,8 @@ const MetaModRowInner: React.FC<MetaModRowProps> = ({
             </span>
             <input
               id={multId}
-              type="number"
-              step="0.1"
-              min="0"
-              max="10"
+              type="text"
+              inputMode="decimal"
               value={inputDisplayValue}
               onChange={(e) => onMultiplierChange(entry.poolKey, e.target.value)}
               title={

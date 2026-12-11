@@ -183,10 +183,8 @@ export const MetaSelectedModsStrip: React.FC<MetaSelectedModsStripProps> = ({
                       >
                         <span className="text-[10px] text-[#7a7870] font-mono">×</span>
                         <input
-                          type="number"
-                          step="0.1"
-                          min="0"
-                          max="10"
+                          type="text"
+                          inputMode="decimal"
                           aria-label={`Selected pool multiplier for ${sel.text}`}
                           value={displayVal}
                           onChange={(e) => onMultiplierChange(sel.poolKey, e.target.value)}

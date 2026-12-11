@@ -17,6 +17,7 @@ import {
   RequiredFilterEntry,
   WeightedFilterEntry,
 } from './tradeUrlBuilder';
+import { parseLocaleDecimal } from './numberInput';
 import { ResolvedUniqueStatTradeResult } from './uniqueParser';
 import { calculateFinalWeight, computeModRollSummary } from './weightCalculator';
 
@@ -163,16 +164,16 @@ export function calculateUniqueDeltaWeights(
 
     if (sel.required) {
       const trimmedReq = (sel.reqValue ?? '').trim();
-      const parsedReq = trimmedReq !== '' ? Number(trimmedReq) : NaN;
+      const parsedReq = trimmedReq !== '' ? parseLocaleDecimal(trimmedReq) : null;
       if (direction === 'down') {
         requiredFilters.push({
           statId,
-          ...(Number.isFinite(parsedReq) ? { max: parsedReq } : {}),
+          ...(parsedReq !== null && Number.isFinite(parsedReq) ? { max: parsedReq } : {}),
         });
       } else {
         requiredFilters.push({
           statId,
-          ...(Number.isFinite(parsedReq) ? { min: parsedReq } : {}),
+          ...(parsedReq !== null && Number.isFinite(parsedReq) ? { min: parsedReq } : {}),
         });
       }
       requiredStatCount += 1;
@@ -218,8 +219,8 @@ export function calculateUniqueDeltaWeights(
     }
 
     const trimmedMin = (sel.reqMin ?? '').trim();
-    const parsedMin = trimmedMin !== '' ? Number(trimmedMin) : NaN;
-    const validMin = Number.isFinite(parsedMin) ? parsedMin : undefined;
+    const parsedMin = trimmedMin !== '' ? parseLocaleDecimal(trimmedMin) : null;
+    const validMin = parsedMin !== null && Number.isFinite(parsedMin) ? parsedMin : undefined;
 
     if (constraint.mode === 'req') {
       requiredFilters.push({
@@ -256,13 +257,14 @@ export function calculateUniqueDeltaWeights(
     : 0;
 
   const trimmedManual = manualMinOverride.trim();
-  const parsedManual = trimmedManual !== '' ? Number(trimmedManual) : NaN;
-  const isManualOverride = !isMinCleared && trimmedManual !== '' && Number.isFinite(parsedManual);
+  const parsedManual = trimmedManual !== '' ? parseLocaleDecimal(trimmedManual) : null;
+  const isManualOverride =
+    !isMinCleared && trimmedManual !== '' && parsedManual !== null && Number.isFinite(parsedManual);
 
   let tradeMin: number | undefined;
   if (!hasWeighted || isMinCleared) {
     tradeMin = undefined;
-  } else if (isManualOverride) {
+  } else if (isManualOverride && parsedManual !== null) {
     tradeMin = parsedManual;
   } else if (clampedPct <= 0) {
     tradeMin = undefined;
