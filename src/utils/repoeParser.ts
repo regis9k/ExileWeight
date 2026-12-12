@@ -46,7 +46,7 @@ import {
 } from './statMatcher';
 import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 9;
+export const CURRENT_REPOE_SCHEMA_VERSION = 10;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -136,6 +136,8 @@ export interface RepoeMod {
   adds_tags?: string[];
   is_essence_only?: boolean;
   type?: string;
+  /** Pre-rendered in-game English mod text shipped directly in RePoE Patch 1.0+ `mods.min.json` */
+  text?: string;
 }
 
 interface TranslationCondition {
@@ -482,25 +484,36 @@ export function discoverCategoriesFromBaseItems(
         const liveSlug = resolveTradeCategorySlug(rawClass, tradeCategories);
         const hasDottedSlug = liveSlug.includes('.');
         const slugTail = normalizeDynamicClassSlug(rawClass);
-        const inferredGroup: ItemCategoryGroup = hasDef
-          ? 'armour'
-          : looksWeapon
-            ? 'weapon'
-            : looksAccessory
-              ? 'jewellery'
-              : 'other';
+        const looksOffhand =
+          tags.includes('shield') ||
+          tags.includes('buckler') ||
+          tags.includes('focus') ||
+          tags.includes('quiver') ||
+          /shield|targe|buckler|quiver|focus/i.test(rawClass);
+        const inferredGroup: ItemCategoryGroup = looksOffhand
+          ? 'offhand'
+          : hasDef
+            ? 'armour'
+            : looksWeapon
+              ? 'weapon'
+              : looksAccessory
+                ? 'jewellery'
+                : 'other';
 
-        const candidateId = hasDottedSlug
-          ? liveSlug
-          : `${
-              inferredGroup === 'armour'
-                ? 'armour'
-                : inferredGroup === 'weapon'
-                  ? 'weapon'
-                  : inferredGroup === 'jewellery'
-                    ? 'accessory'
-                    : 'other'
-            }.${slugTail}`;
+        const derivedDynamicId = `${
+          inferredGroup === 'armour' || inferredGroup === 'offhand'
+            ? 'armour'
+            : inferredGroup === 'weapon'
+              ? 'weapon'
+              : inferredGroup === 'jewellery'
+                ? 'accessory'
+                : 'other'
+        }.${slugTail}`;
+
+        // Avoid collapsing distinct subclasses (e.g. TowerShield / Targe / CrestShield) into an already-registered
+        // built-in category ID like `armour.shield`; keep their own category ID while still resolving `tradeCategorySlug` to `liveSlug`.
+        const candidateId =
+          hasDottedSlug && !categoryById.has(liveSlug) ? liveSlug : derivedDynamicId;
 
         catId = candidateId;
         itemClassToCategoryId.set(rawClass, catId);
@@ -515,7 +528,7 @@ export function discoverCategoriesFromBaseItems(
             isWeapon: inferredGroup === 'weapon',
             defaultTags: Array.from(new Set([...tags, 'default'])),
             itemClass: rawClass,
-            tradeCategorySlug: liveSlug.includes('.') ? liveSlug : catId,
+            tradeCategorySlug: hasDottedSlug ? liveSlug : catId,
             isDynamic: true,
           };
           categoryById.set(catId, newCat);
@@ -1513,7 +1526,7 @@ function resolveImplicitSummaryInfo(
         }
 
         if (translations) {
-          const formatted = formatModTextAndScale(mod.stats, translations);
+          const formatted = formatModTextAndScale(mod.stats, translations, mod.text);
           if (formatted.statTexts.length > 0) {
             let valueOffset = 0;
             for (const line of formatted.statTexts) {
@@ -2338,21 +2351,242 @@ function detectIsLocalMod(
   return false;
 }
 
-function formatSingleFallbackStat(s: RepoeModStat): {
+/**
+ * Infers standard PoE 2 value-scaling index_handlers from known RePoE stat ID suffixes
+ * when `stat_translations` is unavailable or empty (e.g. Patch 1.0 `per_minute` regen -> `/ 60`).
+ */
+export function inferKnownStatScaleHandlers(statId: string): string[] {
+  const lower = statId.toLowerCase();
+  if (lower.endsWith('_per_minute') || lower.includes('_per_minute_')) {
+    return ['per_minute_to_per_second'];
+  }
+  if (lower.endsWith('_permyriad') || lower.includes('_permyriad_')) {
+    return ['divide_by_one_hundred'];
+  }
+  if (lower.endsWith('_ms') || lower.endsWith('_milliseconds')) {
+    return ['milliseconds_to_seconds'];
+  }
+  if (lower.endsWith('_tenths_of_a_second')) {
+    return ['divide_by_ten'];
+  }
+  return [];
+}
+
+const CONSTANT_NUMBER_PREFIX_RE =
+  /\b(?:per|for|every|within|last|past|first|next|after|before|at\s+least|up\s+to|maximum\s+of|minimum\s+of)\s+$/i;
+
+function approxMatchesStatMagnitude(num: number, stat?: RepoeModStat): boolean {
+  if (!stat) return false;
+  const target = Math.abs(num);
+  const rawMin = Math.abs(stat.min);
+  const rawMax = Math.abs(stat.max);
+  const candidates = [
+    rawMin,
+    rawMax,
+    rawMin / 60,
+    rawMax / 60,
+    rawMin / 100,
+    rawMax / 100,
+    rawMin / 10,
+    rawMax / 10,
+    rawMin / 1000,
+    rawMax / 1000,
+  ];
+  return candidates.some((c) => Math.abs(c - target) <= 0.05);
+}
+
+/**
+ * Templatizes a pre-rendered PoE 2 `mods.min.json` `mod.text` string into clean `#` placeholders
+ * and extracts the already-scaled `[min, max]` roll ranges (preserving constant numbers such as
+ * `per 10 Dexterity` or `for 4 seconds`, splitting multi-line hybrid mods, and normalizing reversed ranges).
+ */
+export function parseRepoeModText(
+  rawModText: string,
+  stats: RepoeModStat[]
+): {
+  text: string;
+  statTexts: string[];
+  isRangeMod: boolean;
+  isHybrid: boolean;
+  values: Array<{ min: number; max: number }>;
+} | null {
+  if (typeof rawModText !== 'string' || !rawModText.trim()) return null;
+
+  const rawLines = rawModText
+    .split(/\r?\n/)
+    .map((line) => cleanPoe2Markup(line))
+    .filter(Boolean);
+
+  if (rawLines.length === 0) return null;
+
+  const statTexts: string[] = [];
+  const extractedValues: Array<{ min: number; max: number }> = [];
+  let hasAddsDamageRange = false;
+  let statCursor = 0;
+
+  // Estimate expected stat count per line (handles 2-stat "Adds X to Y" lines cleanly)
+  const expectedPerLine = rawLines.map((line) =>
+    /\bAdds\s+(?:\(\s*-?\d+(?:\.\d+)?\s*(?:-|to)\s*-?\d+(?:\.\d+)?\s*\)|-?\d+(?:\.\d+)?)\s+to\s+(?:\(\s*-?\d+(?:\.\d+)?\s*(?:-|to)\s*-?\d+(?:\.\d+)?\s*\)|-?\d+(?:\.\d+)?)/i.test(
+      line
+    )
+      ? 2
+      : 1
+  );
+
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    let line = rawLines[lineIdx];
+    const lineValues: Array<{ min: number; max: number }> = [];
+    const expectedCount =
+      rawLines.length === 1 ? Math.max(stats.length, expectedPerLine[lineIdx]) : expectedPerLine[lineIdx];
+
+    // 1. Handle dual-endpoint "Adds X to Y ..." damage ranges first
+    const addsRangeRe =
+      /\b(Adds\s+)(?:\(\s*(-?\d+(?:\.\d+)?)\s*(?:-|to)\s*(-?\d+(?:\.\d+)?)\s*\)|(-?\d+(?:\.\d+)?))(\s+to\s+)(?:\(\s*(-?\d+(?:\.\d+)?)\s*(?:-|to)\s*(-?\d+(?:\.\d+)?)\s*\)|(-?\d+(?:\.\d+)?))/i;
+    const addsMatch = addsRangeRe.exec(line);
+    if (addsMatch) {
+      const a1 = Number(addsMatch[2] ?? addsMatch[4]);
+      const a2 = Number(addsMatch[3] ?? addsMatch[4]);
+      const b1 = Number(addsMatch[6] ?? addsMatch[8]);
+      const b2 = Number(addsMatch[7] ?? addsMatch[8]);
+      if (Number.isFinite(a1) && Number.isFinite(a2) && Number.isFinite(b1) && Number.isFinite(b2)) {
+        hasAddsDamageRange = true;
+        lineValues.push(
+          { min: roundScaledValue(Math.min(a1, a2)), max: roundScaledValue(Math.max(a1, a2)) },
+          { min: roundScaledValue(Math.min(b1, b2)), max: roundScaledValue(Math.max(b1, b2)) }
+        );
+        line =
+          line.slice(0, addsMatch.index) +
+          `${addsMatch[1]}#${addsMatch[5]}#` +
+          line.slice(addsMatch.index + addsMatch[0].length);
+      }
+    }
+
+    // 2. Replace all remaining parenthesized roll ranges `(a-b)` or `(a to b)` -> `#`
+    const parenRangeRe = /\(\s*(-?\d+(?:\.\d+)?)\s*(?:-|to)\s*(-?\d+(?:\.\d+)?)\s*\)/gi;
+    line = line.replace(parenRangeRe, (_full, rawA: string, rawB: string) => {
+      const a = Number(rawA);
+      const b = Number(rawB);
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        lineValues.push({
+          min: roundScaledValue(Math.min(a, b)),
+          max: roundScaledValue(Math.max(a, b)),
+        });
+      }
+      return '#';
+    });
+
+    // 3. If fixed-roll stats (min === max, rendered without parens like "+1 to Trap Limit" or "15% reduced Attribute Requirements")
+    //    still need placeholders on this line, replace matching non-constant standalone numbers with `#`.
+    while (lineValues.length < expectedCount) {
+      const expectedStat = stats[statCursor + lineValues.length];
+      const numRe = /(?<![a-zA-Z0-9.#])(-?\d+(?:\.\d+)?)(?![a-zA-Z0-9.])/g;
+      const matches: Array<{ index: number; length: number; raw: string; val: number; isConstantCtx: boolean }> = [];
+      let m: RegExpExecArray | null;
+      while ((m = numRe.exec(line)) !== null) {
+        const val = Number(m[1]);
+        if (!Number.isFinite(val)) continue;
+        const prefix = line.slice(0, m.index);
+        matches.push({
+          index: m.index,
+          length: m[0].length,
+          raw: m[0],
+          val,
+          isConstantCtx: CONSTANT_NUMBER_PREFIX_RE.test(prefix),
+        });
+      }
+      if (matches.length === 0) break;
+
+      const chosen =
+        matches.find((c) => !c.isConstantCtx && approxMatchesStatMagnitude(c.val, expectedStat)) ??
+        matches.find((c) => !c.isConstantCtx) ??
+        (lineValues.length === 0
+          ? matches.find((c) => approxMatchesStatMagnitude(c.val, expectedStat))
+          : undefined);
+
+      if (!chosen) break;
+
+      const absVal = roundScaledValue(Math.abs(chosen.val));
+      // If the raw token carried a leading '-' and wasn't preceded by '+' (e.g. "-5%"), normalize to signed value or positive magnitude
+      const replacement = chosen.raw.startsWith('-') ? '-#' : '#';
+      line =
+        line.slice(0, chosen.index) +
+        replacement +
+        line.slice(chosen.index + chosen.length);
+      lineValues.push({
+        min: chosen.raw.startsWith('-') ? roundScaledValue(chosen.val) : absVal,
+        max: chosen.raw.startsWith('-') ? roundScaledValue(chosen.val) : absVal,
+      });
+    }
+
+    const cleanedLine = line.replace(/\s+/g, ' ').trim();
+    if (cleanedLine) {
+      statTexts.push(cleanedLine);
+    }
+    extractedValues.push(...lineValues);
+    statCursor += Math.max(lineValues.length, expectedCount);
+  }
+
+  if (statTexts.length === 0) return null;
+
+  // Align values array with stats.length (prefer already-scaled extracted values; fall back to handler-scaled raw stats)
+  const values: Array<{ min: number; max: number }> =
+    extractedValues.length === stats.length
+      ? extractedValues
+      : stats.map((s, idx) => {
+          const ext = extractedValues[idx];
+          if (ext) return ext;
+          const handlers = inferKnownStatScaleHandlers(s.id);
+          return scaleStatRange(s.min, s.max, handlers.length > 0 ? handlers : undefined);
+        });
+
+  const isRangeMod =
+    stats.length === 2 &&
+    statTexts.length === 1 &&
+    (hasAddsDamageRange || /#\s+to\s+#/i.test(statTexts[0]));
+  const isHybrid = statTexts.length >= 2 || (stats.length >= 2 && !isRangeMod);
+  const text = cleanPoe2Markup(statTexts.join(' / '));
+
+  return {
+    text,
+    statTexts,
+    isRangeMod,
+    isHybrid,
+    values,
+  };
+}
+
+function formatSingleFallbackStat(
+  s: RepoeModStat,
+  fallbackTemplatesByStatId?: Map<string, string>
+): {
   text: string;
   value: { min: number; max: number };
   usedRawFallback: boolean;
 } {
+  const knownHandlers = inferKnownStatScaleHandlers(s.id);
   const builtin = BUILTIN_STAT_FALLBACKS[s.id];
   if (builtin) {
     const isNeg = Math.max(s.min, s.max) < 0;
     if (isNeg && builtin.negative) {
       const value = builtin.negateOnNegative
-        ? scaleStatRange(s.min, s.max, ['negate'])
-        : scaleStatRange(s.min, s.max);
+        ? scaleStatRange(s.min, s.max, [...knownHandlers, 'negate'])
+        : scaleStatRange(s.min, s.max, knownHandlers.length > 0 ? knownHandlers : undefined);
       return { text: builtin.negative, value, usedRawFallback: false };
     }
-    return { text: builtin.positive, value: scaleStatRange(s.min, s.max), usedRawFallback: false };
+    return {
+      text: builtin.positive,
+      value: scaleStatRange(s.min, s.max, knownHandlers.length > 0 ? knownHandlers : undefined),
+      usedRawFallback: false,
+    };
+  }
+
+  const learnedTemplate = fallbackTemplatesByStatId?.get(s.id);
+  if (learnedTemplate) {
+    return {
+      text: learnedTemplate,
+      value: scaleStatRange(s.min, s.max, knownHandlers.length > 0 ? knownHandlers : undefined),
+      usedRawFallback: false,
+    };
   }
 
   const isPct = s.id.includes('_%') || s.id.endsWith('_pct');
@@ -2365,7 +2599,7 @@ function formatSingleFallbackStat(s: RepoeModStat): {
 
   return {
     text: isPct ? `#% ${cleaned}` : `+# ${cleaned}`,
-    value: scaleStatRange(s.min, s.max),
+    value: scaleStatRange(s.min, s.max, knownHandlers.length > 0 ? knownHandlers : undefined),
     usedRawFallback: true,
   };
 }
@@ -2375,7 +2609,9 @@ function formatModTextAndScale(
   translations: {
     byCombo: Map<string, CompiledEnglishVariant[]>;
     bySingle: Map<string, CompiledEnglishVariant[]>;
-  }
+  },
+  rawModText?: string,
+  fallbackTemplatesByStatId?: Map<string, string>
 ): {
   text: string;
   statTexts: string[];
@@ -2399,6 +2635,7 @@ function formatModTextAndScale(
   const comboKey = statIds.join('|');
   const comboVariants = translations.byCombo.get(comboKey);
 
+  // Tier 1: Non-empty RePoE stat_translations combo match
   if (comboVariants && comboVariants.length > 0) {
     const chosen = selectBestVariant(comboVariants, stats);
     if (chosen) {
@@ -2418,18 +2655,47 @@ function formatModTextAndScale(
     }
   }
 
-  // Check if 2-stat min/max damage pair without combo translation
+  // Tier 2: Pre-rendered `mod.text` shipped directly inside RePoE `mods.min.json`
+  // (automatically recovers exact Patch 1.0 English text & already-scaled values when stat_translations is empty)
+  if (rawModText && rawModText.trim()) {
+    const parsedFromModText = parseRepoeModText(rawModText, stats);
+    if (parsedFromModText && parsedFromModText.text) {
+      return {
+        text: parsedFromModText.text,
+        statTexts: parsedFromModText.statTexts,
+        isRangeMod: parsedFromModText.isRangeMod,
+        isHybrid: parsedFromModText.isHybrid,
+        isFallbackText: false,
+        values: parsedFromModText.values,
+      };
+    }
+  }
+
+  // Check if 2-stat min/max damage pair without combo translation or mod.text
   if (stats.length === 2 && statIds[0].includes('minimum') && statIds[1].includes('maximum')) {
+    const learnedRange = fallbackTemplatesByStatId?.get(statIds[0]);
+    const values = stats.map((s) => {
+      const singleVariants = translations.bySingle.get(s.id);
+      const chosen = singleVariants ? selectBestVariant(singleVariants, [s]) : null;
+      const handlers = chosen?.indexHandlers[0] ?? inferKnownStatScaleHandlers(s.id);
+      return scaleStatRange(s.min, s.max, handlers.length > 0 ? handlers : undefined);
+    });
+    if (learnedRange && /#\s+to\s+#/i.test(learnedRange)) {
+      const cleanLearned = cleanPoe2Markup(learnedRange);
+      return {
+        text: cleanLearned,
+        statTexts: [cleanLearned],
+        isRangeMod: true,
+        isHybrid: false,
+        isFallbackText: false,
+        values,
+      };
+    }
     const cleanName = statIds[0]
       .replace(/^local_/, '')
       .replace(/minimum_/, '')
       .replace(/_/g, ' ')
       .replace(/\b\w/g, (l) => l.toUpperCase());
-    const values = stats.map((s) => {
-      const singleVariants = translations.bySingle.get(s.id);
-      const chosen = singleVariants ? selectBestVariant(singleVariants, [s]) : null;
-      return scaleStatRange(s.min, s.max, chosen?.indexHandlers[0]);
-    });
     const text = cleanPoe2Markup(`Adds # to # ${cleanName}`);
     return {
       text,
@@ -2452,7 +2718,7 @@ function formatModTextAndScale(
       parts.push(chosen.template);
       values.push(scaleStatRange(s.min, s.max, chosen.indexHandlers[0]));
     } else {
-      const fb = formatSingleFallbackStat(s);
+      const fb = formatSingleFallbackStat(s, fallbackTemplatesByStatId);
       if (fb.usedRawFallback) usedFallback = true;
       parts.push(fb.text);
       values.push(fb.value);
@@ -2598,6 +2864,25 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
   const casterBaseSamples = collectCasterBaseDebugSamples(baseItems, basesByCategory);
   const statIndex = buildStatLookupIndex(tradeStats);
 
+  // Build secondary stat-ID -> clean English template map from Trade stats (`repoeStatId`)
+  // and single-stat mods with pre-rendered `mod.text` for mods that lack `mod.text`
+  const fallbackTemplatesByStatId = new Map<string, string>();
+  for (const entry of tradeStats) {
+    if (entry.repoeStatId && !fallbackTemplatesByStatId.has(entry.repoeStatId)) {
+      const label = cleanPoe2Markup(entry.text);
+      if (label) fallbackTemplatesByStatId.set(entry.repoeStatId, label);
+    }
+  }
+  for (const rawMod of Object.values(mods)) {
+    if (!rawMod?.text || !rawMod.stats || rawMod.stats.length !== 1) continue;
+    const sid = rawMod.stats[0].id;
+    if (fallbackTemplatesByStatId.has(sid)) continue;
+    const parsed = parseRepoeModText(rawMod.text, rawMod.stats);
+    if (parsed && parsed.statTexts.length === 1 && parsed.statTexts[0]) {
+      fallbackTemplatesByStatId.set(sid, parsed.statTexts[0]);
+    }
+  }
+
   const hasPob2EssenceMap = Boolean(
     pob2Essences && typeof pob2Essences === 'object' && Object.keys(pob2Essences).length > 0
   );
@@ -2655,7 +2940,9 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
     const { text, statTexts, isRangeMod, isHybrid, isFallbackText, values } = formatModTextAndScale(
       mod.stats,
-      translations
+      translations,
+      mod.text,
+      fallbackTemplatesByStatId
     );
     if (!text) {
       return { added: false, skipReason: 'Empty translated stat description' };

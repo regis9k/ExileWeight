@@ -2,7 +2,7 @@ import { ModDatabase } from '../types/poe2';
 import { emitStorageWarning, isQuotaExceededError } from './presetsStorage';
 
 const DB_NAME = 'ExileWeightPoE2DB';
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 const STORE_NAME = 'databases';
 const ACTIVE_KEY = 'active_mod_database';
 

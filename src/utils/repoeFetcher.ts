@@ -187,7 +187,11 @@ function normalizeTranslationJson(data: unknown): RepoeTranslationEntry[] {
   if (Array.isArray(data)) {
     return data.filter(
       (item): item is RepoeTranslationEntry =>
-        Boolean(item) && typeof item === 'object' && Array.isArray((item as RepoeTranslationEntry).ids)
+        Boolean(item) &&
+        typeof item === 'object' &&
+        Array.isArray((item as RepoeTranslationEntry).ids) &&
+        Array.isArray((item as RepoeTranslationEntry).English) &&
+        ((item as RepoeTranslationEntry).English?.length ?? 0) > 0
     );
   }
   return [];
@@ -401,7 +405,7 @@ export async function fetchRepoeStatTranslations(
     translations: [],
     sourceLabel: null,
     warning:
-      'RePoE stat translations could not be located (404 / GitHub API unavailable). Indexed all downloaded mods using fallback labels — paste official Trade Stats in Plan B below to improve names and stat IDs.',
+      'RePoE stat_translations contained 0 English templates — automatically recovered in-game mod text and scaled values from mods.min.json.',
   };
 }
 

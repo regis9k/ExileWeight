@@ -175,6 +175,7 @@ export interface TradeStatEntry {
   text: string; // e.g., "+# to maximum Life"
   type: string; // "explicit" | "desecrated" | "pseudo" | "implicit" | "enchant" | "fractured" | ...
   ref?: string; // Original Exiled Exchange 2 `ref` metadata when imported from stats.ndjson
+  repoeStatId?: string; // Exact RePoE stat ID from Exiled Exchange 2 `id` field (e.g. "local_base_physical_damage_reduction_rating")
   aliases?: string[]; // Alternate matcher strings (e.g. negated forms from Exiled Exchange 2)
   option?: {
     options: Array<{ id: number | string; text: string }>;

@@ -28,6 +28,7 @@ import {
   getPseudoManualMappingKey,
   getRepoeManualMappingKey,
   matchModToTradeStat,
+  mergeTradeStatAnnotations,
   normalizeStatTemplate,
   normalizeStemTemplate,
   parseTradeStatsJson,
@@ -54,8 +55,10 @@ import {
   filterBaseItemsForCategory,
   formatBaseTypeOptionLabel,
   humanizeGrantedEffectId,
+  inferKnownStatScaleHandlers,
   isExcludedNonEquippableItemClass,
   isNormalRareDroppableBase,
+  parseRepoeModText,
   parseRepoeToDatabase,
   resolveCategoryFromEssenceClass,
   scaleStatRange,
@@ -89,6 +92,7 @@ import {
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
+  isSlugInLiveTradeCategories,
   isSocketableCategory,
   resolveTradeCategorySlug,
 } from '../data/categories';
@@ -578,7 +582,7 @@ test('RePoE parser indexes categories, defense subtypes, and pools accurately', 
     ],
     tradeStats: [
       { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },
-      { id: 'explicit.stat_809229260', text: '+# to Armour (Local)', type: 'explicit' },
+      { id: 'explicit.stat_3484657501', text: '+# to Armour (Local)', type: 'explicit' },
     ],
     manualMappings: {},
     repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
@@ -591,7 +595,7 @@ test('RePoE parser indexes categories, defense subtypes, and pools accurately', 
   const armour = gloveMods.find((m) => m.group === 'BaseLocalDefences')!;
 
   assert.equal(life.tradeStatId, 'explicit.stat_3299347043');
-  assert.equal(armour.tradeStatId, 'explicit.stat_809229260');
+  assert.equal(armour.tradeStatId, 'explicit.stat_3484657501');
   assert.deepEqual(armour.defenseSubtypes, ['str']);
 });
 
@@ -4194,8 +4198,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.028 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.028');
+  // 3. APP_VERSION bumped to 1.029 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.029');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5693,7 +5697,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 9);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 10);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7663,7 +7667,7 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
 });
 
 test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v7', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 9);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 10);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -12123,6 +12127,346 @@ test('v1.028 Deep Math Edge-Case Safety (tierEstimator, holisticEngine, weightCa
     assert.ok(Number.isFinite(s.targetFloor));
   }
 });
+
+test('v1.029 RePoE Patch 1.0 mods.min.json pre-rendered text recovery & per_minute scaling when stat_translations English is empty', () => {
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 10);
+
+  // 1. Direct parseRepoeModText unit cases
+  const fireRes = parseRepoeModText('+(6-10)% to [Resistances|Fire Resistance]', [
+    { id: 'base_fire_damage_resistance_%', min: 6, max: 10 },
+  ]);
+  assert.ok(fireRes);
+  assert.equal(fireRes.text, '+#% to Fire Resistance');
+  assert.deepEqual(fireRes.values, [{ min: 6, max: 10 }]);
+  assert.equal(fireRes.isHybrid, false);
+  assert.equal(fireRes.isRangeMod, false);
+
+  // Life regen already scaled in mod.text (60-120 per minute -> 1-2 per second)
+  const lifeRegen = parseRepoeModText('(1-2) Life Regeneration per second', [
+    { id: 'base_life_regeneration_rate_per_minute', min: 60, max: 120 },
+  ]);
+  assert.ok(lifeRegen);
+  assert.equal(lifeRegen.text, '# Life Regeneration per second');
+  assert.deepEqual(lifeRegen.values, [{ min: 1, max: 2 }]);
+
+  // Dual-endpoint damage range with fixed min and ranged max
+  const flatCold = parseRepoeModText('Adds 1 to (2-3) [Cold] damage to [Attack|Attacks]', [
+    { id: 'attack_minimum_added_cold_damage', min: 1, max: 1 },
+    { id: 'attack_maximum_added_cold_damage', min: 2, max: 3 },
+  ]);
+  assert.ok(flatCold);
+  assert.equal(flatCold.text, 'Adds # to # Cold damage to Attacks');
+  assert.equal(flatCold.isRangeMod, true);
+  assert.equal(flatCold.isHybrid, false);
+  assert.deepEqual(flatCold.values, [
+    { min: 1, max: 1 },
+    { min: 2, max: 3 },
+  ]);
+
+  // Fixed single roll (+1 Trap Limit) & negative reduced roll (15% reduced Attribute Requirements)
+  const trapLimit = parseRepoeModText('+1 to [Trap] [Limit]', [
+    { id: 'base_number_of_traps_allowed', min: 1, max: 1 },
+  ]);
+  assert.ok(trapLimit);
+  assert.equal(trapLimit.text, '+# to Trap Limit');
+  assert.deepEqual(trapLimit.values, [{ min: 1, max: 1 }]);
+
+  const redAttr = parseRepoeModText('15% reduced [Attributes|Attribute] Requirements', [
+    { id: 'local_attribute_requirements_+%', min: -15, max: -15 },
+  ]);
+  assert.ok(redAttr);
+  assert.equal(redAttr.text, '#% reduced Attribute Requirements');
+  assert.deepEqual(redAttr.values, [{ min: 15, max: 15 }]);
+
+  // Reversed range + constant number preservation (`per 10 Dexterity`)
+  const reversed = parseRepoeModText('(25-21)% reduced [Slow|Slowing] Potency of [Debuff|Debuffs] on You', [
+    { id: 'base_slow_potency_+%', min: -25, max: -21 },
+  ]);
+  assert.ok(reversed);
+  assert.equal(reversed.text, '#% reduced Slowing Potency of Debuffs on You');
+  assert.deepEqual(reversed.values, [{ min: 21, max: 25 }]);
+
+  const withConstant = parseRepoeModText('(3-5)% increased Attack Speed per 10 Dexterity', [
+    { id: 'attack_speed_+%_per_10_dex', min: 3, max: 5 },
+  ]);
+  assert.ok(withConstant);
+  assert.equal(withConstant.text, '#% increased Attack Speed per 10 Dexterity');
+  assert.deepEqual(withConstant.values, [{ min: 3, max: 5 }]);
+
+  // Multi-line hybrid mod (`\n`)
+  const hybridArmourLife = parseRepoeModText(
+    '(6-13)% increased [Armour|Armour]\n+(7-10) to maximum Life',
+    [
+      { id: 'local_physical_damage_reduction_rating_+%', min: 6, max: 13 },
+      { id: 'base_maximum_life', min: 7, max: 10 },
+    ]
+  );
+  assert.ok(hybridArmourLife);
+  assert.equal(hybridArmourLife.isHybrid, true);
+  assert.deepEqual(hybridArmourLife.statTexts, ['#% increased Armour', '+# to maximum Life']);
+  assert.equal(hybridArmourLife.text, '#% increased Armour / +# to maximum Life');
+  assert.deepEqual(hybridArmourLife.values, [
+    { min: 6, max: 13 },
+    { min: 7, max: 10 },
+  ]);
+
+  // Known stat ID handler fallback
+  assert.deepEqual(inferKnownStatScaleHandlers('base_life_regeneration_rate_per_minute'), [
+    'per_minute_to_per_second',
+  ]);
+  assert.deepEqual(inferKnownStatScaleHandlers('leech_permyriad'), ['divide_by_one_hundred']);
+
+  // 2. End-to-end parseRepoeToDatabase with empty-English Patch 1.0 stat_translations recovers clean text & scaled values
+  const db = parseRepoeToDatabase({
+    baseItems: {
+      'Metadata/Items/Armours/BodyArmours/BodyStr1': {
+        name: 'Plate Vest',
+        item_class: 'Body Armour',
+        domain: 'item',
+        release_state: 'released',
+        tags: ['str_armour', 'body_armour', 'armour', 'default'],
+        properties: { armour: 100 },
+      },
+    },
+    mods: {
+      LifeRegenT1: {
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['LifeRegeneration'],
+        name: 'of the Troll',
+        required_level: 78,
+        spawn_weights: [
+          { tag: 'body_armour', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+        stats: [{ id: 'base_life_regeneration_rate_per_minute', min: 1986, max: 2160 }],
+        text: '(33.1-36) Life Regeneration per second',
+      },
+      FireResT1: {
+        domain: 'item',
+        generation_type: 'suffix',
+        groups: ['FireResistance'],
+        name: 'of the Furnace',
+        required_level: 75,
+        spawn_weights: [
+          { tag: 'body_armour', weight: 1000 },
+          { tag: 'default', weight: 0 },
+        ],
+        stats: [{ id: 'base_fire_damage_resistance_%', min: 41, max: 45 }],
+        text: '+(41-45)% to [Resistances|Fire Resistance]',
+      },
+    },
+    // Patch 1.0 broken stat_translations with empty English arrays
+    statTranslations: [
+      { ids: ['base_life_regeneration_rate_per_minute'], English: [] },
+      { ids: ['base_fire_damage_resistance_%'], English: [] },
+    ],
+    tradeStats: [
+      {
+        id: 'explicit.stat_3325883026',
+        text: '# Life Regeneration per second',
+        type: 'explicit',
+        repoeStatId: 'base_life_regeneration_rate_per_minute',
+      },
+      {
+        id: 'explicit.stat_3372524247',
+        text: '+#% to Fire Resistance',
+        type: 'explicit',
+        repoeStatId: 'base_fire_damage_resistance_%',
+      },
+    ],
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'Test',
+  });
+
+  const chestMods = db.modsByCategory['armour.chest'] ?? [];
+  const regenMod = chestMods.find((m) => m.statIds?.[0] === 'base_life_regeneration_rate_per_minute');
+  assert.ok(regenMod);
+  assert.equal(regenMod.text, '# Life Regeneration per second');
+  assert.equal(regenMod.isFallbackText, false);
+  assert.deepEqual(regenMod.tiers[0].values[0], { min: 33.1, max: 36 });
+  assert.equal(regenMod.tradeStatId, 'explicit.stat_3325883026');
+
+  const fireMod = chestMods.find((m) => m.statIds?.[0] === 'base_fire_damage_resistance_%');
+  assert.ok(fireMod);
+  assert.equal(fireMod.text, '+#% to Fire Resistance');
+  assert.equal(fireMod.isFallbackText, false);
+  assert.equal(fireMod.tradeStatId, 'explicit.stat_3372524247');
+});
+
+test('v1.029 Exiled Exchange 2 Patch 1.0 resolve/stats NDJSON unwrapping, byRepoeId O(1) matching, verified fallback & Plan B annotation merge', () => {
+  // Real Patch 1.0 EE2 NDJSON wrapper lines for Armour & Attack Speed + single-line Crit Damage Bonus
+  const ee2Ndjson = [
+    JSON.stringify({
+      resolve: { strat: 'select', test: ['ARMOUR', null] },
+      stats: [
+        {
+          ref: '# to Armour',
+          matchers: [{ string: '# to Armour' }],
+          trade: { ids: { explicit: ['explicit.stat_3484657501'], desecrated: ['desecrated.stat_3484657501'] } },
+          id: 'local_base_physical_damage_reduction_rating',
+        },
+        {
+          ref: '# to Armour',
+          matchers: [{ string: '# to Armour' }],
+          trade: { ids: { explicit: ['explicit.stat_809229260'] } },
+          id: 'base_physical_damage_reduction_rating',
+        },
+      ],
+    }),
+    JSON.stringify({
+      resolve: { strat: 'select', test: ['WEAPON', null] },
+      stats: [
+        {
+          ref: '#% increased Attack Speed',
+          matchers: [{ string: '#% increased Attack Speed' }],
+          trade: { ids: { explicit: ['explicit.stat_210067635'] } },
+          id: 'local_attack_speed_+%',
+        },
+        {
+          ref: '#% increased Attack Speed',
+          matchers: [{ string: '#% increased Attack Speed' }],
+          trade: { ids: { explicit: ['explicit.stat_681332047'] } },
+          id: 'attack_speed_+%',
+        },
+      ],
+    }),
+    JSON.stringify({
+      ref: '#% increased Critical Damage Bonus',
+      matchers: [{ string: '#% increased Critical Damage Bonus' }],
+      trade: { ids: { explicit: ['explicit.stat_3556824919'] } },
+      id: 'base_critical_strike_multiplier_+',
+    }),
+  ].join('\n');
+
+  const parsedEe2 = parseTradeStatsJson(ee2Ndjson);
+  const index = buildStatLookupIndex(parsedEe2.entries);
+
+  // Wrapped entries must be unpacked with repoeStatId + `(Local)` ref annotation on ARMOUR/WEAPON children
+  assert.equal(index.byId.get('explicit.stat_3484657501')?.repoeStatId, 'local_base_physical_damage_reduction_rating');
+  assert.match(index.byId.get('explicit.stat_3484657501')?.ref ?? '', /\(Local\)/);
+  assert.equal(index.byId.get('explicit.stat_809229260')?.repoeStatId, 'base_physical_damage_reduction_rating');
+  assert.equal(index.byId.get('explicit.stat_210067635')?.repoeStatId, 'local_attack_speed_+%');
+  assert.equal(index.byId.get('explicit.stat_681332047')?.repoeStatId, 'attack_speed_+%');
+  assert.equal(index.byRepoeId.get('base_critical_strike_multiplier_+')?.[0]?.id, 'explicit.stat_3556824919');
+
+  // Local Armour matches local stat_3484657501; Global Gloves Attack Speed matches stat_681332047; Weapon Attack Speed matches local stat_210067635
+  const localArmourMod: ModDefinition = {
+    id: 'armour.chest::FlatArmour::prefix::base',
+    group: 'FlatArmour',
+    categoryId: 'armour.chest',
+    text: '+# to Armour',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_base_physical_damage_reduction_rating'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 80, values: [{ min: 100, max: 140 }] }],
+  };
+  assert.equal(matchModToTradeStat(localArmourMod, index, {}).statId, 'explicit.stat_3484657501');
+
+  const glovesAsMod: ModDefinition = {
+    id: 'armour.gloves::AS::suffix::base',
+    group: 'AS',
+    categoryId: 'armour.gloves',
+    text: '#% increased Attack Speed',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['attack_speed_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 80, values: [{ min: 14, max: 16 }] }],
+  };
+  assert.equal(matchModToTradeStat(glovesAsMod, index, {}).statId, 'explicit.stat_681332047');
+
+  // Verified fallback synthesis: even if an upstream mirror omits `local_physical_damage_reduction_rating_+%` (stat_1062208444),
+  // matchModToTradeStat still resolves `explicit.stat_1062208444` instead of unmapped `Map ID`.
+  const armourPctMod: ModDefinition = {
+    id: 'armour.chest::ArmourPct::prefix::base',
+    group: 'ArmourPct',
+    categoryId: 'armour.chest',
+    text: '#% increased Armour',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_physical_damage_reduction_rating_+%'],
+    tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 80, values: [{ min: 101, max: 110 }] }],
+  };
+  assert.equal(matchModToTradeStat(armourPctMod, index, {}).statId, 'explicit.stat_1062208444');
+
+  // Plan B official Trade stats enrichment preserves EE2 `repoeStatId` & `(Local)` annotations by exact ID
+  const officialStats = parseTradeStatsJson(
+    JSON.stringify({
+      result: [
+        {
+          id: 'explicit',
+          entries: [
+            { id: 'explicit.stat_3484657501', text: '+# to Armour', type: 'explicit' },
+            { id: 'explicit.stat_3556824919', text: '#% increased Critical Damage Bonus', type: 'explicit' },
+          ],
+        },
+      ],
+    })
+  ).entries;
+  const enriched = mergeTradeStatAnnotations(officialStats, parsedEe2.entries);
+  assert.equal(enriched[0].repoeStatId, 'local_base_physical_damage_reduction_rating');
+  assert.match(enriched[0].ref ?? '', /\(Local\)/);
+  assert.equal(enriched[1].repoeStatId, 'base_critical_strike_multiplier_+');
+});
+
+test('v1.029 Patch 1.0 Trade category slug resolution (TrapTool, TowerShield, Targe, CrestShield) & isSlugInLiveTradeCategories', () => {
+  const liveFiltersWithoutSubclasses = [
+    { id: 'armour.shield', text: 'Shield' },
+    { id: 'armour.buckler', text: 'Buckler' },
+    { id: 'armour.focus', text: 'Focus' },
+    { id: 'weapon.trap', text: 'Traps' },
+    { id: 'weapon.onemace', text: 'One-Handed Mace' },
+  ];
+
+  // TrapTool / Trap Tool strips trailing "Tool" and matches live "Traps" -> weapon.trap
+  assert.equal(resolveTradeCategorySlug('TrapTool', liveFiltersWithoutSubclasses), 'weapon.trap');
+  assert.equal(resolveTradeCategorySlug('Trap Tool', liveFiltersWithoutSubclasses), 'weapon.trap');
+  assert.equal(
+    resolveTradeCategorySlug(
+      { id: 'weapon.traptool', label: 'Trap Tool', itemClass: 'TrapTool', tradeCategorySlug: 'weapon.traptool' },
+      liveFiltersWithoutSubclasses
+    ),
+    'weapon.trap'
+  );
+
+  // Shield subclasses without dedicated live filters fall back to live `armour.shield`
+  assert.equal(resolveTradeCategorySlug('TowerShield', liveFiltersWithoutSubclasses), 'armour.shield');
+  assert.equal(resolveTradeCategorySlug('Tower Shield', liveFiltersWithoutSubclasses), 'armour.shield');
+  assert.equal(resolveTradeCategorySlug('Targe', liveFiltersWithoutSubclasses), 'armour.shield');
+  assert.equal(resolveTradeCategorySlug('CrestShield', liveFiltersWithoutSubclasses), 'armour.shield');
+  assert.equal(
+    resolveTradeCategorySlug(
+      { id: 'armour.towershield', label: 'Tower Shield', itemClass: 'TowerShield', tradeCategorySlug: 'armour.towershield' },
+      liveFiltersWithoutSubclasses
+    ),
+    'armour.shield'
+  );
+
+  // Shield subclasses WITH dedicated live filters pick the exact dedicated live slug first
+  const liveFiltersWithSubclasses = [
+    ...liveFiltersWithoutSubclasses,
+    { id: 'armour.towershield', text: 'Tower Shields' },
+    { id: 'armour.targe', text: 'Targes' },
+    { id: 'armour.crestshield', text: 'Crest Shields' },
+  ];
+  assert.equal(resolveTradeCategorySlug('TowerShield', liveFiltersWithSubclasses), 'armour.towershield');
+  assert.equal(resolveTradeCategorySlug('Targe', liveFiltersWithSubclasses), 'armour.targe');
+  assert.equal(resolveTradeCategorySlug('CrestShield', liveFiltersWithSubclasses), 'armour.crestshield');
+
+  // isSlugInLiveTradeCategories cleanly distinguishes live vs derived slugs
+  assert.equal(isSlugInLiveTradeCategories('armour.shield', liveFiltersWithoutSubclasses), true);
+  assert.equal(isSlugInLiveTradeCategories('weapon.trap', liveFiltersWithoutSubclasses), true);
+  assert.equal(isSlugInLiveTradeCategories('weapon.traptool', liveFiltersWithoutSubclasses), false);
+  assert.equal(isSlugInLiveTradeCategories('armour.targe', liveFiltersWithoutSubclasses), false);
+});
+
 
 
 

@@ -411,13 +411,25 @@ const STATIC_CATEGORY_SLUG_ALIASES: Record<string, string> = {
   talismans: 'weapon.talisman',
   trap: 'weapon.trap',
   traps: 'weapon.trap',
+  traptool: 'weapon.trap',
   'trap tool': 'weapon.trap',
   'trap tools': 'weapon.trap',
+  'tower shield': 'armour.shield',
+  'tower shields': 'armour.shield',
+  towershield: 'armour.shield',
+  'crest shield': 'armour.shield',
+  'crest shields': 'armour.shield',
+  crestshield: 'armour.shield',
+  targe: 'armour.shield',
+  targes: 'armour.shield',
 };
+
+const SHIELD_SUBCLASS_RE = /\b(?:tower\s*shield|crest\s*shield|targe)s?\b/i;
 
 function normalizeCategoryLookupKey(raw: string): string {
   return raw
     .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ');
@@ -498,13 +510,28 @@ export function buildTradeCategorySlugIndex(
 }
 
 /**
+ * O(1) check whether a resolved Trade category slug actually exists in the live synced
+ * `/api/trade2/data/filters` options list (used by Diagnostics to flag derived guesses).
+ */
+export function isSlugInLiveTradeCategories(
+  slug: string | undefined,
+  cachedTradeCategories?: ReadonlyArray<{ id: string; text: string }>
+): boolean {
+  if (!slug || !slug.trim() || !cachedTradeCategories || cachedTradeCategories.length === 0) {
+    return false;
+  }
+  const index = buildTradeCategorySlugIndex(cachedTradeCategories);
+  return index.byIdLower.has(slug.trim().toLowerCase());
+}
+
+/**
  * O(1) resolution of a category (or raw class name) to its official PoE 2 Trade API
  * `type_filters.category.option` slug:
  *  0. Explicit user `categorySlugOverrides` (saved in localStorage) — instant launch-day escape hatch.
- *  1. Exact ID or case-insensitive / singular-plural label match against live cached
- *     `/api/trade2/data/filters` options (handles Patch 1.0 Traps & any new class automatically).
- *  2. Category's pre-resolved `tradeCategorySlug` (if present).
- *  3. Static PoE 2 alias dictionary & built-in category ID fallback.
+ *  1. Exact ID or case-insensitive / CamelCase / singular-plural / trailing-"Tool" / shield-subclass
+ *     match against live cached `/api/trade2/data/filters` options.
+ *  2. Static PoE 2 alias dictionary (never inventing bogus `armour.towershield` / `weapon.traptool`).
+ *  3. Category's pre-resolved `tradeCategorySlug` or built-in category ID fallback.
  */
 export function resolveTradeCategorySlug(
   categoryOrName: string | Pick<ItemCategoryMeta, 'id' | 'label' | 'itemClass' | 'tradeCategorySlug'>,
@@ -523,19 +550,43 @@ export function resolveTradeCategorySlug(
   const index = buildTradeCategorySlugIndex(cachedTradeCategories);
 
   const lookupInLiveIndex = (candidate?: string): string | undefined => {
-    if (!candidate || !candidate.trim()) return undefined;
+    if (!candidate || !candidate.trim() || index.byIdLower.size === 0) return undefined;
     const trimmed = candidate.trim();
+
+    // 1. Exact case-insensitive match on live Trade slug ID
     const byId = index.byIdLower.get(trimmed.toLowerCase());
     if (byId) return byId;
 
+    // 2. Normalized CamelCase + hyphen/space + "One-Handed" <-> "One Hand" match on live text
     const norm = normalizeCategoryLookupKey(trimmed)
       .replace(/\bone handed\b/g, 'one hand')
       .replace(/\btwo handed\b/g, 'two hand');
     const exact = index.byNormalizedLabel.get(norm);
     if (exact) return exact;
 
+    // 3. Singular/plural normalization (Trap <-> Traps, Shield <-> Shields, Targe <-> Targes, Focus <-> Foci, etc.)
     const singular = singularizeCategoryKey(norm);
-    return index.bySingularLabel.get(singular);
+    const bySingular = index.bySingularLabel.get(singular);
+    if (bySingular) return bySingular;
+
+    // 4. Strip trailing " Tool" / " Tools" (e.g. "Trap Tool" / "TrapTool" -> "Trap" / "Traps")
+    const withoutTool = norm.replace(/\s+tools?$/i, '').trim();
+    if (withoutTool && withoutTool !== norm) {
+      const toolExact = index.byNormalizedLabel.get(withoutTool);
+      if (toolExact) return toolExact;
+      const toolSingular = index.bySingularLabel.get(singularizeCategoryKey(withoutTool));
+      if (toolSingular) return toolSingular;
+    }
+
+    // 5. Shield subclasses (Tower Shield, Crest Shield, Targe): exact dedicated subclass slug was already
+    //    checked in steps 1-3 above; if absent in live Trade filters, cleanly fall back to live `armour.shield`.
+    if (SHIELD_SUBCLASS_RE.test(norm)) {
+      const liveShield =
+        index.byIdLower.get('armour.shield') ?? index.bySingularLabel.get('shield');
+      if (liveShield) return liveShield;
+    }
+
+    return undefined;
   };
 
   if (typeof categoryOrName === 'string') {
@@ -543,16 +594,18 @@ export function resolveTradeCategorySlug(
     if (liveHit) return liveHit;
 
     const norm = normalizeCategoryLookupKey(categoryOrName);
+    const withoutTool = norm.replace(/\s+tools?$/i, '').trim();
     const aliasHit =
       STATIC_CATEGORY_SLUG_ALIASES[norm] ??
-      STATIC_CATEGORY_SLUG_ALIASES[singularizeCategoryKey(norm)];
+      STATIC_CATEGORY_SLUG_ALIASES[singularizeCategoryKey(norm)] ??
+      (withoutTool ? STATIC_CATEGORY_SLUG_ALIASES[withoutTool] : undefined);
     if (aliasHit) {
       return index.byIdLower.get(aliasHit.toLowerCase()) ?? aliasHit;
     }
     return categoryOrName.trim();
   }
 
-  // Object form: try live Trade filters against explicit slug, itemClass, label, and id
+  // Object form: try live Trade filters against explicit slug, itemClass, label, and id FIRST
   const liveFromSlug = lookupInLiveIndex(categoryOrName.tradeCategorySlug);
   if (liveFromSlug) return liveFromSlug;
 
@@ -565,17 +618,23 @@ export function resolveTradeCategorySlug(
   const liveFromId = lookupInLiveIndex(categoryOrName.id);
   if (liveFromId) return liveFromId;
 
-  if (categoryOrName.tradeCategorySlug && categoryOrName.tradeCategorySlug.trim()) {
-    return categoryOrName.tradeCategorySlug.trim();
-  }
-
+  // Check static aliases (e.g. Trap Tool -> weapon.trap, Tower Shield / Targe / Crest Shield -> armour.shield)
+  // before falling back to a stale/derived `tradeCategorySlug`
   for (const raw of [categoryOrName.itemClass, categoryOrName.label]) {
     if (!raw) continue;
     const norm = normalizeCategoryLookupKey(raw);
+    const withoutTool = norm.replace(/\s+tools?$/i, '').trim();
     const aliasHit =
       STATIC_CATEGORY_SLUG_ALIASES[norm] ??
-      STATIC_CATEGORY_SLUG_ALIASES[singularizeCategoryKey(norm)];
-    if (aliasHit) return aliasHit;
+      STATIC_CATEGORY_SLUG_ALIASES[singularizeCategoryKey(norm)] ??
+      (withoutTool ? STATIC_CATEGORY_SLUG_ALIASES[withoutTool] : undefined);
+    if (aliasHit) {
+      return index.byIdLower.get(aliasHit.toLowerCase()) ?? aliasHit;
+    }
+  }
+
+  if (categoryOrName.tradeCategorySlug && categoryOrName.tradeCategorySlug.trim()) {
+    return categoryOrName.tradeCategorySlug.trim();
   }
 
   return categoryOrName.id;

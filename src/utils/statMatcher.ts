@@ -102,33 +102,78 @@ export interface ParsedTradeStatsResult {
 }
 
 interface ExiledExchangeStatObj {
+  id?: string;
   ref?: string;
   matchers?: Array<{ string?: string; negate?: boolean }>;
   trade?: {
     ids?: Record<string, string[]>;
   };
+  /** Exiled Exchange 2 Patch 1.0+ wrapper for ambiguous local/global stats (e.g. Armour, Attack Speed, Movement Speed, Spirit) */
+  resolve?: {
+    strat?: string;
+    test?: Array<string | Record<string, unknown> | null>;
+  };
+  stats?: ExiledExchangeStatObj[];
 }
 
 /**
- * Extracts all TradeStatEntry records from an Exiled Exchange 2 NDJSON/JSON stat object,
- * preserving `(Local)` annotations and `ref` metadata and attaching alternate `matchers[].string` as aliases.
+ * Extracts all TradeStatEntry records from an Exiled Exchange 2 NDJSON/JSON stat object
+ * (including Patch 1.0+ `{ resolve, stats: [...] }` wrapper objects), preserving `(Local)` annotations,
+ * `ref` metadata, exact RePoE `id` (`repoeStatId`), and alternate `matchers[].string` aliases.
  */
 function extractExiledExchangeEntries(
   obj: ExiledExchangeStatObj,
-  pushEntry: (id: unknown, text: unknown, type: unknown, aliases?: string[], ref?: string) => void
+  pushEntry: (
+    id: unknown,
+    text: unknown,
+    type: unknown,
+    aliases?: string[],
+    ref?: string,
+    repoeStatId?: string
+  ) => void,
+  resolveHint?: string | Record<string, unknown> | null
 ): void {
+  // Handle Exiled Exchange 2 Patch 1.0+ multi-stat wrapper: { resolve: { strat, test }, stats: [...] }
+  if (Array.isArray(obj?.stats) && obj.stats.length > 0) {
+    const tests = Array.isArray(obj.resolve?.test) ? obj.resolve!.test : [];
+    for (let i = 0; i < obj.stats.length; i++) {
+      const child = obj.stats[i];
+      if (child && typeof child === 'object') {
+        extractExiledExchangeEntries(child, pushEntry, tests[i] ?? null);
+      }
+    }
+    return;
+  }
+
   if (!obj?.trade?.ids || typeof obj.trade.ids !== 'object') return;
-  const refText = typeof obj.ref === 'string' && obj.ref.trim() ? obj.ref.trim() : undefined;
+  const rawRepoeId =
+    typeof obj.id === 'string' && obj.id.trim() && !obj.id.includes('.') ? obj.id.trim() : undefined;
+
+  const isResolveLocal =
+    resolveHint === 'ARMOUR' ||
+    resolveHint === 'WEAPON' ||
+    Boolean(rawRepoeId && /^local_/i.test(rawRepoeId));
+
+  const rawRefText = typeof obj.ref === 'string' && obj.ref.trim() ? obj.ref.trim() : undefined;
+  const refText =
+    rawRefText && isResolveLocal && !/\(local\)/i.test(rawRefText)
+      ? `${rawRefText} (Local)`
+      : rawRefText;
+
   const matcherStrings = Array.isArray(obj.matchers)
     ? obj.matchers
         .map((m) => (typeof m?.string === 'string' ? m.string.trim() : ''))
         .filter(Boolean)
     : [];
 
-  const canonicalText = refText || matcherStrings[0];
+  const canonicalText =
+    refText ||
+    (isResolveLocal && matcherStrings[0] && !/\(local\)/i.test(matcherStrings[0])
+      ? `${matcherStrings[0]} (Local)`
+      : matcherStrings[0]);
   if (!canonicalText) return;
 
-  const isCanonicalLocal = /\(local\)/i.test(canonicalText);
+  const isCanonicalLocal = /\(local\)/i.test(refText ?? canonicalText);
   const aliases: string[] = [];
   for (const ms of matcherStrings) {
     // Keep `(Local)` constraint intact on aliases so global mods never hijack a local Trade ID
@@ -142,7 +187,7 @@ function extractExiledExchangeEntries(
     if (!Array.isArray(idList)) continue;
     for (const statId of idList) {
       if (typeof statId === 'string' && statId.trim()) {
-        pushEntry(statId.trim(), canonicalText, poolType, aliases, refText);
+        pushEntry(statId.trim(), canonicalText, poolType, aliases, refText, rawRepoeId);
       }
     }
   }
@@ -152,7 +197,7 @@ function extractExiledExchangeEntries(
  * Parses raw Trade stats from either:
  * 1) Official PoE 2 Trade API JSON: { result: [ { id, label, entries: [ { id, text, type } ] } ] }
  * 2) Flat array of TradeStatEntry objects
- * 3) NDJSON lines (used by Exiled Exchange 2 `stats.ndjson`)
+ * 3) NDJSON lines (used by Exiled Exchange 2 `stats.ndjson`, including Patch 1.0+ `{ resolve, stats }` wrappers)
  */
 export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
   const trimmed = rawText.trim();
@@ -168,13 +213,16 @@ export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
     text: unknown,
     type: unknown,
     aliases?: string[],
-    ref?: string
+    ref?: string,
+    repoeStatId?: string
   ) => {
     if (typeof id !== 'string' || typeof text !== 'string') return;
     const cleanId = id.trim();
     const cleanText = cleanPoe2Markup(text);
     // Preserve raw EE2 `ref` string cleanly (keeping any `(Local)`, `(Global)`, `(Shield)` tags intact)
     const rawRef = typeof ref === 'string' && ref.trim() ? ref.trim() : undefined;
+    const cleanRepoeId =
+      typeof repoeStatId === 'string' && repoeStatId.trim() ? repoeStatId.trim() : undefined;
     if (!cleanId || !cleanText) return;
 
     const existing = entryById.get(cleanId);
@@ -185,6 +233,9 @@ export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
           (/\(local\)|\blocal\b/i.test(rawRef) && !/\(local\)|\blocal\b/i.test(existing.ref)))
       ) {
         existing.ref = rawRef;
+      }
+      if (cleanRepoeId && !existing.repoeStatId) {
+        existing.repoeStatId = cleanRepoeId;
       }
       if (aliases && aliases.length > 0) {
         const merged = new Set(existing.aliases ?? []);
@@ -215,6 +266,7 @@ export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
       text: cleanText,
       type: inferredType,
       ...(rawRef ? { ref: rawRef } : {}),
+      ...(cleanRepoeId ? { repoeStatId: cleanRepoeId } : {}),
       ...(cleanAliases && cleanAliases.length > 0 ? { aliases: cleanAliases } : {}),
     };
     entryById.set(cleanId, entry);
@@ -231,7 +283,14 @@ export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
         if (group && Array.isArray(group.entries)) {
           const groupType = typeof group.id === 'string' ? group.id.toLowerCase() : undefined;
           for (const entry of group.entries) {
-            pushEntry(entry?.id, entry?.text, entry?.type ?? groupType, undefined, entry?.ref);
+            pushEntry(
+              entry?.id,
+              entry?.text,
+              entry?.type ?? groupType,
+              undefined,
+              entry?.ref,
+              entry?.repoeStatId
+            );
           }
         }
       }
@@ -239,16 +298,26 @@ export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
       for (const item of data) {
         if (item && Array.isArray(item.entries)) {
           for (const entry of item.entries) {
-            pushEntry(entry?.id, entry?.text, entry?.type ?? item.id, undefined, entry?.ref);
+            pushEntry(
+              entry?.id,
+              entry?.text,
+              entry?.type ?? item.id,
+              undefined,
+              entry?.ref,
+              entry?.repoeStatId
+            );
           }
         } else if (item?.id && item?.text) {
-          pushEntry(item.id, item.text, item.type, item.aliases, item.ref);
-        } else if (item?.trade?.ids) {
+          pushEntry(item.id, item.text, item.type, item.aliases, item.ref, item.repoeStatId);
+        } else if (item?.trade?.ids || Array.isArray(item?.stats)) {
           extractExiledExchangeEntries(item as ExiledExchangeStatObj, pushEntry);
         }
       }
     } else if (data && typeof data === 'object') {
-      if ((data as ExiledExchangeStatObj).trade?.ids) {
+      if (
+        (data as ExiledExchangeStatObj).trade?.ids ||
+        Array.isArray((data as ExiledExchangeStatObj).stats)
+      ) {
         extractExiledExchangeEntries(data as ExiledExchangeStatObj, pushEntry);
       } else {
         for (const [key, val] of Object.entries(data)) {
@@ -270,8 +339,8 @@ export function parseTradeStatsJson(rawText: string): ParsedTradeStatsResult {
       try {
         const obj = JSON.parse(cleanLine);
         if (obj?.id && obj?.text) {
-          pushEntry(obj.id, obj.text, obj.type, obj.aliases, obj.ref);
-        } else if (obj?.trade?.ids) {
+          pushEntry(obj.id, obj.text, obj.type, obj.aliases, obj.ref, obj.repoeStatId);
+        } else if (obj?.trade?.ids || Array.isArray(obj?.stats)) {
           extractExiledExchangeEntries(obj as ExiledExchangeStatObj, pushEntry);
         }
       } catch {
@@ -427,6 +496,8 @@ function classifyInflatingRuneBuckets(entry: TradeStatEntry): InflatingRuneBucke
 
 export interface StatLookupIndex {
   byId: Map<string, TradeStatEntry>;
+  /** Exact O(1) lookup from RePoE stat ID (`entry.repoeStatId` from EE2 `stats.ndjson`) -> matching Trade stats */
+  byRepoeId: Map<string, TradeStatEntry[]>;
   /** Exact sign-agnostic, `(Local)`-stripped normalized text (from entry.text & entry.aliases) -> matching stats */
   byNormalizedText: Map<string, TradeStatEntry[]>;
   /** `${type}::${normalizedText}` (e.g. `explicit::# to maximum life`, `pseudo::#% total elemental resistance`) -> matching stats */
@@ -463,6 +534,7 @@ export function normalizePseudoExactText(text: string): string {
  */
 export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIndex {
   const byId = new Map<string, TradeStatEntry>();
+  const byRepoeId = new Map<string, TradeStatEntry[]>();
   const byNormalizedText = new Map<string, TradeStatEntry[]>();
   const byTypeAndNormalizedText = new Map<string, TradeStatEntry[]>();
   const byTypeAndNorm = new Map<string, TradeStatEntry[]>();
@@ -506,6 +578,9 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
       entry.type === entryType ? entry : { ...entry, type: entryType };
 
     byId.set(normalizedEntry.id, normalizedEntry);
+    if (normalizedEntry.repoeStatId) {
+      pushMapList(byRepoeId, normalizedEntry.repoeStatId, normalizedEntry);
+    }
 
     // Pre-index native PoE 2 `pseudo.*` stats once per Trade catalog (exact lowercase + sign-agnostic keys)
     if (normalizedEntry.id.startsWith('pseudo.')) {
@@ -592,6 +667,7 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
 
   return {
     byId,
+    byRepoeId,
     byNormalizedText,
     byTypeAndNormalizedText,
     byTypeAndNorm,
@@ -604,6 +680,51 @@ export function buildStatLookupIndex(tradeStats: TradeStatEntry[]): StatLookupIn
     pseudoByNormalizedText,
     inflatingRunes,
   };
+}
+
+/**
+ * Enriches a primary Trade stats list (e.g. official `/api/trade2/data/stats` JSON imported via Plan B)
+ * with `repoeStatId`, `ref`, and `aliases` annotations from a secondary source (e.g. Exiled Exchange 2 `stats.ndjson`)
+ * matched strictly by exact Trade `entry.id`.
+ */
+export function mergeTradeStatAnnotations(
+  primaryEntries: TradeStatEntry[],
+  annotationEntries: TradeStatEntry[]
+): TradeStatEntry[] {
+  if (!annotationEntries || annotationEntries.length === 0) return primaryEntries;
+  const annotationsById = new Map<string, TradeStatEntry>();
+  for (const entry of annotationEntries) {
+    if (entry.repoeStatId || entry.ref || (entry.aliases && entry.aliases.length > 0)) {
+      annotationsById.set(entry.id, entry);
+    }
+  }
+  if (annotationsById.size === 0) return primaryEntries;
+
+  return primaryEntries.map((entry) => {
+    const ann = annotationsById.get(entry.id);
+    if (!ann) return entry;
+    const nextRef = entry.ref ?? ann.ref;
+    const nextRepoeId = entry.repoeStatId ?? ann.repoeStatId;
+    const nextAliases =
+      entry.aliases && entry.aliases.length > 0
+        ? entry.aliases
+        : ann.aliases && ann.aliases.length > 0
+          ? ann.aliases
+          : undefined;
+    if (
+      nextRef === entry.ref &&
+      nextRepoeId === entry.repoeStatId &&
+      nextAliases === entry.aliases
+    ) {
+      return entry;
+    }
+    return {
+      ...entry,
+      ...(nextRef ? { ref: nextRef } : {}),
+      ...(nextRepoeId ? { repoeStatId: nextRepoeId } : {}),
+      ...(nextAliases ? { aliases: nextAliases } : {}),
+    };
+  });
 }
 
 /**
@@ -1099,6 +1220,33 @@ export function matchModToTradeStat(
           isLocal: effectiveIsLocal,
         };
       }
+      // If the upstream mirror omitted a verified official GGG hash, still emit the verified pool-prefixed ID
+      // so core stats (Armour, Evasion, ES, Attack Speed, Spirit, Accuracy, etc.) never degrade to `Map ID`.
+      const primaryPool = preferredTypes[0] ?? 'explicit';
+      return {
+        statId: `${primaryPool}.${verifiedHash}`,
+        statText: mod.statTexts?.[0] ?? mod.text,
+        isManual: false,
+        resolutionTier: 'verified_map',
+        primaryRepoeStatId,
+        isLocal: effectiveIsLocal,
+      };
+    }
+
+    // Tier 2.5: Exact O(1) match via Exiled Exchange 2 `repoeStatId` (`id` field in stats.ndjson)
+    const repoeCandidates = index.byRepoeId.get(primaryRepoeStatId);
+    if (repoeCandidates && repoeCandidates.length > 0) {
+      const picked = pickBestCandidateWithTier(repoeCandidates, preferredTypes, effectiveIsLocal);
+      if (picked) {
+        return {
+          statId: picked.entry.id,
+          statText: picked.entry.text,
+          isManual: false,
+          resolutionTier: 'verified_map',
+          primaryRepoeStatId,
+          isLocal: effectiveIsLocal,
+        };
+      }
     }
   }
 
@@ -1129,7 +1277,7 @@ export function matchModToTradeStat(
     const subRepoeId = mod.statIds && mod.statIds[i] ? mod.statIds[i] : primaryRepoeStatId;
     const subIsLocal = isModPrimaryStatLocal(mod, subRepoeId);
 
-    // Check Tier 1/2 specifically for secondary subline if primary subline didn't exist in Trade
+    // Check Tier 1/2/2.5 specifically for secondary subline if primary subline didn't exist in Trade
     if (i > 0 && subRepoeId) {
       const subManual = lookupManualOverrideForMod(mod, index, manualMappings, subRepoeId);
       if (subManual) {
@@ -1149,6 +1297,29 @@ export function matchModToTradeStat(
           return {
             statId: subVerifiedHit.id,
             statText: subVerifiedHit.text,
+            isManual: false,
+            resolutionTier: 'verified_map',
+            primaryRepoeStatId: subRepoeId,
+            isLocal: subIsLocal,
+          };
+        }
+        const primaryPool = preferredTypes[0] ?? 'explicit';
+        return {
+          statId: `${primaryPool}.${subVerifiedHash}`,
+          statText: subText,
+          isManual: false,
+          resolutionTier: 'verified_map',
+          primaryRepoeStatId: subRepoeId,
+          isLocal: subIsLocal,
+        };
+      }
+      const subRepoeCandidates = index.byRepoeId.get(subRepoeId);
+      if (subRepoeCandidates && subRepoeCandidates.length > 0) {
+        const picked = pickBestCandidateWithTier(subRepoeCandidates, preferredTypes, subIsLocal);
+        if (picked) {
+          return {
+            statId: picked.entry.id,
+            statText: picked.entry.text,
             isManual: false,
             resolutionTier: 'verified_map',
             primaryRepoeStatId: subRepoeId,

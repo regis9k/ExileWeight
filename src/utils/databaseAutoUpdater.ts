@@ -26,7 +26,11 @@ import {
   withCacheBust,
 } from './repoeFetcher';
 import { CURRENT_REPOE_SCHEMA_VERSION, parseRepoeToDatabase } from './repoeParser';
-import { buildStatLookupIndex, matchModToTradeStat } from './statMatcher';
+import {
+  buildStatLookupIndex,
+  matchModToTradeStat,
+  mergeTradeStatAnnotations,
+} from './statMatcher';
 import {
   countCorruptedUniqueBaseTypes,
   hasCorruptedUniqueBaseTypes,
@@ -329,8 +333,11 @@ export async function runFullDatabaseAutoFetch(
         detail: `${transResult.translations.length.toLocaleString()} templates (${transResult.sourceLabel})`,
       });
     } else {
-      onStep?.({ index: 2, state: 'warning', detail: 'Fallback labels used' });
-      if (transResult.warning) warnings.push(transResult.warning);
+      onStep?.({
+        index: 2,
+        state: 'done',
+        detail: 'Recovered from mods.min.json text',
+      });
     }
 
     // Step 4: PoB2 Essence.lua + RePoE diagnostics + skill display names
@@ -407,14 +414,36 @@ export async function runFullDatabaseAutoFetch(
   let tradeSourceLabel = existingDb.tradeStatsSource ?? 'Existing cached Trade stats';
   let tradeStatsUpdated = false;
 
+  const hasManualOfficialTradeStats = Boolean(
+    existingDb.tradeStatsSource &&
+      /manual official|official poe 2 trade stats/i.test(existingDb.tradeStatsSource) &&
+      existingDb.tradeStats.length > MIN_TRADE_STATS_SANITY
+  );
+
   if (mirrorResult.parsed && mirrorResult.parsed.entries.length > MIN_TRADE_STATS_SANITY) {
-    tradeStats = mirrorResult.parsed.entries;
-    emptyPrefixStatId = mirrorResult.parsed.emptyPrefixStatId ?? emptyPrefixStatId;
-    emptySuffixStatId = mirrorResult.parsed.emptySuffixStatId ?? emptySuffixStatId;
-    tradeSourceLabel = mirrorResult.sourceLabel ?? tradeStatsUrl.trim();
-    tradeStatsUpdated = true;
-    sources.tradeStats = { status: 'updated' };
-    nextTimestamps.tradeStats = nowIso;
+    if (
+      hasManualOfficialTradeStats &&
+      existingDb.tradeStats.length > mirrorResult.parsed.entries.length
+    ) {
+      // Preserve higher-coverage official Plan B Trade stats while enriching them with EE2 `repoeStatId` & `(Local)` metadata
+      tradeStats = mergeTradeStatAnnotations(existingDb.tradeStats, mirrorResult.parsed.entries);
+      emptyPrefixStatId = emptyPrefixStatId ?? mirrorResult.parsed.emptyPrefixStatId;
+      emptySuffixStatId = emptySuffixStatId ?? mirrorResult.parsed.emptySuffixStatId;
+      tradeSourceLabel = 'Official PoE 2 Trade Stats (Plan B + EE2 IDs)';
+      tradeStatsUpdated = true;
+      sources.tradeStats = {
+        status: 'updated',
+        detail: `Preserved ${tradeStats.length.toLocaleString()} official Plan B stats (enriched with EE2 IDs)`,
+      };
+    } else {
+      tradeStats = mirrorResult.parsed.entries;
+      emptyPrefixStatId = mirrorResult.parsed.emptyPrefixStatId ?? emptyPrefixStatId;
+      emptySuffixStatId = mirrorResult.parsed.emptySuffixStatId ?? emptySuffixStatId;
+      tradeSourceLabel = mirrorResult.sourceLabel ?? tradeStatsUrl.trim();
+      tradeStatsUpdated = true;
+      sources.tradeStats = { status: 'updated' };
+      nextTimestamps.tradeStats = nowIso;
+    }
   } else {
     const reason = mirrorResult.parsed
       ? `Sanity check failed (expected > ${MIN_TRADE_STATS_SANITY} trade stats, got ${mirrorResult.parsed.entries.length})`

@@ -29,7 +29,7 @@ import {
   AUTO_FETCH_STEP_LABELS,
   runFullDatabaseAutoFetch,
 } from '../utils/databaseAutoUpdater';
-import { resolveTradeCategorySlug } from '../data/categories';
+import { isSlugInLiveTradeCategories, resolveTradeCategorySlug } from '../data/categories';
 import { loadDatabaseFromIndexedDB } from '../utils/indexedDb';
 import {
   OFFICIAL_TRADE_FILTERS_URL,
@@ -40,6 +40,7 @@ import {
   StatLookupIndex,
   buildUnverifiedAmbiguousAudit,
   formatAmbiguousAuditText,
+  mergeTradeStatAnnotations,
   parseTradeStatsJson,
   remapAllCategoryMods,
 } from '../utils/statMatcher';
@@ -344,14 +345,20 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
       const parsed = parseTradeStatsJson(manualStatsText);
       const storedDb = await loadDatabaseFromIndexedDB();
       const targetDb = storedDb ?? database;
-      const remapped = remapAllCategoryMods(targetDb.modsByCategory, parsed.entries, manualMappings);
+      // Preserve any RePoE `repoeStatId` / `(Local)` annotations from existing EE2 entries matched by exact Trade ID
+      const enrichedEntries = mergeTradeStatAnnotations(parsed.entries, targetDb.tradeStats);
+      const remapped = remapAllCategoryMods(
+        targetDb.modsByCategory,
+        enrichedEntries,
+        manualMappings
+      );
       const nowIso = new Date().toISOString();
 
       const updatedDb: ModDatabase = {
         ...targetDb,
         updatedAt: nowIso,
-        tradeStatsSource: 'Manual Official Trade API Import',
-        tradeStats: parsed.entries,
+        tradeStatsSource: 'Official PoE 2 Trade Stats (Manual Plan B)',
+        tradeStats: enrichedEntries,
         modsByCategory: remapped.modsByCategory,
         emptyPrefixStatId: parsed.emptyPrefixStatId ?? targetDb.emptyPrefixStatId,
         emptySuffixStatId: parsed.emptySuffixStatId ?? targetDb.emptySuffixStatId,
@@ -366,7 +373,7 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
         updatedDb.source === 'repoe' ? 'Full RePoE Database' : 'Starter Demo Database';
       setManualFeedback({
         type: 'success',
-        message: `Re-mapped ${dbLabel} in IndexedDB: imported ${parsed.entries.length.toLocaleString()} official PoE 2 Trade stats and matched ${remapped.matchedCount.toLocaleString()} / ${remapped.totalCount.toLocaleString()} mods.`,
+        message: `Re-mapped ${dbLabel} in IndexedDB: imported ${enrichedEntries.length.toLocaleString()} official PoE 2 Trade stats — ${remapped.matchedCount.toLocaleString()} / ${remapped.totalCount.toLocaleString()} matched to Trade Stat IDs.`,
       });
       setManualStatsText('');
     } catch (err) {
@@ -875,13 +882,20 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                               categorySlugOverrides
                             );
                             const isOverridden = Boolean(categorySlugOverrides[cat.id]);
+                            const hasLiveTradeSlugs = (database.tradeCategories?.length ?? 0) > 0;
+                            const isDerivedSlug =
+                              hasLiveTradeSlugs &&
+                              !isOverridden &&
+                              !isSlugInLiveTradeCategories(slug, database.tradeCategories);
                             const modsCnt = database.modsByCategory[cat.id]?.length ?? 0;
                             const isEditing = editingSlugCatId === cat.id;
 
                             return (
                               <div
                                 key={cat.id}
-                                className="flex items-center justify-between gap-1.5 leading-snug min-h-[20px]"
+                                className={`flex items-center justify-between gap-1.5 leading-snug min-h-[20px] rounded px-0.5 ${
+                                  isEditing ? 'bg-[#1c1a14] ring-1 ring-[#c89b3c]/50' : ''
+                                }`}
                               >
                                 <span className="truncate text-[#e6e3da]">
                                   {cat.label}
@@ -890,97 +904,215 @@ export const UpdateDatabaseModal: React.FC<UpdateDatabaseModalProps> = ({
                                       NEW
                                     </span>
                                   )}
+                                  {isDerivedSlug && (
+                                    <span
+                                      data-testid={`derived-slug-badge-${cat.id}`}
+                                      title={`"${slug}" was not found in the ${database.tradeCategories?.length ?? 0} live synced PoE 2 Trade category slugs — click the pencil icon to pick an official slug.`}
+                                      className="ml-1 px-1 rounded text-[8.5px] bg-[#2a1f0d] text-[#fbbf24] border border-[#6e4c14]"
+                                    >
+                                      derived
+                                    </span>
+                                  )}
                                 </span>
 
-                                {isEditing ? (
-                                  <span className="inline-flex items-center gap-0.5 shrink-0">
-                                    <input
-                                      type="text"
-                                      autoFocus
-                                      data-testid={`edit-slug-input-${cat.id}`}
-                                      aria-label={`Override Trade slug for ${cat.label}`}
-                                      value={draftSlugValue}
-                                      onChange={(e) => setDraftSlugValue(e.target.value)}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                          e.preventDefault();
-                                          commitCategorySlugOverride(cat.id);
-                                        } else if (e.key === 'Escape') {
-                                          e.preventDefault();
+                                <span className="inline-flex items-center gap-1 shrink-0">
+                                  <span
+                                    className={
+                                      isOverridden
+                                        ? 'text-[#fbbf24]'
+                                        : isDerivedSlug
+                                          ? 'text-[#f59e0b]'
+                                          : 'text-[#7c7971]'
+                                    }
+                                    title={
+                                      isOverridden
+                                        ? `Custom Trade slug override (default: ${resolveTradeCategorySlug(cat, database.tradeCategories)})`
+                                        : isDerivedSlug
+                                          ? `Derived slug "${slug}" (not matched in live synced Trade filters)`
+                                          : `Resolved Trade category slug: ${slug}`
+                                    }
+                                  >
+                                    {slug} · {modsCnt}m
+                                  </span>
+                                  {onSaveCategorySlugOverride && (
+                                    <button
+                                      type="button"
+                                      data-testid={`edit-slug-btn-${cat.id}`}
+                                      onClick={() => {
+                                        if (isEditing) {
                                           setEditingSlugCatId(null);
                                           setDraftSlugValue('');
-                                        }
-                                      }}
-                                      placeholder={resolveTradeCategorySlug(cat, database.tradeCategories)}
-                                      className="w-28 px-1 py-0 h-5 text-[10px] font-mono rounded bg-[#0a0a0e] border border-[#c89b3c] text-[#f5f3ec] focus:outline-none"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => commitCategorySlugOverride(cat.id)}
-                                      aria-label={`Save Trade slug for ${cat.label}`}
-                                      title="Save Trade category slug override"
-                                      className="p-0.5 rounded text-[#34d399] hover:bg-[#143026] cursor-pointer"
-                                    >
-                                      <Check className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingSlugCatId(null);
-                                        setDraftSlugValue('');
-                                      }}
-                                      aria-label={`Cancel Trade slug edit for ${cat.label}`}
-                                      title="Cancel"
-                                      className="p-0.5 rounded text-[#9c9990] hover:text-[#ecebe6] cursor-pointer"
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 shrink-0">
-                                    <span
-                                      className={isOverridden ? 'text-[#fbbf24]' : 'text-[#7c7971]'}
-                                      title={
-                                        isOverridden
-                                          ? `Custom Trade slug override (default: ${resolveTradeCategorySlug(cat, database.tradeCategories)})`
-                                          : `Resolved Trade category slug: ${slug}`
-                                      }
-                                    >
-                                      {slug} · {modsCnt}m
-                                    </span>
-                                    {onSaveCategorySlugOverride && (
-                                      <button
-                                        type="button"
-                                        data-testid={`edit-slug-btn-${cat.id}`}
-                                        onClick={() => {
+                                        } else {
                                           setEditingSlugCatId(cat.id);
                                           setDraftSlugValue(slug);
-                                        }}
-                                        aria-label={`Edit Trade slug for ${cat.label}`}
-                                        title={`Edit Trade category slug for ${cat.label}`}
-                                        className="p-0.5 rounded text-[#66645e] hover:text-[#e0b455] transition-colors cursor-pointer"
-                                      >
-                                        <Pencil className="w-2.5 h-2.5" />
-                                      </button>
-                                    )}
-                                    {isOverridden && onSaveCategorySlugOverride && (
-                                      <button
-                                        type="button"
-                                        data-testid={`reset-slug-btn-${cat.id}`}
-                                        onClick={() => onSaveCategorySlugOverride(cat.id, null)}
-                                        aria-label={`Reset Trade slug override for ${cat.label}`}
-                                        title="Reset to auto-resolved Trade slug"
-                                        className="p-0.5 rounded text-[#9c9990] hover:text-[#f87171] transition-colors cursor-pointer"
-                                      >
-                                        <RotateCcw className="w-2.5 h-2.5" />
-                                      </button>
-                                    )}
-                                  </span>
-                                )}
+                                        }
+                                      }}
+                                      aria-label={`Edit Trade slug for ${cat.label}`}
+                                      title={`Pick or override Trade category slug for ${cat.label}`}
+                                      className={`p-0.5 rounded transition-colors cursor-pointer ${
+                                        isEditing
+                                          ? 'text-[#e0b455] bg-[#2a2212]'
+                                          : 'text-[#66645e] hover:text-[#e0b455]'
+                                      }`}
+                                    >
+                                      <Pencil className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                  {isOverridden && onSaveCategorySlugOverride && (
+                                    <button
+                                      type="button"
+                                      data-testid={`reset-slug-btn-${cat.id}`}
+                                      onClick={() => onSaveCategorySlugOverride(cat.id, null)}
+                                      aria-label={`Reset Trade slug override for ${cat.label}`}
+                                      title="Reset to auto-resolved Trade slug"
+                                      className="p-0.5 rounded text-[#9c9990] hover:text-[#f87171] transition-colors cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                </span>
                               </div>
                             );
                           })}
                         </div>
+
+                        {/* Searchable Live Trade Category Slug Picker + Custom Entry */}
+                        {editingSlugCatId && (() => {
+                          const editingCat = database.categories.find((c) => c.id === editingSlugCatId);
+                          if (!editingCat) return null;
+                          const currentAutoSlug = resolveTradeCategorySlug(
+                            editingCat,
+                            database.tradeCategories
+                          );
+                          const currentActiveSlug = resolveTradeCategorySlug(
+                            editingCat,
+                            database.tradeCategories,
+                            categorySlugOverrides
+                          );
+                          const liveOptions = database.tradeCategories ?? [];
+                          const rawQuery = draftSlugValue.trim().toLowerCase();
+                          // When input still equals the untouched initial slug, show full live options list so user can browse immediately
+                          const filterQuery =
+                            rawQuery && rawQuery !== currentActiveSlug.toLowerCase() ? rawQuery : '';
+                          const filteredOptions = filterQuery
+                            ? liveOptions.filter(
+                                (opt) =>
+                                  opt.id.toLowerCase().includes(filterQuery) ||
+                                  opt.text.toLowerCase().includes(filterQuery)
+                              )
+                            : liveOptions;
+
+                          return (
+                            <div
+                              data-testid="live-slug-picker"
+                              className="mt-1.5 rounded bg-[#0e0e14] border border-[#c89b3c]/50 p-2 space-y-1.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="text-[10.5px] text-[#e5d8b8]">
+                                  Trade slug for <span className="font-semibold">{editingCat.label}</span>
+                                  {liveOptions.length > 0 && (
+                                    <span className="ml-1.5 text-[10px] text-[#8f8c83]">
+                                      ({filteredOptions.length} / {liveOptions.length} live options)
+                                    </span>
+                                  )}
+                                </span>
+                                <div className="inline-flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    data-testid={`edit-slug-input-${editingCat.id}`}
+                                    aria-label={`Override Trade slug for ${editingCat.label}`}
+                                    value={draftSlugValue}
+                                    onChange={(e) => setDraftSlugValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        commitCategorySlugOverride(editingCat.id);
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        setEditingSlugCatId(null);
+                                        setDraftSlugValue('');
+                                      }
+                                    }}
+                                    placeholder={
+                                      liveOptions.length > 0
+                                        ? 'Search live slugs or type custom...'
+                                        : currentAutoSlug
+                                    }
+                                    className="w-48 px-1.5 py-0.5 h-6 text-[10.5px] font-mono rounded bg-[#09090d] border border-[#c89b3c] text-[#f5f3ec] placeholder:text-[#66645e] focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => commitCategorySlugOverride(editingCat.id)}
+                                    aria-label={`Save Trade slug for ${editingCat.label}`}
+                                    title="Save Trade category slug override"
+                                    className="px-1.5 py-0.5 h-6 rounded text-[10px] font-medium bg-[#143026] text-[#34d399] border border-[#245943] hover:bg-[#1a3d30] cursor-pointer inline-flex items-center gap-0.5"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                    <span>Save</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingSlugCatId(null);
+                                      setDraftSlugValue('');
+                                    }}
+                                    aria-label={`Cancel Trade slug edit for ${editingCat.label}`}
+                                    title="Cancel"
+                                    className="p-1 h-6 rounded text-[#9c9990] hover:text-[#ecebe6] hover:bg-[#1d1d28] cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {liveOptions.length > 0 && (
+                                <div
+                                  data-testid="live-slug-picker-list"
+                                  className="max-h-28 overflow-y-auto rounded bg-[#09090d] border border-[#22222e] divide-y divide-[#171720]"
+                                >
+                                  {filteredOptions.length === 0 ? (
+                                    <div className="px-2 py-1.5 text-[10px] text-[#7c7971]">
+                                      No live Trade category matches "{draftSlugValue.trim()}" — press Save or Enter to use as a custom slug.
+                                    </div>
+                                  ) : (
+                                    filteredOptions.map((opt) => {
+                                      const isSelected =
+                                        opt.id.toLowerCase() === currentActiveSlug.toLowerCase();
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          data-testid={`live-slug-option-${opt.id}`}
+                                          onClick={() => {
+                                            if (onSaveCategorySlugOverride) {
+                                              const isAutoDefault =
+                                                opt.id.toLowerCase() === currentAutoSlug.toLowerCase();
+                                              onSaveCategorySlugOverride(
+                                                editingCat.id,
+                                                isAutoDefault ? null : opt.id
+                                              );
+                                            }
+                                            setEditingSlugCatId(null);
+                                            setDraftSlugValue('');
+                                          }}
+                                          className={`w-full px-2 py-1 flex items-center justify-between gap-2 text-left text-[10px] hover:bg-[#1b1b26] transition-colors cursor-pointer ${
+                                            isSelected ? 'bg-[#1f1b11] text-[#fbbf24]' : 'text-[#d4d1c8]'
+                                          }`}
+                                        >
+                                          <span className="truncate">{opt.text}</span>
+                                          <span className="font-mono text-[#8f8c83] shrink-0">
+                                            {opt.id}
+                                          </span>
+                                        </button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {/* PoB2 Uniques Diagnostics */}
