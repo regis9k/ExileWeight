@@ -1445,7 +1445,7 @@ export default function App() {
   const effectiveNotFilters = useMemo(() => {
     if (
       !holisticResult.isActive ||
-      holisticTarget.excludeInflatingRunes === false ||
+      holisticTarget.excludeInflatingRunes !== true ||
       excludedHolisticRuneStats.length === 0
     ) {
       return constraintGroupData.notFilters;

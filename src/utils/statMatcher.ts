@@ -833,6 +833,9 @@ export const VERIFIED_REPOE_TRADE_MAP: Record<string, string> = {
   // Confirmed Local vs. Global #% increased Block chance (Shields & Bucklers)
   'local_block_chance_+%': 'stat_2481353198',
   'block_chance_+%': 'stat_4147897060',
+  // Confirmed Local vs. Global #% increased Critical Hit Chance (Weapons / Trap Tool vs. Jewellery / Quivers / Armour)
+  'local_critical_strike_chance_+%': 'stat_2375316951',
+  'critical_strike_chance_+%': 'stat_587431675',
 };
 
 export type TradeStatResolutionTier =

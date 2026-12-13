@@ -3341,7 +3341,8 @@ test('36. Initial editor defaults (ilvl 85, N=6, 80%, Online, Non-Unique, active
   assert.equal(DEFAULT_MAX_ILVL, 85);
   assert.equal(DEFAULT_THRESHOLD_SETTINGS.targetMatchedMods, 6);
   assert.equal(DEFAULT_THRESHOLD_SETTINGS.targetPerfectionPct, 80);
-  assert.equal(DEFAULT_QUICK_FILTERS.status, 'online');
+  assert.equal(DEFAULT_QUICK_FILTERS.status, 'available');
+  assert.equal(DEFAULT_QUICK_FILTERS.currency, '');
   assert.equal(DEFAULT_QUICK_FILTERS.rarity, 'nonunique');
   assert.equal(DEFAULT_QUICK_FILTERS.league, DEFAULT_FALLBACK_LEAGUES[0]);
 
@@ -3544,7 +3545,7 @@ test('Release 1.0: 7-day stale database detector, Example Endgame Boots preset, 
   assert.equal(preset.categoryId, 'armour.boots');
   assert.equal(preset.maxIlvl, 85);
   assert.equal(preset.filters.rarity, 'nonunique');
-  assert.equal(preset.filters.status, 'online');
+  assert.equal(preset.filters.status, 'available');
   assert.equal(preset.threshold.targetMatchedMods, 6);
   assert.equal(preset.threshold.targetPerfectionPct, 80);
   assert.equal(preset.selectedMods.length, 3);
@@ -4198,8 +4199,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.029 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.029');
+  // 3. APP_VERSION bumped to 1.030 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.030');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -4523,7 +4524,7 @@ test('4-tier RePoE-keyed stat resolution: all 21 verified mappings including loc
   assert.equal(resCombined.resolutionTier, 'unique');
   assert.equal(resCombined.isAmbiguousUnverified, false);
 
-  // Tier 3 EE2 `(Local)` signal disambiguates unverified local vs global Critical Hit Chance and hides `2 IDs` badge
+  // Tier 3 EE2 `(Local)` signal disambiguates unverified local vs global mods and hides `2 IDs` badge
   const weaponLocalCrit: ModDefinition = {
     id: 'weapon.bow::LocalCrit::suffix::base',
     group: 'LocalCrit',
@@ -4533,7 +4534,7 @@ test('4-tier RePoE-keyed stat resolution: all 21 verified mappings including loc
     pool: 'base',
     isRangeMod: false,
     isLocal: true,
-    statIds: ['local_critical_strike_chance_+%'],
+    statIds: ['local_unverified_crit_test_+%'],
     tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 25, max: 35 }] }],
   };
   const amuletGlobalCrit: ModDefinition = {
@@ -4545,7 +4546,7 @@ test('4-tier RePoE-keyed stat resolution: all 21 verified mappings including loc
     pool: 'base',
     isRangeMod: false,
     isLocal: false,
-    statIds: ['critical_strike_chance_+%'],
+    statIds: ['global_unverified_crit_test_+%'],
     tiers: [{ id: 'T1', name: 'T1', tierNumber: 1, requiredLevel: 70, values: [{ min: 25, max: 35 }] }],
   };
   assert.equal(resolveModTradeStat(weaponLocalCrit, index, {}).statId, 'explicit.stat_crit_local');
@@ -8523,9 +8524,14 @@ test('v1.018 Pre-indexed inflating rune.* buckets, Trade NOT merging & excludeIn
     ['explicit.stat_803737631', 'rune.stat_1509134228', 'rune.stat_1940865751', 'rune.stat_210067635']
   );
 
-  // Persistence: older presets without excludeInflatingRunes default to true; explicit false persists across Share #s=...
+  // Persistence: older presets without excludeInflatingRunes default to false; explicit true/false persist across Share #s=...
   assert.equal(
     normalizeHolisticTarget({ mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto' })
+      .excludeInflatingRunes,
+    false
+  );
+  assert.equal(
+    normalizeHolisticTarget({ mode: 'ar', perfectionPct: 70, prefixOverride: 'auto', asOverride: 'auto', excludeInflatingRunes: true })
       .excludeInflatingRunes,
     true
   );
@@ -12466,6 +12472,201 @@ test('v1.029 Patch 1.0 Trade category slug resolution (TrapTool, TowerShield, Ta
   assert.equal(isSlugInLiveTradeCategories('weapon.traptool', liveFiltersWithoutSubclasses), false);
   assert.equal(isSlugInLiveTradeCategories('armour.targe', liveFiltersWithoutSubclasses), false);
 });
+
+test('v1.030 Default Listing Status (available), Exalted Orb Equivalent price omission, opt-in Holistic runes, and verified local/global Crit Chance mapping', () => {
+  const glovesCat = POE2_CATEGORIES.find((c) => c.id === 'armour.gloves')!;
+  // 1. Default listingStatus is 'available' and all 5 official statuses normalize & emit cleanly
+  assert.equal(DEFAULT_QUICK_FILTERS.status, 'available');
+  assert.equal(normalizeQuickTradeFilters({}).status, 'available');
+  for (const status of ['available', 'securable', 'onlineleague', 'online', 'any'] as const) {
+    assert.equal(normalizeQuickTradeFilters({ status }).status, status);
+    const payload = buildTradePayload({
+      category: glovesCat,
+      weightedFilters: [],
+      minWeightSum: undefined,
+      filters: { ...DEFAULT_QUICK_FILTERS, status },
+    });
+    assert.equal(payload.query.status.option, status);
+  }
+  // Legacy share link omitting status defaults to 'available'; explicit 'online' / 'securable' preserved
+  const hashDefault = encodeSharedSetupToHash({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: DEFAULT_QUICK_FILTERS,
+  });
+  assert.equal(decodeSharedSetupFromHash(hashDefault)?.filters.status, 'available');
+  const hashSecurable = encodeSharedSetupToHash({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'str',
+    maxIlvl: 85,
+    selectedMods: [],
+    categoryModById: new Map(),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, status: 'securable' },
+  });
+  assert.equal(decodeSharedSetupFromHash(hashSecurable)?.filters.status, 'securable');
+
+  // 2. Default currency is '' (Exalted Orb Equivalent) and omits `option` from trade_filters.filters.price
+  assert.equal(DEFAULT_QUICK_FILTERS.currency, '');
+  assert.equal(
+    normalizeQuickTradeFilters({ currency: 'relative' as unknown as typeof DEFAULT_QUICK_FILTERS.currency }).currency,
+    ''
+  );
+  assert.equal(normalizeQuickTradeFilters({ currency: 'divine' }).currency, 'divine');
+  const eqPricePayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, maxPrice: '50', currency: '' },
+  });
+  assert.deepEqual(eqPricePayload.query.filters.trade_filters?.filters.price, { max: 50 });
+  assert.equal('option' in (eqPricePayload.query.filters.trade_filters?.filters.price ?? {}), false);
+
+  const explicitExaltedPayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, maxPrice: '50', currency: 'exalted' },
+  });
+  assert.deepEqual(explicitExaltedPayload.query.filters.trade_filters?.filters.price, {
+    max: 50,
+    option: 'exalted',
+  });
+
+  const explicitDivinePayload = buildTradePayload({
+    category: glovesCat,
+    weightedFilters: [],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, maxPrice: '3.5', currency: 'divine' },
+  });
+  assert.deepEqual(explicitDivinePayload.query.filters.trade_filters?.filters.price, {
+    max: 3.5,
+    option: 'divine',
+  });
+
+  // 3. Holistic excludeInflatingRunes defaults to false across DEFAULT_HOLISTIC_TARGET, hydration, and Meta-Preset projection
+  assert.equal(DEFAULT_HOLISTIC_TARGET.excludeInflatingRunes, false);
+  assert.equal(
+    normalizeHolisticTarget({ mode: 'ar', perfectionPct: 75, prefixOverride: 'auto', asOverride: 'auto' })
+      .excludeInflatingRunes,
+    false
+  );
+  assert.equal(
+    normalizeHolisticTarget({
+      mode: 'ar',
+      perfectionPct: 75,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+      excludeInflatingRunes: true,
+    }).excludeInflatingRunes,
+    true
+  );
+
+  const starter = createStarterDatabase();
+  const projectedArmour = projectMetaPresetToSlot({
+    metaConfig: {
+      gearScopeCategories: ['armour.gloves', 'weapon.bow'],
+      defenseBases: ['str'],
+      maxIlvl: 85,
+      autoHolisticArmour: 'on',
+      autoHolisticWeapon: 'pdps',
+      selectedMods: [],
+    },
+    targetCategoryId: 'armour.gloves',
+    currentCategoryId: 'armour.gloves',
+    currentDefenseSubtype: 'str',
+    currentBaseType: '',
+    currentHolisticTarget: { ...DEFAULT_HOLISTIC_TARGET },
+    rareMaxIlvl: 85,
+    database: starter,
+    customMods: [],
+  });
+  assert.equal(projectedArmour.holisticTarget.mode, 'ar');
+  assert.equal(projectedArmour.holisticTarget.excludeInflatingRunes, false);
+
+  const projectedWeapon = projectMetaPresetToSlot({
+    metaConfig: {
+      gearScopeCategories: ['armour.gloves', 'weapon.bow'],
+      defenseBases: ['str'],
+      maxIlvl: 85,
+      autoHolisticArmour: 'on',
+      autoHolisticWeapon: 'pdps',
+      selectedMods: [],
+    },
+    targetCategoryId: 'weapon.bow',
+    currentCategoryId: 'armour.gloves',
+    currentDefenseSubtype: 'all',
+    currentBaseType: '',
+    currentHolisticTarget: { ...DEFAULT_HOLISTIC_TARGET },
+    rareMaxIlvl: 85,
+    database: starter,
+    customMods: [],
+  });
+  assert.equal(projectedWeapon.holisticTarget.mode, 'pdps');
+  assert.equal(projectedWeapon.holisticTarget.excludeInflatingRunes, false);
+
+  // 4. Verified local_critical_strike_chance_+% -> explicit.stat_2375316951 & global critical_strike_chance_+% -> explicit.stat_587431675
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['local_critical_strike_chance_+%'], 'stat_2375316951');
+  assert.equal(VERIFIED_REPOE_TRADE_MAP['critical_strike_chance_+%'], 'stat_587431675');
+
+  // Even when official Trade JSON has two identical texts without (Local) or repoeStatId, Tier 2 resolves deterministically with 0 ambiguity
+  const rawOfficialCritStats: TradeStatEntry[] = [
+    { id: 'explicit.stat_587431675', text: '#% increased Critical Hit Chance', type: 'explicit' },
+    { id: 'explicit.stat_2375316951', text: '#% increased Critical Hit Chance', type: 'explicit' },
+    { id: 'desecrated.stat_587431675', text: '#% increased Critical Hit Chance', type: 'desecrated' },
+    { id: 'desecrated.stat_2375316951', text: '#% increased Critical Hit Chance', type: 'desecrated' },
+  ];
+  const critIndex = buildStatLookupIndex(rawOfficialCritStats);
+
+  const trapLocalCrit: ModDefinition = {
+    id: 'weapon.trap::LocalCriticalStrikeChance::suffix::base',
+    group: 'LocalCriticalStrikeChance',
+    categoryId: 'weapon.trap',
+    text: '#% increased Critical Hit Chance',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_critical_strike_chance_+%'],
+    tiers: [{ id: 'T1', name: 'of Incision', tierNumber: 1, requiredLevel: 78, values: [{ min: 30, max: 38 }] }],
+  };
+  const ringGlobalCrit: ModDefinition = {
+    id: 'accessory.ring::CriticalStrikeChance::suffix::base',
+    group: 'CriticalStrikeChance',
+    categoryId: 'accessory.ring',
+    text: '#% increased Critical Hit Chance',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['critical_strike_chance_+%'],
+    tiers: [{ id: 'T1', name: 'of Precision', tierNumber: 1, requiredLevel: 72, values: [{ min: 20, max: 30 }] }],
+  };
+
+  const resolvedTrapCrit = resolveModTradeStat(trapLocalCrit, critIndex, {});
+  assert.equal(resolvedTrapCrit.statId, 'explicit.stat_2375316951');
+  assert.equal(resolvedTrapCrit.resolutionTier, 'verified_map');
+  assert.equal(resolvedTrapCrit.isAmbiguousUnverified, false);
+
+  const resolvedRingCrit = resolveModTradeStat(ringGlobalCrit, critIndex, {});
+  assert.equal(resolvedRingCrit.statId, 'explicit.stat_587431675');
+  assert.equal(resolvedRingCrit.resolutionTier, 'verified_map');
+  assert.equal(resolvedRingCrit.isAmbiguousUnverified, false);
+
+  const critAudit = buildUnverifiedAmbiguousAudit(
+    { 'weapon.trap': [trapLocalCrit], 'accessory.ring': [ringGlobalCrit] },
+    critIndex,
+    {}
+  );
+  assert.equal(critAudit.length, 0);
+});
+
 
 
 

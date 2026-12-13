@@ -42,7 +42,7 @@ export const DEFAULT_HOLISTIC_TARGET: HolisticTargetState = {
   perfectionPct: 70,
   prefixOverride: 'auto',
   asOverride: 'auto',
-  excludeInflatingRunes: true,
+  excludeInflatingRunes: false,
 };
 
 const VALID_HOLISTIC_MODES = new Set<HolisticTargetMode>([
@@ -81,7 +81,7 @@ export function normalizeHolisticTarget(
   )
     ? (raw.asOverride as HolisticAsOverride)
     : 'auto';
-  const excludeInflatingRunes = raw.excludeInflatingRunes !== false;
+  const excludeInflatingRunes = raw.excludeInflatingRunes === true;
 
   return { mode, perfectionPct, prefixOverride, asOverride, excludeInflatingRunes };
 }

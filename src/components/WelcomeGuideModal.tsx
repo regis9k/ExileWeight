@@ -117,8 +117,8 @@ const GUIDE_TABS: GuideTabConfig[] = [
           <>
             Computes exact <span className="font-mono text-[#ecebe6]">20% Quality, 0 Runes</span>{' '}
             ceilings across AR/EV/ES &amp; pDPS/eDPS/DPS with a conservative slot budget (respecting{' '}
-            <span className="font-mono text-[#f5d07a]">REQ</span> &amp; open affixes). Toggle{' '}
-            <span className="font-mono text-[#6ee7b7]">No Def/DPS Runes</span> to exclude
+            <span className="font-mono text-[#f5d07a]">REQ</span> &amp; open affixes). Optionally
+            check <span className="font-mono text-[#6ee7b7]">No Def/DPS Runes</span> to exclude
             rune-inflated listings.
           </>
         ),

@@ -765,7 +765,7 @@ export function projectMetaPresetToSlot(
       perfectionPct: preservedPct,
       prefixOverride: 'auto',
       asOverride: 'auto',
-      excludeInflatingRunes: true,
+      excludeInflatingRunes: false,
     };
   } else if (holisticKind === 'weapon' && metaConfig.autoHolisticWeapon !== 'off') {
     nextHolisticTarget = {
@@ -773,7 +773,7 @@ export function projectMetaPresetToSlot(
       perfectionPct: preservedPct,
       prefixOverride: 'auto',
       asOverride: 'auto',
-      excludeInflatingRunes: true,
+      excludeInflatingRunes: false,
     };
   }
 

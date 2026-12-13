@@ -61,6 +61,7 @@ export interface GenerateDefaultPresetMetaInput {
 }
 
 const CURRENCY_SHORT: Record<CurrencyOption, string> = {
+  '': 'Ex Eq',
   divine: 'Div',
   exalted: 'Ex',
   chaos: 'Chaos',
@@ -476,7 +477,7 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
     const tierShort = compactTierLabel(holistic.rollQualityLabel);
     if (tierShort) detailParts.push(tierShort);
     detailParts.push(`${holistic.budget.effectivePrefixBudget} Pre`);
-    if (input.holisticTarget?.excludeInflatingRunes !== false) {
+    if (input.holisticTarget?.excludeInflatingRunes === true) {
       detailParts.push('No Runes');
     }
     noteSegments.push(`Holistic: ${holisticFloor} (${detailParts.join(', ')})`);

@@ -80,6 +80,7 @@ interface TradeFiltersPanelProps {
 }
 
 const CURRENCY_OPTIONS: Array<{ value: CurrencyOption; label: string }> = [
+  { value: '', label: 'Exalted Orb Equivalent' },
   { value: 'exalted', label: 'Exalted Orb' },
   { value: 'divine', label: 'Divine Orb' },
   { value: 'chaos', label: 'Chaos Orb' },
@@ -88,8 +89,10 @@ const CURRENCY_OPTIONS: Array<{ value: CurrencyOption; label: string }> = [
 ];
 
 const STATUS_OPTIONS: Array<{ value: ListingStatusOption; label: string }> = [
+  { value: 'available', label: 'Instant Buyout and In Person' },
   { value: 'securable', label: 'Instant Buyout' },
-  { value: 'online', label: 'Online' },
+  { value: 'onlineleague', label: 'In Person (Online in League)' },
+  { value: 'online', label: 'In Person (Online)' },
   { value: 'any', label: 'Any' },
 ];
 
@@ -824,24 +827,22 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
 
         {/* Listing Status */}
         <div>
-          <span className="block text-[11px] text-[#b7b4aa] mb-0.5">Listing Status</span>
-          <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]">
+          <label htmlFor="listing-status-select" className="block text-[11px] text-[#b7b4aa] mb-0.5">
+            Listing Status
+          </label>
+          <select
+            id="listing-status-select"
+            aria-label="Listing Status"
+            value={filters.status}
+            onChange={(e) => onFiltersChange({ status: e.target.value as ListingStatusOption })}
+            className="w-full px-2 py-1 h-7 text-xs rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+          >
             {STATUS_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => onFiltersChange({ status: opt.value })}
-                aria-pressed={filters.status === opt.value}
-                className={`py-1 px-1 text-[10.5px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                  filters.status === opt.value
-                    ? 'bg-[#262633] text-[#f2e8cf] border border-[#c89b3c]/50'
-                    : 'text-[#9c9990] hover:text-[#ecebe6]'
-                }`}
-              >
+              <option key={opt.value} value={opt.value}>
                 {opt.label}
-              </button>
+              </option>
             ))}
-          </div>
+          </select>
         </div>
 
         {/* Max Price + Currency */}

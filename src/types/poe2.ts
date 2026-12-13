@@ -434,8 +434,8 @@ export interface SelectedModConfig {
   reqMin?: string; // Optional numeric minimum roll string ('' = any roll; used by REQ and COUNT N)
 }
 
-export type ListingStatusOption = 'securable' | 'online' | 'any';
-export type CurrencyOption = 'exalted' | 'divine' | 'chaos' | 'alch' | 'regal';
+export type ListingStatusOption = 'available' | 'securable' | 'onlineleague' | 'online' | 'any';
+export type CurrencyOption = '' | 'exalted' | 'divine' | 'chaos' | 'alch' | 'regal';
 export type ItemRarityOption = 'any' | 'nonunique' | 'rare' | 'magic' | 'normal' | 'unique';
 export type CorruptedOption = 'any' | 'false' | 'true';
 export type SortOption =
@@ -457,7 +457,7 @@ export interface HolisticTargetState {
   perfectionPct: number; // 0..100, default 70
   prefixOverride: HolisticPrefixOverride;
   asOverride: HolisticAsOverride;
-  excludeInflatingRunes?: boolean; // default true: exclude inflating rune.stat_* via Trade NOT
+  excludeInflatingRunes?: boolean; // default false: opt-in to exclude inflating rune.stat_* via Trade NOT
 }
 
 export interface QuickTradeFilters {
@@ -638,7 +638,7 @@ export interface Poe2TradePayload {
         filters: {
           price?: {
             max: number;
-            option: CurrencyOption;
+            option?: Exclude<CurrencyOption, ''>;
           };
         };
       };

@@ -298,13 +298,13 @@ export function encodeSharedSetupToHash(input: {
     f: compactQuickFilters(input.filters),
     ...(cleanHolistic.mode !== 'off'
       ? {
-          h: (cleanHolistic.excludeInflatingRunes === false
+          h: (cleanHolistic.excludeInflatingRunes === true
             ? [
                 cleanHolistic.mode,
                 cleanHolistic.perfectionPct,
                 cleanHolistic.prefixOverride,
                 cleanHolistic.asOverride,
-                0,
+                1,
               ]
             : [
                 cleanHolistic.mode,
@@ -450,7 +450,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
             typeof rawH[1] === 'number' && Number.isFinite(rawH[1]) ? rawH[1] : undefined,
           prefixOverride: rawH[2] as HolisticPrefixOverride,
           asOverride: rawH[3] as HolisticAsOverride,
-          excludeInflatingRunes: rawH[4] === 0 ? false : true,
+          excludeInflatingRunes: rawH[4] === 1,
         })
       : normalizeHolisticTarget(null);
 

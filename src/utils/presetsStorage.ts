@@ -96,6 +96,23 @@ export const DEFAULT_TRADE_STATS_MIRROR_URL =
 export const DEFAULT_POB2_ESSENCE_URL =
   'https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/Data/Essence.lua';
 
+const VALID_STATUS_OPTIONS = new Set<QuickTradeFilters['status']>([
+  'available',
+  'securable',
+  'onlineleague',
+  'online',
+  'any',
+]);
+
+const VALID_CURRENCY_OPTIONS = new Set<QuickTradeFilters['currency']>([
+  '',
+  'exalted',
+  'divine',
+  'chaos',
+  'alch',
+  'regal',
+]);
+
 const VALID_RARITY_OPTIONS = new Set([
   'any',
   'nonunique',
@@ -127,9 +144,9 @@ export const DEFAULT_THRESHOLD_SETTINGS: ThresholdSettings = {
 
 export const DEFAULT_QUICK_FILTERS: QuickTradeFilters = {
   league: pickDefaultLeague(DEFAULT_FALLBACK_LEAGUES),
-  status: 'online',
+  status: 'available',
   maxPrice: '',
-  currency: 'exalted',
+  currency: '',
   rarity: 'nonunique',
   corrupted: 'any',
   openPrefix: false,
@@ -153,11 +170,20 @@ export const DEFAULT_QUICK_FILTERS: QuickTradeFilters = {
 export function normalizeQuickTradeFilters(
   raw?: Partial<QuickTradeFilters> | null
 ): QuickTradeFilters {
+  const statusCandidate = typeof raw?.status === 'string' ? raw.status : 'available';
+  const rawCurrencyStr = typeof raw?.currency === 'string' ? raw.currency.trim() : '';
+  const rawCurrency = rawCurrencyStr === 'relative' ? '' : rawCurrencyStr;
   const rarityCandidate = typeof raw?.rarity === 'string' ? raw.rarity : 'any';
   const sortCandidate = typeof raw?.sort === 'string' ? raw.sort : 'weight_desc';
   return {
     ...DEFAULT_QUICK_FILTERS,
     ...(raw ?? {}),
+    status: VALID_STATUS_OPTIONS.has(statusCandidate as QuickTradeFilters['status'])
+      ? (statusCandidate as QuickTradeFilters['status'])
+      : 'available',
+    currency: VALID_CURRENCY_OPTIONS.has(rawCurrency as QuickTradeFilters['currency'])
+      ? (rawCurrency as QuickTradeFilters['currency'])
+      : '',
     rarity: VALID_RARITY_OPTIONS.has(rarityCandidate)
       ? (rarityCandidate as QuickTradeFilters['rarity'])
       : 'any',
@@ -528,7 +554,7 @@ export function createExampleBootsPreset(
   const filters: QuickTradeFilters = {
     ...DEFAULT_QUICK_FILTERS,
     league,
-    status: 'online',
+    status: 'available',
     rarity: 'nonunique',
   };
 

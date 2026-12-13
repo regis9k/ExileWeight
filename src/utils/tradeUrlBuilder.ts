@@ -302,13 +302,19 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   };
 
   // Max price filter (supports both `.` and `,` decimal separators)
+  // Empty/relative currency ("Exalted Orb Equivalent") omits `option` per official PoE 2 Trade API.
   const parsedMaxPrice = parsePositiveLocaleDecimal(filters.maxPrice);
   if (parsedMaxPrice !== null) {
+    const rawCurrency = typeof filters.currency === 'string' ? filters.currency.trim() : '';
+    const explicitCurrency =
+      rawCurrency && rawCurrency !== 'relative'
+        ? (rawCurrency as Exclude<QuickTradeFilters['currency'], ''>)
+        : undefined;
     queryFilters.trade_filters = {
       filters: {
         price: {
           max: parsedMaxPrice,
-          option: filters.currency,
+          ...(explicitCurrency ? { option: explicitCurrency } : {}),
         },
       },
     };
@@ -586,10 +592,18 @@ export function sanitizeTradePayload(
   };
 
   const price = rawFilters.trade_filters?.filters?.price;
-  if (price && typeof price.max === 'number' && Number.isFinite(price.max) && price.max > 0 && price.option) {
+  if (price && typeof price.max === 'number' && Number.isFinite(price.max) && price.max > 0) {
+    const rawOpt = typeof price.option === 'string' ? price.option.trim() : '';
+    const cleanOpt =
+      rawOpt && rawOpt !== 'relative'
+        ? (rawOpt as Exclude<QuickTradeFilters['currency'], ''>)
+        : undefined;
     sanitizedFilters.trade_filters = {
       filters: {
-        price: { max: price.max, option: price.option },
+        price: {
+          max: price.max,
+          ...(cleanOpt ? { option: cleanOpt } : {}),
+        },
       },
     };
   }
@@ -666,7 +680,7 @@ export function sanitizeTradePayload(
   return {
     query: {
       status: {
-        option: payload.query.status?.option ?? 'online',
+        option: payload.query.status?.option ?? 'available',
       },
       ...(cleanName ? { name: cleanName } : {}),
       ...(cleanType ? { type: cleanType } : {}),

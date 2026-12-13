@@ -75,7 +75,7 @@ export const HolisticTargetBar: React.FC<HolisticTargetBarProps> = ({
               key={mode}
               type="button"
               data-testid={`holistic-enable-${mode}`}
-              onClick={() => onChange({ mode, excludeInflatingRunes: true })}
+              onClick={() => onChange({ mode, excludeInflatingRunes: false })}
               className="px-2 py-0.5 rounded text-[10.5px] font-medium bg-[#1b1b24] hover:bg-[#c89b3c]/20 text-[#d8d3c8] hover:text-[#f5d78e] border border-[#2e2e3a] hover:border-[#c89b3c]/60 transition-colors cursor-pointer whitespace-nowrap"
               title={`Enable ${titleText} targeting ${getHolisticModeLabel(mode)}`}
             >
@@ -319,7 +319,7 @@ export const HolisticTargetBar: React.FC<HolisticTargetBarProps> = ({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {/* Contextual Inflating-Rune Exclusion Toggle (Trade API NOT on inflating rune.stat_*) */}
           {(() => {
-            const runeToggleChecked = state.excludeInflatingRunes !== false;
+            const runeToggleChecked = state.excludeInflatingRunes === true;
             const runeToggleLabel = isWeapon ? 'No DPS Runes' : 'No Def Runes';
             const runeCount = excludedRuneStats.length;
             const runeTooltip =
