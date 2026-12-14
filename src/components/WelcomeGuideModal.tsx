@@ -197,9 +197,10 @@ const GUIDE_TABS: GuideTabConfig[] = [
             <span className="text-[#ecebe6]">Defense Base</span>,{' '}
             <span className="text-[#ecebe6]">Auto-Holistic</span>,{' '}
             <span className="font-mono text-[#e0b455]">Mult</span>, and{' '}
-            <span className="font-mono text-[#fda4af]">NOT</span> exclusions — then 1-click{' '}
-            <span className="font-mono text-[#6ee7b7]">Apply</span> onto any slot from{' '}
-            <span className="font-mono text-[#ecebe6]">SLOT COVERAGE</span>.
+            <span className="font-mono text-[#fda4af]">NOT</span> — 1-click{' '}
+            <span className="font-mono text-[#6ee7b7]">Apply</span> per slot or use{' '}
+            <span className="font-mono text-[#ecebe6]">Export / Import</span> (Excel TSV &amp; AI
+            Prompt).
           </>
         ),
       },

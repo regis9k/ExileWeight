@@ -175,6 +175,14 @@ import leaguesProxyHandler, {
 import { extractTradeCategoryOptionsFromFiltersPayload } from '../../api/trade-filters.js';
 import { APP_VERSION, formatVersionTooltip } from '../version';
 import {
+  buildMetaPresetAiPrompt,
+  buildMetaPresetTsvFilename,
+  exportMetaPresetToTsv,
+  formatExportMultiplier,
+  getMetaExportSectionCode,
+  parseMetaPresetTextImport,
+} from './metaPresetTextCodec';
+import {
   MODIFIER_COUNT_PSEUDO_KINDS,
   buildAllPseudoMods,
   buildPseudoModRequiredConstraint,
@@ -291,7 +299,7 @@ import type {
   TradeStatEntry,
   UniqueStatLine,
 } from '../types/poe2';
-import { CustomEssenceMod, ModDefinition } from '../types/poe2';
+import { CustomEssenceMod, ModDefinition, SelectedMetaModConfig } from '../types/poe2';
 
 test('single-value mod V_max and normalized weight calculation', () => {
   const starter = createStarterDatabase();
@@ -4199,8 +4207,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.030 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.030');
+  // 3. APP_VERSION bumped to 1.031 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.031');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -12667,7 +12675,210 @@ test('v1.030 Default Listing Status (available), Exalted Orb Equivalent price om
   assert.equal(critAudit.length, 0);
 });
 
+test('v1.031 Meta-Preset text export (Full Pool at 0 selected, Selected Only, dot/comma decimals, AI Prompt & slug)', () => {
+  const starter = createStarterDatabase();
+  const pool = aggregateMetaModPool({
+    gearScopeCategories: ['armour.helmet', 'armour.chest', 'armour.gloves', 'armour.boots', 'accessory.ring'],
+    defenseBases: ['int', 'dex_int'],
+    maxIlvl: 85,
+    database: starter,
+    customMods: [],
+    essenceExclusiveOnly: false,
+  });
 
+  assert.ok(pool.allEntries.length > 20, 'Starter Meta-Preset pool should have > 20 entries');
+  assert.ok(pool.pseudoMods.length > 0, 'Starter Meta-Preset pool should include PSEUDO entries');
 
+  // 1. Full Pool export works cleanly even when 0 mods are selected
+  const emptyExport = exportMetaPresetToTsv({
+    pool,
+    selectedMods: [],
+    scope: 'full',
+    decimalSeparator: '.',
+  });
+  const emptyLines = emptyExport.tsvText.split('\n');
+  assert.equal(emptyLines[0], 'Section\tMod\tMult\tMode\tSlots\tRange');
+  assert.equal(emptyExport.rowCount, pool.allEntries.length);
+  assert.equal(emptyExport.selectedCount, 0);
+  assert.equal(emptyLines.length, pool.allEntries.length + 1);
+  // Every data line must have exactly 6 tab-separated columns and blank Mult/Mode when 0 selected
+  for (const rowLine of emptyLines.slice(1)) {
+    const cols = rowLine.split('\t');
+    assert.equal(cols.length, 6, `Expected 6 TSV columns in "${rowLine}"`);
+    assert.equal(cols[2], '');
+    assert.equal(cols[3], '');
+  }
 
+  // 2. Selected Only with 0 selected returns header only
+  const zeroSelectedExport = exportMetaPresetToTsv({
+    pool,
+    selectedMods: [],
+    scope: 'selected',
+    decimalSeparator: '.',
+  });
+  assert.equal(zeroSelectedExport.rowCount, 0);
+  assert.equal(zeroSelectedExport.tsvText, 'Section\tMod\tMult\tMode\tSlots\tRange');
 
+  // 3. Selected Only with weighted + NOT mods and comma vs dot decimals
+  const pseudoLife = pool.pseudoMods.find((e) => e.pseudoKind === 'total_max_life');
+  const firstBasePre = pool.basePrefixes[0];
+  const firstBaseSuf = pool.baseSuffixes[0];
+  assert.ok(pseudoLife && firstBasePre && firstBaseSuf);
+
+  const sampleSelections: SelectedMetaModConfig[] = [
+    { poolKey: pseudoLife.poolKey, section: pseudoLife.section, text: pseudoLife.text, multiplier: 1.5, mode: 'weighted' },
+    { poolKey: firstBasePre.poolKey, section: firstBasePre.section, text: firstBasePre.text, multiplier: 0.75, mode: 'weighted' },
+    { poolKey: firstBaseSuf.poolKey, section: firstBaseSuf.section, text: firstBaseSuf.text, multiplier: 1.0, mode: 'not' },
+  ];
+
+  const dotSelected = exportMetaPresetToTsv({
+    pool,
+    selectedMods: sampleSelections,
+    scope: 'selected',
+    decimalSeparator: '.',
+  });
+  assert.equal(dotSelected.rowCount, 3);
+  assert.equal(dotSelected.selectedCount, 3);
+  assert.ok(dotSelected.tsvText.includes(`PSEUDO\t${pseudoLife.text}\t1.5\t\t`));
+  assert.ok(dotSelected.tsvText.includes(`${getMetaExportSectionCode(firstBasePre)}\t${firstBasePre.text}\t0.75\t\t`));
+  assert.ok(dotSelected.tsvText.includes(`${getMetaExportSectionCode(firstBaseSuf)}\t${firstBaseSuf.text}\t\tNOT\t`));
+
+  const commaSelected = exportMetaPresetToTsv({
+    pool,
+    selectedMods: sampleSelections,
+    scope: 'selected',
+    decimalSeparator: ',',
+  });
+  assert.ok(commaSelected.tsvText.includes(`PSEUDO\t${pseudoLife.text}\t1,5\t\t`));
+  assert.ok(commaSelected.tsvText.includes(`${getMetaExportSectionCode(firstBasePre)}\t${firstBasePre.text}\t0,75\t\t`));
+  assert.equal(formatExportMultiplier(2, ','), '2,0');
+  assert.equal(formatExportMultiplier(1.25, '.'), '1.25');
+
+  // 4. AI Prompt wrapper injects live context + holistic advice + verbatim rules + fenced TSV block
+  const aiPrompt = buildMetaPresetAiPrompt(dotSelected.tsvText, {
+    gearScopeLabels: ['Helmet', 'Body Armour', 'Ring'],
+    defenseBasesSummary: 'ES · EV/ES',
+    autoHolisticArmour: 'on',
+    autoHolisticWeapon: 'pdps',
+    maxIlvl: 85,
+    presetName: 'Spark Archmage ES',
+  });
+  assert.ok(aiPrompt.includes('Gear Scope: Helmet, Body Armour, Ring'));
+  assert.ok(aiPrompt.includes('Defense Base: ES · EV/ES'));
+  assert.ok(aiPrompt.includes('Auto-Holistic: Armour: On · Weapon: pDPS'));
+  assert.ok(aiPrompt.includes('leave local Armour, Evasion Rating, and Energy Shield mods blank'));
+  assert.ok(aiPrompt.includes('leave local weapon Physical/Elemental Damage and Attack Speed mods blank'));
+  assert.ok(aiPrompt.includes('NEVER translate, rephrase, or modify'));
+  assert.ok(aiPrompt.includes('```tsv\nSection\tMod\tMult\tMode\tSlots\tRange'));
+
+  // 5. TSV filename slug helper
+  assert.equal(buildMetaPresetTsvFilename('Spark Archmage (ES / Crit)!'), 'spark-archmage-es-crit.tsv');
+  assert.equal(buildMetaPresetTsvFilename(null), 'exileweight-meta-preset.tsv');
+});
+
+test('v1.031 Meta-Preset omnivorous import parser (TSV, PL comma decimals, Gemini Markdown + prose, CSV quotes, Replace vs Merge, mutual exclusion & warnings)', () => {
+  const starter = createStarterDatabase();
+  const pool = aggregateMetaModPool({
+    gearScopeCategories: ['armour.helmet', 'armour.chest', 'armour.gloves', 'armour.boots', 'accessory.ring'],
+    defenseBases: ['str', 'dex', 'int', 'str_dex', 'str_int', 'dex_int'],
+    maxIlvl: 85,
+    database: starter,
+    customMods: [],
+    essenceExclusiveOnly: false,
+  });
+
+  const pseudoLife = pool.pseudoMods.find((e) => e.pseudoKind === 'total_max_life')!;
+  const pseudoAllAttr = pool.pseudoMods.find((e) => e.pseudoKind === 'total_attributes')!;
+  const pseudoStr = pool.pseudoMods.find((e) => e.pseudoKind === 'total_strength')!;
+  const basePre = pool.basePrefixes[0]!;
+  const baseSuf = pool.baseSuffixes[0]!;
+  assert.ok(pseudoLife && pseudoAllAttr && pseudoStr && basePre && baseSuf);
+
+  // 1. Round-trip Polish comma-decimal TSV export -> Replace import
+  const exportedComma = [
+    'Section\tMod\tMult\tMode\tSlots\tRange',
+    `PSEUDO\t${pseudoLife.text}\t1,5\t\tAll\t1-200`,
+    `${getMetaExportSectionCode(basePre)}\t${basePre.text}\t0,5\t\tHelmet\t10-50`,
+    `${getMetaExportSectionCode(baseSuf)}\t${baseSuf.text}\t\tNOT\tRing\t5-20`,
+  ].join('\n');
+
+  const resTsv = parseMetaPresetTextImport(exportedComma, pool, 'replace', []);
+  assert.equal(resTsv.detectedFormat, 'tsv');
+  assert.equal(resTsv.hasTableData, true);
+  assert.equal(resTsv.weightedCount, 2);
+  assert.equal(resTsv.notCount, 1);
+  assert.equal(resTsv.totalActiveCount, 3);
+  assert.equal(resTsv.warnings.length, 0);
+  const importedLife = resTsv.nextSelectedMods.find((m) => m.poolKey === pseudoLife.poolKey);
+  const importedPre = resTsv.nextSelectedMods.find((m) => m.poolKey === basePre.poolKey);
+  const importedSuf = resTsv.nextSelectedMods.find((m) => m.poolKey === baseSuf.poolKey);
+  assert.equal(importedLife?.multiplier, 1.5);
+  assert.equal(importedPre?.multiplier, 0.5);
+  assert.equal(importedSuf?.mode, 'not');
+
+  // 2. Gemini Markdown pipe table wrapped in conversational prose + fenced block, `1.5x`, `**NOT**`,
+  //    section-family fallback (`BASE` -> `BASE_PRE`), Total Attributes + Total Strength conflict, and 2 bad rows
+  const geminiResponse = [
+    'Here is your weighted Meta-Preset table for a Crit Caster build:',
+    '',
+    '```markdown',
+    '| Section | Mod | Mult | Mode |',
+    '| :--- | :--- | ---: | :---: |',
+    `| PSEUDO | ${pseudoAllAttr.text} | 1.5x | |`,
+    `| PSEUDO | ${pseudoStr.text} | 1,2 | |`,
+    `| BASE | ${basePre.text} | 2.0 | |`,
+    `| BASE_SUF | ${baseSuf.text} | | **NOT** |`,
+    `| BASE_PRE | +# to Fake Nonexistent Stat | 1.0 | |`,
+    `| PSEUDO | ${pseudoLife.text} | -0.5 | |`,
+    '```',
+    '',
+    'Let me know if you want to adjust resistances!',
+  ].join('\n');
+
+  const resMd = parseMetaPresetTextImport(geminiResponse, pool, 'replace', resTsv.nextSelectedMods);
+  assert.equal(resMd.detectedFormat, 'markdown');
+  assert.equal(resMd.hasTableData, true);
+  // Active should be: pseudoAllAttr (1.5), basePre (2.0), baseSuf (NOT). pseudoStr skipped due to Total Attributes conflict!
+  assert.equal(resMd.weightedCount, 2);
+  assert.equal(resMd.notCount, 1);
+  assert.equal(resMd.totalActiveCount, 3);
+  assert.ok(resMd.nextSelectedMods.some((m) => m.poolKey === pseudoAllAttr.poolKey && m.multiplier === 1.5));
+  assert.ok(!resMd.nextSelectedMods.some((m) => m.poolKey === pseudoStr.poolKey));
+  assert.ok(resMd.nextSelectedMods.some((m) => m.poolKey === basePre.poolKey && m.multiplier === 2));
+  assert.ok(resMd.nextSelectedMods.some((m) => m.poolKey === baseSuf.poolKey && m.mode === 'not'));
+  // Warnings: Fake stat (warning), Negative mult (warning), Total Attributes conflict (info)
+  assert.equal(resMd.warnings.length, 3);
+  assert.ok(resMd.warnings.some((w) => w.severity === 'info' && w.reason.includes('Total Attributes')));
+  assert.ok(resMd.warnings.some((w) => w.severity === 'warning' && w.reason.includes('Negative Mult')));
+  assert.ok(resMd.warnings.some((w) => w.severity === 'warning' && w.reason.includes('not found')));
+
+  // 3. Merge / Update mode preserves untouched mods, updates weights, and clears rows with 0 or blank Mult
+  const mergeTsv = [
+    'Section\tMod\tMult\tMode',
+    `PSEUDO\t${pseudoLife.text}\t0\t`, // clears pseudoLife from resTsv
+    `PSEUDO\t${pseudoAllAttr.text}\t1.25\t`, // adds new mod while preserving basePre & baseSuf
+  ].join('\n');
+
+  const resMerge = parseMetaPresetTextImport(mergeTsv, pool, 'merge', resTsv.nextSelectedMods);
+  assert.equal(resMerge.clearedCount, 1);
+  assert.equal(resMerge.unchangedCount, 2); // basePre & baseSuf preserved untouched
+  assert.equal(resMerge.totalActiveCount, 3); // pseudoAllAttr + basePre + baseSuf
+  assert.ok(!resMerge.nextSelectedMods.some((m) => m.poolKey === pseudoLife.poolKey));
+  assert.ok(resMerge.nextSelectedMods.some((m) => m.poolKey === pseudoAllAttr.poolKey && m.multiplier === 1.25));
+  assert.ok(resMerge.nextSelectedMods.some((m) => m.poolKey === basePre.poolKey && m.multiplier === 0.5));
+  assert.ok(resMerge.nextSelectedMods.some((m) => m.poolKey === baseSuf.poolKey && m.mode === 'not'));
+
+  // 4. Quoted CSV (handles commas inside mod names like "#% increased Armour, Evasion and Energy Shield" if present, or any quoted mod)
+  const quotedMod =
+    pool.allEntries.find((e) => e.text.includes(',')) ?? basePre;
+  const csvText = [
+    'Section,Mod,Mult,Mode',
+    `${getMetaExportSectionCode(quotedMod)},"${quotedMod.text.replace(/"/g, '""')}",1.75,`,
+  ].join('\n');
+
+  const resCsv = parseMetaPresetTextImport(csvText, pool, 'replace', []);
+  assert.equal(resCsv.detectedFormat, 'csv');
+  assert.equal(resCsv.totalActiveCount, 1);
+  assert.equal(resCsv.nextSelectedMods[0].poolKey, quotedMod.poolKey);
+  assert.equal(resCsv.nextSelectedMods[0].multiplier, 1.75);
+});

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, BookmarkPlus, Layers, Sparkles } from 'lucide-react';
+import { ArrowRight, BookmarkPlus, FileSpreadsheet, Layers, Sparkles } from 'lucide-react';
 import {
   ConcreteDefenseSubtype,
   MetaAutoHolisticArmour,
@@ -20,6 +20,7 @@ interface MetaPresetSidebarProps {
   slotCoverage: MetaSlotCoverageItem[];
   onApplyToSlot: (categoryId: string) => void;
   onOpenSaveMetaPreset: () => void;
+  onOpenTextExportImport: () => void;
 }
 
 const WEAPON_LABEL: Record<MetaAutoHolisticWeapon, string> = {
@@ -42,6 +43,7 @@ export const MetaPresetSidebar: React.FC<MetaPresetSidebarProps> = ({
   slotCoverage,
   onApplyToSlot,
   onOpenSaveMetaPreset,
+  onOpenTextExportImport,
 }) => {
   const defSummary = formatDefenseBasesSummary(defenseBases, ' · ');
   const coveredSlots = slotCoverage.filter((s) => s.matchedCount > 0).length;
@@ -152,15 +154,29 @@ export const MetaPresetSidebar: React.FC<MetaPresetSidebarProps> = ({
               <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </button>
 
-            <button
-              type="button"
-              data-testid="meta-save-preset-btn"
-              onClick={onOpenSaveMetaPreset}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[#1d1930] border border-[#4c3a78] text-[#ddd6fe] hover:bg-[#282242] hover:border-[#7c5cc2] transition-colors cursor-pointer"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
-              <span>Save Meta-Preset</span>
-            </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="meta-save-preset-btn"
+                onClick={onOpenSaveMetaPreset}
+                title="Save Meta-Preset"
+                className="w-full inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-medium bg-[#1d1930] border border-[#4c3a78] text-[#ddd6fe] hover:bg-[#282242] hover:border-[#7c5cc2] transition-colors cursor-pointer whitespace-nowrap min-w-0"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Save Meta-Preset</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="meta-text-io-btn"
+                onClick={onOpenTextExportImport}
+                title="Export / Import Text (Excel TSV & AI Prompt)"
+                className="w-full inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-medium bg-[#171722] border border-[#323246] text-[#dad7ce] hover:bg-[#20202e] hover:border-[#c89b3c]/60 hover:text-[#f5f3ec] transition-colors cursor-pointer whitespace-nowrap min-w-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-[#c4b5fd]" />
+                <span className="truncate">Export / Import</span>
+              </button>
+            </div>
           </div>
         </div>
       </section>

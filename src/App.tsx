@@ -229,8 +229,13 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { HolisticTargetBar } from './components/HolisticTargetBar';
 import { ImportBackupModal } from './components/ImportBackupModal';
 import { MetaPresetSidebar } from './components/MetaPresetSidebar';
+import { MetaPresetTextModal } from './components/MetaPresetTextModal';
 import { MetaTopRow1Controls, MetaTopSubRows } from './components/MetaTopControls';
 import { MetaWorkspace } from './components/MetaWorkspace';
+import {
+  MetaPresetAiPromptContext,
+  MetaPresetImportResult,
+} from './utils/metaPresetTextCodec';
 import { ModListSections } from './components/ModListSections';
 import { PasteItemModal } from './components/PasteItemModal';
 import { PresetsSidebar } from './components/PresetsSidebar';
@@ -428,6 +433,7 @@ export default function App() {
   const [bulkPasteModalOpen, setBulkPasteModalOpen] = useState(false);
   const [pasteItemModalOpen, setPasteItemModalOpen] = useState(false);
   const [pasteItemInitialText, setPasteItemInitialText] = useState('');
+  const [metaTextModalOpen, setMetaTextModalOpen] = useState(false);
   const [mappingMod, setMappingMod] = useState<ModDefinition | null>(null);
   const [pendingImportBackup, setPendingImportBackup] = useState<BackupPayload | null>(null);
   const [welcomeModalOpen, setWelcomeModalOpen] = useState<boolean>(
@@ -1748,6 +1754,30 @@ export default function App() {
     ]
   );
 
+  const metaAiPromptContext = useMemo<MetaPresetAiPromptContext>(() => {
+    const labelById = new Map<string, string>();
+    for (const c of database.categories) labelById.set(c.id, c.label);
+    for (const c of POE2_CATEGORIES) {
+      if (!labelById.has(c.id)) labelById.set(c.id, c.label);
+    }
+    return {
+      gearScopeLabels: metaGearScopeCategories.map((id) => labelById.get(id) ?? id),
+      defenseBasesSummary: formatDefenseBasesSummary(metaDefenseBases, ' · '),
+      autoHolisticArmour: metaAutoHolisticArmour,
+      autoHolisticWeapon: metaAutoHolisticWeapon,
+      maxIlvl: metaMaxIlvl,
+      presetName: activeMetaPresetName,
+    };
+  }, [
+    database.categories,
+    metaGearScopeCategories,
+    metaDefenseBases,
+    metaAutoHolisticArmour,
+    metaAutoHolisticWeapon,
+    metaMaxIlvl,
+    activeMetaPresetName,
+  ]);
+
   // Smart Default Preset Name & Note (computed ONLY when opening Save Preset modal for a new preset)
   const defaultPresetMeta = useMemo(() => {
     if (presetModalState?.mode !== 'create') {
@@ -2600,6 +2630,21 @@ export default function App() {
       setShareToastMessage((curr) => (curr === message ? null : curr));
     }, durationMs);
   }, []);
+
+  const handleApplyMetaTextImport = useCallback(
+    (result: MetaPresetImportResult) => {
+      setMetaSelectedMods(result.nextSelectedMods);
+      setMetaTextModalOpen(false);
+      const breakdown =
+        result.notCount > 0
+          ? `${result.weightedCount} weighted, ${result.notCount} NOT`
+          : `${result.weightedCount} weighted`;
+      showTransientToast(
+        `Imported ${result.totalActiveCount} ${result.totalActiveCount === 1 ? 'mod' : 'mods'} (${breakdown})`
+      );
+    },
+    [showTransientToast]
+  );
 
   const applyMetaConfigToSlot = useCallback(
     (metaConfig: SavedMetaPresetConfig, targetCategoryId: string, presetName?: string) => {
@@ -4599,6 +4644,7 @@ export default function App() {
               slotCoverage={metaSlotCoverage}
               onApplyToSlot={handleApplyMetaPresetToSlot}
               onOpenSaveMetaPreset={() => setPresetModalState({ mode: 'create' })}
+              onOpenTextExportImport={() => setMetaTextModalOpen(true)}
             />
           ) : (
             <TradeFiltersPanel
@@ -4874,6 +4920,20 @@ export default function App() {
           onClose={() => setPasteItemModalOpen(false)}
           onApplyLoadPlan={handleApplyPastedItem}
           onApplyUniqueLoadPlan={handleApplyUniqueLoadPlan}
+        />
+      </ErrorBoundary>
+      <ErrorBoundary
+        variant="modal"
+        title="Meta-Preset Text Modal Error"
+        onResetView={() => setMetaTextModalOpen(false)}
+      >
+        <MetaPresetTextModal
+          isOpen={metaTextModalOpen}
+          onClose={() => setMetaTextModalOpen(false)}
+          pool={aggregatedMetaPool}
+          selectedMods={metaSelectedMods}
+          aiContext={metaAiPromptContext}
+          onApplyImport={handleApplyMetaTextImport}
         />
       </ErrorBoundary>
     </div>
