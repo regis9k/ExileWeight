@@ -183,6 +183,12 @@ import {
   parseMetaPresetTextImport,
 } from './metaPresetTextCodec';
 import {
+  formatHolisticRawDiffNote,
+  formatWeaponDpsBreakdown,
+  getDefaultSimulatorSockets,
+  simulateItemWithRunes,
+} from './itemRuneSimulator';
+import {
   MODIFIER_COUNT_PSEUDO_KINDS,
   buildAllPseudoMods,
   buildPseudoModRequiredConstraint,
@@ -4207,8 +4213,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.031 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.031');
+  // 3. APP_VERSION bumped to 1.032 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.032');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -8045,11 +8051,11 @@ test('v1.017 Paste Item (Ctrl+C) Holistic 20% Q 0-Rune Normalization, Tab 1 Benc
   ].join('\n');
 
   const parsedGloves = parsePoe2ItemText(pastedGloves, testDb);
-  // Exact 20% Quality, 0 Runes: floor((200 + 80) * (1 + 80/100) * 1.2) = floor(280 * 1.8 * 1.2) = 604
+  // v1.032 exact header de-normalization: 660 / (1.13 * 2.0) * 1.8 * 1.2 = 630.8 -> 631
   assert.equal(parsedGloves.holisticStats.quality, 13);
   assert.equal(parsedGloves.holisticStats.rawArmour, 660);
   assert.equal(parsedGloves.holisticStats.hasRuneLocalMods, true);
-  assert.equal(parsedGloves.holisticStats.normalizedArmour, 604);
+  assert.equal(parsedGloves.holisticStats.normalizedArmour, 631);
   assert.ok(parsedGloves.holisticStats.diffNote?.includes('13% Q'));
   assert.ok(parsedGloves.holisticStats.diffNote?.includes('runes excluded'));
 
@@ -8073,12 +8079,11 @@ test('v1.017 Paste Item (Ctrl+C) Holistic 20% Q 0-Rune Normalization, Tab 1 Benc
   ].join('\n');
 
   const parsedBow = parsePoe2ItemText(pastedBow, testDb);
-  // Base phys avg = 75, +100% phys, 20% Q -> physHit20 = 75 * 2 * 1.2 = 180
+  // Header phys 100-200 @ 0% Q -> 20% Q: 120-240 (avg 180)
   // Ele hit = (40+100)/2 = 70 (NOT multiplied by 1.2!)
-  // effAPS = 1.2 * 1.2 = 1.44
-  // normPdps = round(180 * 1.44) = 259, normEdps = round(70 * 1.44) = 101, normTotalDps = round(250 * 1.44) = 360
-  assert.equal(parsedBow.holisticStats.normalizedPdps, 259);
-  assert.equal(parsedBow.holisticStats.normalizedEdps, 101);
+  // effAPS = 1.44 -> normPdps = 259.2, normEdps = 100.8, normTotalDps = 360
+  assert.equal(parsedBow.holisticStats.normalizedPdps, 259.2);
+  assert.equal(parsedBow.holisticStats.normalizedEdps, 100.8);
   assert.equal(parsedBow.holisticStats.normalizedTotalDps, 360);
 
   // 3. Tab 1 Benchmark: Holistic floor pass/fail factored into overallPassed
@@ -12882,3 +12887,253 @@ test('v1.031 Meta-Preset omnivorous import parser (TSV, PL comma decimals, Gemin
   assert.equal(resCsv.nextSelectedMods[0].poolKey, quotedMod.poolKey);
   assert.equal(resCsv.nextSelectedMods[0].multiplier, 1.75);
 });
+
+test('v1.032 Sorrow Gear (Voltaic Trap) exact header 20% Q / 0 Runes normalization & metric-matched raw readout', () => {
+  const starter = createStarterDatabase();
+  // Deliberately seed a mismatched Voltaic Trap base entry in the DB (with inflated RePoE phys)
+  // to prove header de-normalization ALWAYS trusts the pasted item header, never overwriting with 540 pDPS!
+  const testDb: ModDatabase = {
+    ...starter,
+    categories: [
+      ...starter.categories,
+      {
+        id: 'weapon.traptool',
+        label: 'Trap Tool',
+        group: 'weapon',
+        hasDefenseSubtypes: false,
+        isWeapon: true,
+        defaultTags: ['trap_tool'],
+        itemClass: 'TrapTool',
+        tradeCategorySlug: 'weapon.traptool',
+        hasWeaponDamage: true,
+        hasSockets: true,
+      },
+    ],
+    basesByCategory: {
+      ...(starter.basesByCategory ?? {}),
+      'weapon.traptool': [
+        {
+          name: 'Voltaic Trap',
+          dropLevel: 78,
+          sortPower: 148,
+          summary: '60-110 Phys · 1.75 APS',
+          weapon: { physMin: 60, physMax: 110, attacksPerSecond: 1.75 },
+        },
+      ],
+    },
+    modsByCategory: {
+      ...starter.modsByCategory,
+      'weapon.traptool': starter.modsByCategory['weapon.bow'] ?? [],
+    },
+  };
+
+  const sorrowGearClipboard = [
+    'Item Class: Trap Tools',
+    'Rarity: Rare',
+    'Sorrow Gear',
+    'Voltaic Trap',
+    '--------',
+    'Physical Damage: 125-253',
+    'Lightning Damage: 8-25',
+    'Critical Hit Chance: 5.00%',
+    'Attacks per Second: 2.02',
+    '--------',
+    'Requirements:',
+    'Level: 78',
+    'Dex: 135',
+    'Int: 70',
+    '--------',
+    'Item Level: 81',
+    '--------',
+    '81% increased Physical Damage',
+    'Adds 39 to 53 Physical Damage',
+    '15% increased Attack Speed',
+    '15% increased Physical Damage (desecrated)',
+  ].join('\n');
+
+  const parsed = parsePoe2ItemText(sorrowGearClipboard, testDb);
+  const hs = parsed.holisticStats;
+
+  // Raw (0% Q, 0 Runes): 381.78 pDPS -> 381.8, 33.33 eDPS -> 33.3, 415.11 Total -> 415.1
+  assert.equal(hs.quality, 0);
+  assert.equal(hs.rawPdps, 381.8);
+  assert.equal(hs.rawEdps, 33.3);
+  assert.equal(hs.rawTotalDps, 415.1);
+
+  // Normalized (20% Q, 0 Runes): Phys 150-304 (avg 227) * 2.02 = 458.54 -> 458.5 pDPS; Ele unchanged 33.3 eDPS; Total 491.9
+  assert.equal(hs.normalizedPdps, 458.5);
+  assert.equal(hs.normalizedEdps, 33.3);
+  assert.equal(hs.normalizedTotalDps, 491.9);
+  assert.equal(hs.usedBaseFormula, false);
+  assert.equal(hs.simBase?.explicitIncPhys, 96); // 81% + 15% (desecrated)
+  assert.equal(hs.simBase?.explicitIncAs, 15);
+  assert.equal(hs.simBase?.normPhysMin, 150);
+  assert.equal(hs.simBase?.normPhysMax, 304);
+
+  // Metric-matched raw readout labels (pDPS card shows pDPS, NOT Total DPS!)
+  assert.equal(formatHolisticRawDiffNote(hs, 'pdps'), 'raw: 382 pDPS @ 0% Q');
+  assert.equal(formatHolisticRawDiffNote(hs, 'edps'), 'raw: 33 eDPS @ 0% Q');
+  assert.equal(formatHolisticRawDiffNote(hs, 'dps'), 'raw: 415 DPS @ 0% Q');
+  assert.equal(
+    formatWeaponDpsBreakdown(hs.normalizedPdps, hs.normalizedEdps, hs.normalizedTotalDps),
+    '458.5 pDPS · 33.3 eDPS · 491.9 Total'
+  );
+  assert.equal(getDefaultSimulatorSockets(parsed.sockets, parsed.categoryId), 1);
+
+  // Simulator: 20% Q + 2x Iron Rune (+20% Phys each = +40% additive on top of 96% = 136%)
+  const sim2xIron = simulateItemWithRunes(hs, 20, [{ presetId: 'iron' }, { presetId: 'iron' }]);
+  assert.equal(sim2xIron.simPhysMin, 181);
+  assert.equal(sim2xIron.simPhysMax, 366);
+  assert.equal(sim2xIron.simPdps, 552.5);
+  assert.equal(sim2xIron.simEdps, 33.3); // Elemental untouched!
+  assert.equal(sim2xIron.deltaPdpsVsBase, 94);
+  assert.ok(sim2xIron.deltaPdpsPctVsBase >= 20 && sim2xIron.deltaPdpsPctVsBase <= 21);
+
+  // Simulator: 20% Q + 2x Greater Iron Rune (+25% Phys each = +50%)
+  const sim2xGreaterIron = simulateItemWithRunes(hs, 20, [
+    { presetId: 'greater_iron' },
+    { presetId: 'greater_iron' },
+  ]);
+  assert.ok(sim2xGreaterIron.simPdps >= 574 && sim2xGreaterIron.simPdps <= 576);
+  assert.equal(sim2xGreaterIron.simEdps, 33.3);
+
+  // Simulator: 20% Q + 2x Attack Speed (+5% Local AS each = +10% additive on top of 15% = 25%)
+  const sim2xAs = simulateItemWithRunes(hs, 20, [{ presetId: 'as_5' }, { presetId: 'as_5' }]);
+  assert.ok(Math.abs(sim2xAs.simAps - (2.02 / 1.15) * 1.25) < 0.001);
+  assert.ok(sim2xAs.simPdps > 498 && sim2xAs.simPdps < 499);
+  assert.ok(sim2xAs.simEdps > 36 && sim2xAs.simEdps < 36.5);
+
+  // Simulator: Corrupted 23% Quality (scales ONLY Phys, NOT Ele)
+  const sim23Q = simulateItemWithRunes(hs, 23, []);
+  assert.equal(sim23Q.simEdps, 33.3);
+  assert.ok(sim23Q.simPdps > hs.normalizedPdps);
+
+  // Simulator: Mix sockets (1x Iron Rune + 1x Storm Rune)
+  const simMixed = simulateItemWithRunes(hs, 20, [{ presetId: 'iron' }, { presetId: 'storm' }]);
+  assert.ok(simMixed.simPdps > 500 && simMixed.simPdps < 510);
+  assert.equal(simMixed.simEleMin, 9); // 8 + 1
+  assert.equal(simMixed.simEleMax, 45); // 25 + 20
+  assert.equal(simMixed.simEdps, 54.5); // ((9+45)/2)*2.02 = 54.54 -> 54.5
+
+  // Simulator: Custom Rune (+10% Phys, Adds 10-20 Phys, +4% AS)
+  const simCustom = simulateItemWithRunes(hs, 20, [
+    {
+      presetId: 'custom',
+      custom: { incPhys: 10, flatMin: 10, flatMax: 20, flatDamageType: 'phys', incAs: 4 },
+    },
+  ]);
+  assert.ok(simCustom.simPdps > 530);
+  assert.ok(simCustom.simAps > 2.02);
+});
+
+test('v1.032 Already-socketed (rune) weapons & armours strip existing runes cleanly without double-counting, and Unique weapons support simulator', () => {
+  const starter = createStarterDatabase();
+
+  // Weapon already has 20% Q + 2x Iron Rune (40% inc Phys rune) + Storm Rune (1-20 Lightning rune)
+  // Base+flat phys = 100-200, explicit incPhys = 100%, rune incPhys = 40% -> total 240% = 2.4x, 20% Q = 1.2x
+  // Raw header Phys = 100 * 2.4 * 1.2 = 288, 200 * 2.4 * 1.2 = 576; APS = 1.50
+  const alreadyRunedBow = [
+    'Item Class: Bows',
+    'Rarity: Rare',
+    'Rune Test Bow',
+    'Expert Dualstring Bow',
+    '--------',
+    'Quality: +20% (augmented)',
+    'Physical Damage: 288-576 (augmented)',
+    'Lightning Damage: 11-40 (augmented)',
+    'Attacks per Second: 1.50',
+    '--------',
+    'Sockets: S S',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '20% increased Physical Damage (rune)',
+    '20% increased Physical Damage (rune)',
+    'Adds 1 to 20 Lightning Damage (rune)',
+    '--------',
+    '100% increased Physical Damage',
+    'Adds 10 to 20 Lightning Damage',
+  ].join('\n');
+
+  const parsedBow = parsePoe2ItemText(alreadyRunedBow, starter);
+  assert.equal(parsedBow.holisticStats.hasRuneLocalMods, true);
+  // Stripped 0-rune 20% Q baseline: 100-200 * 2.0 * 1.2 = 240-480 (avg 360) * 1.5 = 540.0 pDPS
+  // Stripped Ele: 11-40 minus 1-20 = 10-20 (avg 15) * 1.5 = 22.5 eDPS
+  assert.equal(parsedBow.holisticStats.normalizedPdps, 540);
+  assert.equal(parsedBow.holisticStats.normalizedEdps, 22.5);
+  assert.equal(getDefaultSimulatorSockets(parsedBow.sockets, parsedBow.categoryId), 2);
+
+  // Re-applying 2x Iron Rune in simulator must recover exact 288-576 (avg 432 * 1.5 = 648.0 pDPS), NEVER double-counting!
+  const simSameRunes = simulateItemWithRunes(parsedBow.holisticStats, 20, [
+    { presetId: 'iron' },
+    { presetId: 'iron' },
+  ]);
+  assert.equal(simSameRunes.simPhysMin, 288);
+  assert.equal(simSameRunes.simPhysMax, 576);
+  assert.equal(simSameRunes.simPdps, 648);
+  assert.equal(simSameRunes.simEdps, 22.5);
+
+  // Armour with 0% Q, (desecrated) % inc ES, and existing Iron Rune (+20% rune)
+  // Unscaled ES = 200; explicit = 80% + 20% (desecrated) = 100%; rune = 20% -> total 2.2x @ 0% Q => raw ES = 440
+  const armourClipboard = [
+    'Item Class: Body Armours',
+    'Rarity: Rare',
+    'Gloom Shroud',
+    'Expert Hexer Robe',
+    '--------',
+    'Energy Shield: 440 (augmented)',
+    '--------',
+    'Sockets: S S',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '20% increased Armour, Evasion, and Energy Shield (rune)',
+    '--------',
+    '80% increased Energy Shield',
+    '20% increased Energy Shield (desecrated)',
+  ].join('\n');
+
+  const parsedArmour = parsePoe2ItemText(armourClipboard, starter);
+  // 0-rune 20% Q baseline: 200 * 2.0 * 1.2 = 480 ES
+  assert.equal(parsedArmour.holisticStats.normalizedEnergyShield, 480);
+  // Simulator: 20% Q + 2x Greater Iron (+50% ES): 200 * 2.5 * 1.2 = 600 ES (+120 ES, +25%)
+  const simArmour = simulateItemWithRunes(parsedArmour.holisticStats, 20, [
+    { presetId: 'armour_greater_iron' },
+    { presetId: 'armour_greater_iron' },
+  ]);
+  assert.equal(simArmour.simEnergyShield, 600);
+  assert.equal(simArmour.deltaEnergyShieldVsBase, 120);
+  assert.equal(simArmour.deltaEnergyShieldPctVsBase, 25);
+
+  // Unique weapon clipboard also populates holisticStats + simBase for the Quality & Runes Simulator
+  const uniqueWeaponClipboard = [
+    'Item Class: Bows',
+    'Rarity: Unique',
+    'Widowhail',
+    'Crude Bow',
+    '--------',
+    'Physical Damage: 50-100',
+    'Attacks per Second: 1.50',
+    '--------',
+    'Item Level: 75',
+    '--------',
+    '100(80-120)% increased Physical Damage',
+    '250(150-250)% increased bonuses gained from Equipped Quiver',
+  ].join('\n');
+
+  const parsedUnique = parsePastedUniqueItem({
+    rawText: uniqueWeaponClipboard,
+    uniqueNameIndex: buildUniqueNameIndex(starter.uniques ?? []),
+    database: starter,
+    manualMappings: {},
+  });
+  assert.ok(parsedUnique.holisticStats);
+  assert.equal(parsedUnique.holisticStats!.rawPdps, 112.5);
+  assert.equal(parsedUnique.holisticStats!.normalizedPdps, 135); // 60-120 avg 90 * 1.5 = 135
+  const simUnique = simulateItemWithRunes(parsedUnique.holisticStats!, 20, [
+    { presetId: 'iron' },
+    { presetId: 'iron' },
+  ]);
+  assert.equal(simUnique.simPdps, 162); // 50-100 / 2.0 * 2.4 * 1.2 = 72-144 avg 108 * 1.5 = 162
+});
+

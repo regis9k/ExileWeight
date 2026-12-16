@@ -10,6 +10,10 @@ import {
   UniqueStatLine,
 } from '../types/poe2';
 import {
+  ParsedItemHolisticStats,
+  extractEquipmentHolisticStatsFromRawText,
+} from './itemClipboardParser';
+import {
   StatLookupIndex,
   buildStatLookupIndex,
   normalizeStatTemplate,
@@ -80,6 +84,7 @@ export interface ParsedPastedUniqueItem {
   fixedLines: UniqueStatLine[];
   detectedVaalImplicits: DetectedUniqueVaalImplicit[];
   ignoredLines: UniqueIgnoredLine[];
+  holisticStats?: ParsedItemHolisticStats;
   errorMessage?: string;
 }
 
@@ -1041,6 +1046,12 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
       }
     }
 
+    const uniqueEquipStats = extractEquipmentHolisticStatsFromRawText(
+      rawText,
+      dbUnique.categoryId,
+      database.categories
+    );
+
     return {
       isUnique: true,
       source,
@@ -1052,7 +1063,7 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
       categoryLabel: dbUnique.categoryLabel,
       itemLevel,
       quality,
-      sockets,
+      sockets: sockets || uniqueEquipStats.sockets,
       isCorrupted,
       isDay1Synthetic: false,
       missingInlineRangesWarning: false,
@@ -1060,6 +1071,7 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
       fixedLines: activeLines.fixedLines,
       detectedVaalImplicits,
       ignoredLines,
+      holisticStats: uniqueEquipStats.holisticStats,
     };
   }
 
@@ -1170,6 +1182,12 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
     lines: syntheticLines,
   };
 
+  const day1EquipStats = extractEquipmentHolisticStatsFromRawText(
+    rawText,
+    syntheticUnique.categoryId,
+    database.categories
+  );
+
   return {
     isUnique: true,
     source: 'day1_fallback',
@@ -1181,7 +1199,7 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
     categoryLabel: syntheticUnique.categoryLabel,
     itemLevel,
     quality,
-    sockets,
+    sockets: sockets || day1EquipStats.sockets,
     isCorrupted,
     isDay1Synthetic: true,
     missingInlineRangesWarning: matchedStats.length === 0 && hasAnyNumericLineWithoutInlineRange,
@@ -1189,6 +1207,7 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
     fixedLines,
     detectedVaalImplicits,
     ignoredLines,
+    holisticStats: day1EquipStats.holisticStats,
   };
 }
 

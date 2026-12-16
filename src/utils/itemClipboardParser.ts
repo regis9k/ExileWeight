@@ -26,6 +26,11 @@ import {
   getHolisticKind,
   getHolisticModeLabel,
 } from './holisticEngine';
+import {
+  ItemEquipmentSimulationBase,
+  createEmptySimulationBase,
+  formatHolisticRawDiffNote,
+} from './itemRuneSimulator';
 import { resolveModConstraintMode } from './modConstraintMode';
 import { mergeCategoryModsWithCustom } from './presetsStorage';
 import {
@@ -122,6 +127,7 @@ export interface ParsedItemHolisticStats {
   rawEnergyShield: number;
   rawPdps: number;
   rawEdps: number;
+  rawChaosDps?: number;
   rawTotalDps: number;
   rawAps: number;
   normalizedArmour: number;
@@ -129,10 +135,12 @@ export interface ParsedItemHolisticStats {
   normalizedEnergyShield: number;
   normalizedPdps: number;
   normalizedEdps: number;
+  normalizedChaosDps?: number;
   normalizedTotalDps: number;
   hasRuneLocalMods: boolean;
   usedBaseFormula: boolean;
   diffNote: string | null;
+  simBase?: ItemEquipmentSimulationBase;
 }
 
 export interface ParsedPoe2Item {
@@ -836,6 +844,7 @@ export function parsePoe2ItemText(
     rawEnergyShield: 0,
     rawPdps: 0,
     rawEdps: 0,
+    rawChaosDps: 0,
     rawTotalDps: 0,
     rawAps: 0,
     normalizedArmour: 0,
@@ -843,10 +852,12 @@ export function parsePoe2ItemText(
     normalizedEnergyShield: 0,
     normalizedPdps: 0,
     normalizedEdps: 0,
+    normalizedChaosDps: 0,
     normalizedTotalDps: 0,
     hasRuneLocalMods: false,
     usedBaseFormula: false,
     diffNote: null,
+    simBase: createEmptySimulationBase(),
   };
 
   if (!rawText || !rawText.trim()) {
@@ -968,7 +979,10 @@ export function parsePoe2ItemText(
   let headerEnergyShield = 0;
   let headerPhysMin = 0;
   let headerPhysMax = 0;
-  let headerEleAvg = 0;
+  let headerEleMin = 0;
+  let headerEleMax = 0;
+  let headerChaosMin = 0;
+  let headerChaosMax = 0;
   let headerAps = 0;
   let headerHasArmour = false;
   let headerHasEvasion = false;
@@ -978,18 +992,20 @@ export function parsePoe2ItemText(
   const runeLines: string[] = [];
   const ignoredLines: IgnoredItemLine[] = [];
 
-  const parseDamageRangesAvg = (rawVal: string): number => {
-    let totalAvg = 0;
+  const parseDamageRangesMinMax = (rawVal: string): { min: number; max: number } => {
+    let totalMin = 0;
+    let totalMax = 0;
     const regex = /(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/g;
     let m: RegExpExecArray | null;
     while ((m = regex.exec(rawVal)) !== null) {
       const lo = Number(m[1]);
       const hi = Number(m[2]);
       if (Number.isFinite(lo) && Number.isFinite(hi)) {
-        totalAvg += (lo + hi) / 2;
+        totalMin += lo;
+        totalMax += hi;
       }
     }
-    return totalAvg;
+    return { min: totalMin, max: totalMax };
   };
 
   for (let secIdx = 1; secIdx < rawSections.length; secIdx += 1) {
@@ -1060,7 +1076,16 @@ export function parsePoe2ItemText(
       }
       const eleDmgMatch = cleanedNoAug.match(/^(?:Elemental|Fire|Cold|Lightning) Damage:\s*(.+)$/i);
       if (eleDmgMatch) {
-        headerEleAvg += parseDamageRangesAvg(eleDmgMatch[1]);
+        const range = parseDamageRangesMinMax(eleDmgMatch[1]);
+        headerEleMin += range.min;
+        headerEleMax += range.max;
+        continue;
+      }
+      const chaosDmgMatch = cleanedNoAug.match(/^Chaos Damage:\s*(.+)$/i);
+      if (chaosDmgMatch) {
+        const range = parseDamageRangesMinMax(chaosDmgMatch[1]);
+        headerChaosMin += range.min;
+        headerChaosMax += range.max;
         continue;
       }
       const apsMatch = cleanedNoAug.match(/^Attacks per Second:\s*(\d+(?:\.\d+)?)/i);
@@ -1307,7 +1332,10 @@ export function parsePoe2ItemText(
     headerEnergyShield,
     headerPhysMin,
     headerPhysMax,
-    headerEleAvg,
+    headerEleMin,
+    headerEleMax,
+    headerChaosMin,
+    headerChaosMax,
     headerAps,
     nonRuneModLines: candidateModLines.map((c) => c.cleaned),
     runeLines,
@@ -1342,15 +1370,21 @@ interface LocalParsedAffixSums {
   incAr: number;
   incEv: number;
   incEs: number;
+  flatPhysMin: number;
+  flatPhysMax: number;
   flatPhysAvg: number;
+  flatEleMin: number;
+  flatEleMax: number;
   flatEleAvg: number;
+  flatChaosMin: number;
+  flatChaosMax: number;
   incPhys: number;
   incAs: number;
   matchedAny: boolean;
 }
 
 const CLIPBOARD_GLOBAL_REJECT_RE =
-  /\b(from equipped|to attacks|to spells|minions|while|if you|recently|as extra|with bows|with maces|with swords|with axes|with spears|with crossbows|with quarterstaves)\b/i;
+  /\b(from equipped|to attacks|with attacks|to spells|minions|while|if you|recently|as extra|with bows|with maces|with swords|with axes|with spears|with crossbows|with quarterstaves)\b/i;
 
 function sumLocalHolisticLines(lines: string[], isWeapon: boolean): LocalParsedAffixSums {
   const sums: LocalParsedAffixSums = {
@@ -1360,15 +1394,21 @@ function sumLocalHolisticLines(lines: string[], isWeapon: boolean): LocalParsedA
     incAr: 0,
     incEv: 0,
     incEs: 0,
+    flatPhysMin: 0,
+    flatPhysMax: 0,
     flatPhysAvg: 0,
+    flatEleMin: 0,
+    flatEleMax: 0,
     flatEleAvg: 0,
+    flatChaosMin: 0,
+    flatChaosMax: 0,
     incPhys: 0,
     incAs: 0,
     matchedAny: false,
   };
 
   for (const rawLine of lines) {
-    const line = rawLine.trim();
+    const line = rawLine.replace(/\s*\(local\)\s*$/i, '').trim();
     if (!line || CLIPBOARD_GLOBAL_REJECT_RE.test(line)) continue;
 
     if (!isWeapon) {
@@ -1423,7 +1463,7 @@ function sumLocalHolisticLines(lines: string[], isWeapon: boolean): LocalParsedA
         sums.matchedAny = true;
       } else if (
         (m = line.match(
-          /^\+?(\d+(?:\.\d+)?)%\s+increased\s+armour,\s*evasion(?:\s+rating)?\s+and\s+(?:maximum\s+)?energy\s+shield$/i
+          /^\+?(\d+(?:\.\d+)?)%\s+increased\s+armour,\s*evasion(?:\s+rating)?,?\s+and\s+(?:maximum\s+)?energy\s+shield$/i
         ))
       ) {
         const v = Number(m[1]);
@@ -1435,18 +1475,38 @@ function sumLocalHolisticLines(lines: string[], isWeapon: boolean): LocalParsedA
     } else {
       let m: RegExpMatchArray | null;
       if ((m = line.match(/^adds\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+physical\s+damage$/i))) {
-        sums.flatPhysAvg += (Number(m[1]) + Number(m[2])) / 2;
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        sums.flatPhysMin += lo;
+        sums.flatPhysMax += hi;
+        sums.flatPhysAvg += (lo + hi) / 2;
         sums.matchedAny = true;
       } else if (
         (m = line.match(/^adds\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+(?:fire|cold|lightning)\s+damage$/i))
       ) {
-        sums.flatEleAvg += (Number(m[1]) + Number(m[2])) / 2;
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        sums.flatEleMin += lo;
+        sums.flatEleMax += hi;
+        sums.flatEleAvg += (lo + hi) / 2;
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^adds\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+chaos\s+damage$/i))) {
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        sums.flatChaosMin += lo;
+        sums.flatChaosMax += hi;
         sums.matchedAny = true;
       } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+physical\s+damage$/i))) {
         sums.incPhys += Number(m[1]);
         sums.matchedAny = true;
+      } else if ((m = line.match(/^(\d+(?:\.\d+)?)%\s+reduced\s+physical\s+damage$/i))) {
+        sums.incPhys -= Number(m[1]);
+        sums.matchedAny = true;
       } else if ((m = line.match(/^\+?(\d+(?:\.\d+)?)%\s+increased\s+attack\s+speed$/i))) {
         sums.incAs += Number(m[1]);
+        sums.matchedAny = true;
+      } else if ((m = line.match(/^(\d+(?:\.\d+)?)%\s+reduced\s+attack\s+speed$/i))) {
+        sums.incAs -= Number(m[1]);
         sums.matchedAny = true;
       }
     }
@@ -1465,7 +1525,10 @@ function computeNormalizedItemHolisticStats(params: {
   headerEnergyShield: number;
   headerPhysMin: number;
   headerPhysMax: number;
-  headerEleAvg: number;
+  headerEleMin: number;
+  headerEleMax: number;
+  headerChaosMin: number;
+  headerChaosMax: number;
   headerAps: number;
   nonRuneModLines: string[];
   runeLines: string[];
@@ -1480,24 +1543,39 @@ function computeNormalizedItemHolisticStats(params: {
     headerEnergyShield,
     headerPhysMin,
     headerPhysMax,
-    headerEleAvg,
+    headerEleMin,
+    headerEleMax,
+    headerChaosMin,
+    headerChaosMax,
     headerAps,
     nonRuneModLines,
     runeLines,
   } = params;
 
-  const holisticKind = categoryId ? getHolisticKind(categoryId, categories) : null;
+  const hasWeaponHeader =
+    headerAps > 0 && (headerPhysMax > 0 || headerEleMax > 0 || headerChaosMax > 0);
+  const hasDefenceHeader = headerArmour > 0 || headerEvasion > 0 || headerEnergyShield > 0;
+
+  let holisticKind = categoryId ? getHolisticKind(categoryId, categories) : null;
+  if (!holisticKind) {
+    if (hasWeaponHeader) holisticKind = 'weapon';
+    else if (hasDefenceHeader) holisticKind = 'defence';
+  }
+
   const isWeapon = holisticKind === 'weapon';
   const localSums = sumLocalHolisticLines(nonRuneModLines, isWeapon);
   const runeSums = sumLocalHolisticLines(runeLines, isWeapon);
   const hasRuneLocalMods = runeSums.matchedAny;
 
   const rawPhysAvg = (headerPhysMin + headerPhysMax) / 2;
-  const rawPdps = headerAps > 0 && rawPhysAvg > 0 ? Math.round(rawPhysAvg * headerAps) : 0;
-  const rawEdps = headerAps > 0 && headerEleAvg > 0 ? Math.round(headerEleAvg * headerAps) : 0;
+  const rawEleAvg = (headerEleMin + headerEleMax) / 2;
+  const rawChaosAvg = (headerChaosMin + headerChaosMax) / 2;
+  const rawPdps = headerAps > 0 && rawPhysAvg > 0 ? round1(rawPhysAvg * headerAps) : 0;
+  const rawEdps = headerAps > 0 && rawEleAvg > 0 ? round1(rawEleAvg * headerAps) : 0;
+  const rawChaosDps = headerAps > 0 && rawChaosAvg > 0 ? round1(rawChaosAvg * headerAps) : 0;
   const rawTotalDps =
-    headerAps > 0 && (rawPhysAvg > 0 || headerEleAvg > 0)
-      ? Math.round((rawPhysAvg + headerEleAvg) * headerAps)
+    headerAps > 0 && rawPhysAvg + rawEleAvg + rawChaosAvg > 0
+      ? round1((rawPhysAvg + rawEleAvg + rawChaosAvg) * headerAps)
       : 0;
 
   let normalizedArmour = 0;
@@ -1505,132 +1583,191 @@ function computeNormalizedItemHolisticStats(params: {
   let normalizedEnergyShield = 0;
   let normalizedPdps = 0;
   let normalizedEdps = 0;
+  let normalizedChaosDps = 0;
   let normalizedTotalDps = 0;
   let usedBaseFormula = false;
 
-  const qScale = 1.2 / (1 + Math.max(0, headerQuality) / 100);
+  const simBase = createEmptySimulationBase();
+  simBase.itemQuality = headerQuality;
+  const qItemMult = 1 + Math.max(0, headerQuality) / 100;
 
   if (holisticKind === 'defence') {
-    const baseAr = matchedBaseEntry?.defences?.armour?.max ?? 0;
-    const baseEv = matchedBaseEntry?.defences?.evasion?.max ?? 0;
-    const baseEs = matchedBaseEntry?.defences?.energyShield?.max ?? 0;
-    const hasBaseDef = baseAr > 0 || baseEv > 0 || baseEs > 0;
+    simBase.kind = hasDefenceHeader || Boolean(matchedBaseEntry?.defences) ? 'defence' : null;
+    simBase.rawArmour = headerArmour;
+    simBase.rawEvasion = headerEvasion;
+    simBase.rawEnergyShield = headerEnergyShield;
+    simBase.explicitIncArmour = localSums.incAr;
+    simBase.explicitIncEvasion = localSums.incEv;
+    simBase.explicitIncEnergyShield = localSums.incEs;
+    simBase.existingRuneIncArmour = runeSums.incAr;
+    simBase.existingRuneIncEvasion = runeSums.incEv;
+    simBase.existingRuneIncEnergyShield = runeSums.incEs;
 
-    if (hasBaseDef) {
-      usedBaseFormula = true;
-      if (baseAr > 0 || localSums.flatAr > 0) {
-        normalizedArmour = Math.floor((baseAr + localSums.flatAr) * (1 + localSums.incAr / 100) * 1.2);
-      }
-      if (baseEv > 0 || localSums.flatEv > 0) {
-        normalizedEvasion = Math.floor((baseEv + localSums.flatEv) * (1 + localSums.incEv / 100) * 1.2);
-      }
-      if (baseEs > 0 || localSums.flatEs > 0) {
-        normalizedEnergyShield = Math.floor(
-          (baseEs + localSums.flatEs) * (1 + localSums.incEs / 100) * 1.2
-        );
-      }
-    } else {
-      const normalizeFallbackDef = (rawVal: number, localInc: number, runeInc: number, runeFlat: number) => {
-        if (rawVal <= 0) return 0;
-        const runeFactor =
-          runeInc > 0 ? (1 + localInc / 100) / (1 + (localInc + runeInc) / 100) : 1;
-        const withoutFlatRune = Math.max(
-          0,
-          rawVal - runeFlat * (1 + (localInc + runeInc) / 100) * (1 + headerQuality / 100)
-        );
-        return Math.round(withoutFlatRune * runeFactor * qScale);
+    if (hasDefenceHeader) {
+      // ALWAYS de-normalize from the pasted item's actual header defences (never overwrite from RePoE base table!)
+      const denormDef = (rawVal: number, explicitInc: number, runeInc: number, runeFlat: number) => {
+        if (rawVal <= 0) return { unscaled: 0, norm20: 0 };
+        const totalIncMult = Math.max(0.1, 1 + (explicitInc + runeInc) / 100);
+        const unscaled = Math.max(0, rawVal / (qItemMult * totalIncMult) - runeFlat);
+        const norm20 =
+          headerQuality === 20 && runeInc === 0 && runeFlat === 0
+            ? Math.round(rawVal)
+            : Math.round(unscaled * Math.max(0, 1 + explicitInc / 100) * 1.2);
+        return { unscaled, norm20 };
       };
-      normalizedArmour = normalizeFallbackDef(headerArmour, localSums.incAr, runeSums.incAr, runeSums.flatAr);
-      normalizedEvasion = normalizeFallbackDef(headerEvasion, localSums.incEv, runeSums.incEv, runeSums.flatEv);
-      normalizedEnergyShield = normalizeFallbackDef(
-        headerEnergyShield,
-        localSums.incEs,
-        runeSums.incEs,
-        runeSums.flatEs
-      );
+
+      const ar = denormDef(headerArmour, localSums.incAr, runeSums.incAr, runeSums.flatAr);
+      const ev = denormDef(headerEvasion, localSums.incEv, runeSums.incEv, runeSums.flatEv);
+      const es = denormDef(headerEnergyShield, localSums.incEs, runeSums.incEs, runeSums.flatEs);
+
+      simBase.unscaledArmour = ar.unscaled;
+      simBase.unscaledEvasion = ev.unscaled;
+      simBase.unscaledEnergyShield = es.unscaled;
+
+      normalizedArmour = ar.norm20;
+      normalizedEvasion = ev.norm20;
+      normalizedEnergyShield = es.norm20;
+    } else if (matchedBaseEntry?.defences) {
+      // Fallback only when pasted text omitted Armour/Evasion/ES header lines entirely
+      const baseAr = matchedBaseEntry.defences.armour?.max ?? 0;
+      const baseEv = matchedBaseEntry.defences.evasion?.max ?? 0;
+      const baseEs = matchedBaseEntry.defences.energyShield?.max ?? 0;
+      if (baseAr > 0 || baseEv > 0 || baseEs > 0) {
+        usedBaseFormula = true;
+        simBase.unscaledArmour = baseAr > 0 || localSums.flatAr > 0 ? baseAr + localSums.flatAr : 0;
+        simBase.unscaledEvasion = baseEv > 0 || localSums.flatEv > 0 ? baseEv + localSums.flatEv : 0;
+        simBase.unscaledEnergyShield = baseEs > 0 || localSums.flatEs > 0 ? baseEs + localSums.flatEs : 0;
+        if (simBase.unscaledArmour > 0) {
+          normalizedArmour = Math.round(simBase.unscaledArmour * (1 + localSums.incAr / 100) * 1.2);
+        }
+        if (simBase.unscaledEvasion > 0) {
+          normalizedEvasion = Math.round(simBase.unscaledEvasion * (1 + localSums.incEv / 100) * 1.2);
+        }
+        if (simBase.unscaledEnergyShield > 0) {
+          normalizedEnergyShield = Math.round(
+            simBase.unscaledEnergyShield * (1 + localSums.incEs / 100) * 1.2
+          );
+        }
+      }
     }
   } else if (holisticKind === 'weapon') {
-    const basePhysMin = matchedBaseEntry?.weapon?.physMin ?? 0;
-    const basePhysMax = matchedBaseEntry?.weapon?.physMax ?? 0;
-    const baseAps = matchedBaseEntry?.weapon?.attacksPerSecond ?? 0;
+    simBase.rawPhysMin = headerPhysMin;
+    simBase.rawPhysMax = headerPhysMax;
+    simBase.rawEleMin = headerEleMin;
+    simBase.rawEleMax = headerEleMax;
+    simBase.rawChaosMin = headerChaosMin;
+    simBase.rawChaosMax = headerChaosMax;
+    simBase.rawAps = headerAps;
+    simBase.explicitIncPhys = localSums.incPhys;
+    simBase.explicitIncAs = localSums.incAs;
+    simBase.existingRuneIncPhys = runeSums.incPhys;
+    simBase.existingRuneIncAs = runeSums.incAs;
 
-    if (basePhysMax > 0 && baseAps > 0) {
+    if (hasWeaponHeader) {
+      // ALWAYS de-normalize from the pasted item's actual header weapon stats (never overwrite from RePoE base table!)
+      simBase.kind = 'weapon';
+      const totalItemIncPhys = localSums.incPhys + runeSums.incPhys;
+      const totalItemIncAs = localSums.incAs + runeSums.incAs;
+      const totalPhysMult = Math.max(0.1, 1 + totalItemIncPhys / 100);
+      const totalAsMult = Math.max(0.1, 1 + totalItemIncAs / 100);
+
+      const baseAps = headerAps / totalAsMult;
+      const cleanAps =
+        runeSums.incAs === 0
+          ? headerAps
+          : baseAps * Math.max(0.1, 1 + localSums.incAs / 100);
+
+      const unscaledPhysMin =
+        headerPhysMin > 0 || headerPhysMax > 0
+          ? Math.max(0, headerPhysMin / (qItemMult * totalPhysMult) - runeSums.flatPhysMin)
+          : 0;
+      const unscaledPhysMax =
+        headerPhysMin > 0 || headerPhysMax > 0
+          ? Math.max(0, headerPhysMax / (qItemMult * totalPhysMult) - runeSums.flatPhysMax)
+          : 0;
+
+      // Elemental & Chaos damage are NEVER multiplied by weapon Quality in PoE 2!
+      const cleanEleMin = Math.max(0, headerEleMin - runeSums.flatEleMin);
+      const cleanEleMax = Math.max(0, headerEleMax - runeSums.flatEleMax);
+      const cleanChaosMin = Math.max(0, headerChaosMin - runeSums.flatChaosMin);
+      const cleanChaosMax = Math.max(0, headerChaosMax - runeSums.flatChaosMax);
+
+      // Re-normalize to exact 20% Quality, 0 Runes (Quality multiplies ONLY Physical Damage!)
+      const hasPhys = unscaledPhysMin > 0 || unscaledPhysMax > 0;
+      const normPhysMin = hasPhys
+        ? headerQuality === 20 && runeSums.incPhys === 0 && runeSums.flatPhysMin === 0
+          ? Math.round(headerPhysMin)
+          : Math.round(unscaledPhysMin * Math.max(0, 1 + localSums.incPhys / 100) * 1.2)
+        : 0;
+      const normPhysMax = hasPhys
+        ? headerQuality === 20 && runeSums.incPhys === 0 && runeSums.flatPhysMax === 0
+          ? Math.round(headerPhysMax)
+          : Math.round(unscaledPhysMax * Math.max(0, 1 + localSums.incPhys / 100) * 1.2)
+        : 0;
+
+      simBase.baseAps = baseAps;
+      simBase.cleanAps = cleanAps;
+      simBase.unscaledPhysMin = unscaledPhysMin;
+      simBase.unscaledPhysMax = unscaledPhysMax;
+      simBase.cleanEleMin = cleanEleMin;
+      simBase.cleanEleMax = cleanEleMax;
+      simBase.cleanChaosMin = cleanChaosMin;
+      simBase.cleanChaosMax = cleanChaosMax;
+      simBase.normPhysMin = normPhysMin;
+      simBase.normPhysMax = normPhysMax;
+
+      const normPhysAvg = (normPhysMin + normPhysMax) / 2;
+      const cleanEleAvg = (cleanEleMin + cleanEleMax) / 2;
+      const cleanChaosAvg = (cleanChaosMin + cleanChaosMax) / 2;
+
+      normalizedPdps = normPhysAvg > 0 ? round1(normPhysAvg * cleanAps) : 0;
+      normalizedEdps = cleanEleAvg > 0 ? round1(cleanEleAvg * cleanAps) : 0;
+      normalizedChaosDps = cleanChaosAvg > 0 ? round1(cleanChaosAvg * cleanAps) : 0;
+      normalizedTotalDps =
+        normPhysAvg + cleanEleAvg + cleanChaosAvg > 0
+          ? round1((normPhysAvg + cleanEleAvg + cleanChaosAvg) * cleanAps)
+          : 0;
+    } else if (
+      (matchedBaseEntry?.weapon?.physMax ?? 0) > 0 &&
+      (matchedBaseEntry?.weapon?.attacksPerSecond ?? 0) > 0
+    ) {
+      // Fallback only when pasted text omitted weapon damage / APS headers completely
       usedBaseFormula = true;
-      const basePhysAvg = (basePhysMin + basePhysMax) / 2;
-      const effAps = baseAps * (1 + localSums.incAs / 100);
-      // CRITICAL: 20% Quality (* 1.2) multiplies ONLY Physical Damage — NEVER Elemental Damage!
-      const physHit20 =
-        (basePhysAvg + localSums.flatPhysAvg) * (1 + localSums.incPhys / 100) * 1.2;
-      const eleHit = localSums.flatEleAvg;
-      normalizedPdps = Math.round(physHit20 * effAps);
-      normalizedEdps = Math.round(eleHit * effAps);
-      normalizedTotalDps = Math.round((physHit20 + eleHit) * effAps);
-    } else if (headerAps > 0) {
-      const asRuneFactor =
-        runeSums.incAs > 0
-          ? (1 + localSums.incAs / 100) / (1 + (localSums.incAs + runeSums.incAs) / 100)
-          : 1;
-      const effAps = headerAps * asRuneFactor;
-      const physRuneFactor =
-        runeSums.incPhys > 0
-          ? (1 + localSums.incPhys / 100) / (1 + (localSums.incPhys + runeSums.incPhys) / 100)
-          : 1;
-      const physHit20 = Math.max(0, rawPhysAvg - runeSums.flatPhysAvg) * physRuneFactor * qScale;
-      // NEVER multiply elemental damage by quality!
-      const eleHit = Math.max(0, headerEleAvg - runeSums.flatEleAvg);
-      normalizedPdps = Math.round(physHit20 * effAps);
-      normalizedEdps = Math.round(eleHit * effAps);
-      normalizedTotalDps = Math.round((physHit20 + eleHit) * effAps);
+      simBase.kind = 'weapon';
+      const basePhysMin = matchedBaseEntry?.weapon?.physMin ?? 0;
+      const basePhysMax = matchedBaseEntry?.weapon?.physMax ?? 0;
+      const baseAps = matchedBaseEntry?.weapon?.attacksPerSecond ?? 0;
+      const effAps = baseAps * Math.max(0.1, 1 + localSums.incAs / 100);
+      const unscaledMin = basePhysMin + localSums.flatPhysMin;
+      const unscaledMax = basePhysMax + localSums.flatPhysMax;
+      const normPhysMin = Math.round(unscaledMin * Math.max(0, 1 + localSums.incPhys / 100) * 1.2);
+      const normPhysMax = Math.round(unscaledMax * Math.max(0, 1 + localSums.incPhys / 100) * 1.2);
+      const normPhysAvg = (normPhysMin + normPhysMax) / 2;
+      const cleanEleAvg = (localSums.flatEleMin + localSums.flatEleMax) / 2;
+
+      simBase.baseAps = baseAps;
+      simBase.cleanAps = effAps;
+      simBase.unscaledPhysMin = unscaledMin;
+      simBase.unscaledPhysMax = unscaledMax;
+      simBase.cleanEleMin = localSums.flatEleMin;
+      simBase.cleanEleMax = localSums.flatEleMax;
+      simBase.normPhysMin = normPhysMin;
+      simBase.normPhysMax = normPhysMax;
+
+      normalizedPdps = round1(normPhysAvg * effAps);
+      normalizedEdps = round1(cleanEleAvg * effAps);
+      normalizedTotalDps = round1((normPhysAvg + cleanEleAvg) * effAps);
     }
   }
 
-  let diffNote: string | null = null;
-  if (holisticKind === 'defence') {
-    const differs =
-      headerQuality !== 20 ||
-      hasRuneLocalMods ||
-      normalizedArmour !== headerArmour ||
-      normalizedEvasion !== headerEvasion ||
-      normalizedEnergyShield !== headerEnergyShield;
-    if (differs) {
-      const rawParts: string[] = [];
-      if (headerArmour > 0) rawParts.push(`${headerArmour} AR`);
-      if (headerEvasion > 0) rawParts.push(`${headerEvasion} EV`);
-      if (headerEnergyShield > 0) rawParts.push(`${headerEnergyShield} ES`);
-      const parts: string[] = [];
-      if (rawParts.length > 0) {
-        parts.push(`raw: ${rawParts.join(' / ')} @ ${headerQuality}% Q`);
-      }
-      if (hasRuneLocalMods) {
-        parts.push('runes excluded');
-      }
-      if (parts.length > 0) diffNote = parts.join(' · ');
-    }
-  } else if (holisticKind === 'weapon') {
-    const differs =
-      headerQuality !== 20 ||
-      hasRuneLocalMods ||
-      normalizedTotalDps !== rawTotalDps ||
-      normalizedPdps !== rawPdps;
-    if (differs) {
-      const parts: string[] = [];
-      if (rawTotalDps > 0) {
-        parts.push(`raw: ${rawTotalDps} DPS @ ${headerQuality}% Q`);
-      }
-      if (hasRuneLocalMods) {
-        parts.push('runes excluded');
-      }
-      if (parts.length > 0) diffNote = parts.join(' · ');
-    }
-  }
-
-  return {
+  const result: ParsedItemHolisticStats = {
     quality: headerQuality,
     rawArmour: headerArmour,
     rawEvasion: headerEvasion,
     rawEnergyShield: headerEnergyShield,
     rawPdps,
     rawEdps,
+    rawChaosDps,
     rawTotalDps,
     rawAps: headerAps,
     normalizedArmour,
@@ -1638,10 +1775,196 @@ function computeNormalizedItemHolisticStats(params: {
     normalizedEnergyShield,
     normalizedPdps,
     normalizedEdps,
+    normalizedChaosDps,
     normalizedTotalDps,
     hasRuneLocalMods,
     usedBaseFormula,
-    diffNote,
+    diffNote: null,
+    simBase,
+  };
+
+  result.diffNote = formatHolisticRawDiffNote(result);
+  return result;
+}
+
+/**
+ * Lightweight shared equipment header + rune extractor usable for BOTH Rare and Unique clipboard text.
+ * Powers the interactive Quality & Runes Simulator on Unique weapons & armours too.
+ */
+export function extractEquipmentHolisticStatsFromRawText(
+  rawText: string,
+  categoryId: string | null,
+  categories?: ItemCategoryMeta[]
+): { holisticStats: ParsedItemHolisticStats; sockets: number } {
+  const empty: ParsedItemHolisticStats = {
+    quality: 0,
+    rawArmour: 0,
+    rawEvasion: 0,
+    rawEnergyShield: 0,
+    rawPdps: 0,
+    rawEdps: 0,
+    rawChaosDps: 0,
+    rawTotalDps: 0,
+    rawAps: 0,
+    normalizedArmour: 0,
+    normalizedEvasion: 0,
+    normalizedEnergyShield: 0,
+    normalizedPdps: 0,
+    normalizedEdps: 0,
+    normalizedChaosDps: 0,
+    normalizedTotalDps: 0,
+    hasRuneLocalMods: false,
+    usedBaseFormula: false,
+    diffNote: null,
+    simBase: createEmptySimulationBase(),
+  };
+
+  if (!rawText || !rawText.trim()) {
+    return { holisticStats: empty, sockets: 0 };
+  }
+
+  const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rawSections = normalized
+    .split(/^-{4,}$/m)
+    .map((sec) =>
+      sec
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0)
+    )
+    .filter((lines) => lines.length > 0);
+
+  let sockets = 0;
+  let headerQuality = 0;
+  let headerArmour = 0;
+  let headerEvasion = 0;
+  let headerEnergyShield = 0;
+  let headerPhysMin = 0;
+  let headerPhysMax = 0;
+  let headerEleMin = 0;
+  let headerEleMax = 0;
+  let headerChaosMin = 0;
+  let headerChaosMax = 0;
+  let headerAps = 0;
+
+  const nonRuneModLines: string[] = [];
+  const runeLines: string[] = [];
+
+  const parseRanges = (rawVal: string): { min: number; max: number } => {
+    let totalMin = 0;
+    let totalMax = 0;
+    const regex = /(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(rawVal)) !== null) {
+      const lo = Number(m[1]);
+      const hi = Number(m[2]);
+      if (Number.isFinite(lo) && Number.isFinite(hi)) {
+        totalMin += lo;
+        totalMax += hi;
+      }
+    }
+    return { min: totalMin, max: totalMax };
+  };
+
+  for (let secIdx = 1; secIdx < rawSections.length; secIdx += 1) {
+    const lines = rawSections[secIdx];
+    const isRequirementsSection = /^requirements:/i.test(lines[0] ?? '');
+
+    for (const rawLine of lines) {
+      const cleanedNoAug = rawLine.replace(/\s*\(augmented\)/gi, '').trim();
+      if (/^corrupted$/i.test(cleanedNoAug)) continue;
+
+      const qualityMatch = cleanedNoAug.match(/^Quality:\s*\+?(\d+(?:\.\d+)?)%/i);
+      if (qualityMatch) {
+        const qVal = Number(qualityMatch[1]);
+        if (Number.isFinite(qVal) && qVal >= 0) headerQuality = qVal;
+        continue;
+      }
+      const socketsMatch = cleanedNoAug.match(/^Sockets:\s*(.+)$/i);
+      if (socketsMatch) {
+        sockets = socketsMatch[1]
+          .trim()
+          .split(/[\s-]+/)
+          .filter((t) => /^S$/i.test(t)).length;
+        continue;
+      }
+      const arMatch = cleanedNoAug.match(/^Armour:\s*(\d+(?:\.\d+)?)/i);
+      if (arMatch) {
+        headerArmour = Math.max(0, Math.round(Number(arMatch[1]) || 0));
+        continue;
+      }
+      const evMatch = cleanedNoAug.match(/^Evasion Rating:\s*(\d+(?:\.\d+)?)/i);
+      if (evMatch) {
+        headerEvasion = Math.max(0, Math.round(Number(evMatch[1]) || 0));
+        continue;
+      }
+      const esMatch = cleanedNoAug.match(/^Energy Shield:\s*(\d+(?:\.\d+)?)/i);
+      if (esMatch) {
+        headerEnergyShield = Math.max(0, Math.round(Number(esMatch[1]) || 0));
+        continue;
+      }
+      const physMatch = cleanedNoAug.match(/^Physical Damage:\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/i);
+      if (physMatch) {
+        headerPhysMin = Number(physMatch[1]) || 0;
+        headerPhysMax = Number(physMatch[2]) || 0;
+        continue;
+      }
+      const eleMatch = cleanedNoAug.match(/^(?:Elemental|Fire|Cold|Lightning) Damage:\s*(.+)$/i);
+      if (eleMatch) {
+        const range = parseRanges(eleMatch[1]);
+        headerEleMin += range.min;
+        headerEleMax += range.max;
+        continue;
+      }
+      const chaosMatch = cleanedNoAug.match(/^Chaos Damage:\s*(.+)$/i);
+      if (chaosMatch) {
+        const range = parseRanges(chaosMatch[1]);
+        headerChaosMin += range.min;
+        headerChaosMax += range.max;
+        continue;
+      }
+      const apsMatch = cleanedNoAug.match(/^Attacks per Second:\s*(\d+(?:\.\d+)?)/i);
+      if (apsMatch) {
+        const apsVal = Number(apsMatch[1]);
+        if (Number.isFinite(apsVal) && apsVal > 0) headerAps = apsVal;
+        continue;
+      }
+      if (isRequirementsSection || isHeaderMetadataLine(cleanedNoAug)) continue;
+
+      const { cleaned, tag, isAdvancedMetaLine } = cleanClipboardModLine(rawLine);
+      if (isAdvancedMetaLine || !cleaned) continue;
+      const cleanedNoInlineRanges = cleaned.replace(
+        /(\d+(?:\.\d+)?)\(\s*-?\d+(?:\.\d+)?\s*-\s*-?\d+(?:\.\d+)?\s*\)/g,
+        '$1'
+      );
+      if (tag === 'rune') {
+        runeLines.push(cleanedNoInlineRanges);
+      } else if (tag !== 'enchant') {
+        nonRuneModLines.push(cleanedNoInlineRanges);
+      }
+    }
+  }
+
+  return {
+    sockets,
+    holisticStats: computeNormalizedItemHolisticStats({
+      categoryId,
+      categories,
+      matchedBaseEntry: null,
+      headerQuality,
+      headerArmour,
+      headerEvasion,
+      headerEnergyShield,
+      headerPhysMin,
+      headerPhysMax,
+      headerEleMin,
+      headerEleMax,
+      headerChaosMin,
+      headerChaosMax,
+      headerAps,
+      nonRuneModLines,
+      runeLines,
+    }),
   };
 }
 
@@ -2512,7 +2835,7 @@ export function buildItemLoadPlan(params: {
           }
         : { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' },
       previewFloorsByOffset,
-      diffNote: parsed.holisticStats.diffNote,
+      diffNote: formatHolisticRawDiffNote(parsed.holisticStats, detectedHolisticMode),
     };
   }
 

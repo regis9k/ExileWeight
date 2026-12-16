@@ -23,6 +23,8 @@ import {
   UniquePasteSource,
   computeUniqueUpgradeTargetPct,
 } from '../utils/uniqueClipboardParser';
+import { canSimulateEquipment } from '../utils/itemRuneSimulator';
+import { QualityRunesSimulatorCard } from './QualityRunesSimulatorCard';
 
 interface UniquePasteViewProps {
   parsed: ParsedPastedUniqueItem;
@@ -387,6 +389,18 @@ export const UniquePasteView: React.FC<UniquePasteViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Interactive Quality & Runes Simulator for Unique Weapons & Armours */}
+          {parsed.holisticStats && canSimulateEquipment(parsed.holisticStats) && (
+            <QualityRunesSimulatorCard
+              itemKey={`${parsed.itemName}::${parsed.baseType}::${parsed.quality ?? 0}::${parsed.sockets}::${parsed.holisticStats.rawTotalDps}::${parsed.holisticStats.rawArmour}::${parsed.holisticStats.rawEvasion}::${parsed.holisticStats.rawEnergyShield}`}
+              holisticStats={parsed.holisticStats}
+              parsedSockets={parsed.sockets}
+              categoryId={parsed.categoryId}
+              holisticBenchmark={null}
+              showBaselineSummary
+            />
+          )}
 
           {/* Per-Stat Breakdown Table */}
           {evaluation.rows.length > 0 ? (

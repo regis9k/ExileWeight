@@ -54,6 +54,12 @@ import {
 import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
 import { buildUniqueNameIndex } from '../utils/uniqueParser';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
+import {
+  canSimulateEquipment,
+  formatHolisticRawDiffNote,
+  formatWeaponDpsBreakdown,
+} from '../utils/itemRuneSimulator';
+import { QualityRunesSimulatorCard } from './QualityRunesSimulatorCard';
 import { ResolvedSelectedMod } from './SelectedModsStrip';
 import { UniquePasteView } from './UniquePasteView';
 
@@ -691,18 +697,30 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                   )}
 
                   {resolvedSelectedMods.length === 0 && !evaluation.holisticBenchmark ? (
-                    <div className="rounded-md border border-[#272733] bg-[#101016] p-5 text-center space-y-2.5">
-                      <p className="text-xs text-[#b7b4aa]">
-                        No mods or Holistic target are currently active in the editor to benchmark against.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('load')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer"
-                      >
-                        <span>Switch to Load Item, Base &amp; Stats</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
+                    <div className="space-y-3">
+                      <div className="rounded-md border border-[#272733] bg-[#101016] p-5 text-center space-y-2.5">
+                        <p className="text-xs text-[#b7b4aa]">
+                          No mods or Holistic target are currently active in the editor to benchmark against.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('load')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer"
+                        >
+                          <span>Switch to Load Item, Base &amp; Stats</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {canSimulateEquipment(parsed.holisticStats) && (
+                        <QualityRunesSimulatorCard
+                          itemKey={rawText}
+                          holisticStats={parsed.holisticStats}
+                          parsedSockets={parsed.sockets}
+                          categoryId={parsed.categoryId}
+                          holisticBenchmark={null}
+                          showBaselineSummary
+                        />
+                      )}
                     </div>
                   ) : (
                     <>
@@ -840,17 +858,50 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                   {evaluation.holisticBenchmark.rollQualityLabel}
                                 </span>
                               )}
-                              {parsed.holisticStats.diffNote && (
-                                <span
-                                  data-testid="eval-holistic-diff-note"
-                                  className="text-[10.5px] font-mono text-[#8f8c84]"
-                                >
-                                  ({parsed.holisticStats.diffNote})
-                                </span>
-                              )}
+                              {(() => {
+                                const modeDiffNote = formatHolisticRawDiffNote(
+                                  parsed.holisticStats,
+                                  evaluation.holisticBenchmark.mode
+                                );
+                                return modeDiffNote ? (
+                                  <span
+                                    data-testid="eval-holistic-diff-note"
+                                    className="text-[10.5px] font-mono text-[#8f8c84]"
+                                  >
+                                    ({modeDiffNote})
+                                  </span>
+                                ) : null;
+                              })()}
+                              {(() => {
+                                const breakdown = formatWeaponDpsBreakdown(
+                                  parsed.holisticStats.normalizedPdps,
+                                  parsed.holisticStats.normalizedEdps,
+                                  parsed.holisticStats.normalizedTotalDps
+                                );
+                                return breakdown ? (
+                                  <span
+                                    data-testid="eval-holistic-dps-breakdown"
+                                    className="px-1.5 py-0.2 rounded bg-[#14141d] border border-[#292938] text-[10px] font-mono tabular-nums text-[#b7b4aa]"
+                                  >
+                                    {breakdown}
+                                  </span>
+                                ) : null;
+                              })()}
                             </div>
                           </div>
                         </div>
+                      )}
+
+                      {/* Interactive Quality & Runes What-If Simulator (Weapons & Armours, even when Holistic is Off) */}
+                      {canSimulateEquipment(parsed.holisticStats) && (
+                        <QualityRunesSimulatorCard
+                          itemKey={rawText}
+                          holisticStats={parsed.holisticStats}
+                          parsedSockets={parsed.sockets}
+                          categoryId={parsed.categoryId}
+                          holisticBenchmark={evaluation.holisticBenchmark}
+                          showBaselineSummary={!evaluation.holisticBenchmark}
+                        />
                       )}
 
                       {/* COUNT Group Evaluation Badges (shown only when preset has active COUNT groups) */}
