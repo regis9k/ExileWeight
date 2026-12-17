@@ -1106,6 +1106,7 @@ export function buildUpgradePlus10TradeUrl(
     filters: upgradedFilters,
     emptyPrefixStatId: database.emptyPrefixStatId,
     emptySuffixStatId: database.emptySuffixStatId,
+    tradeStatIndex: getOrBuildStatLookupIndex(database.tradeStats),
     tradeCategories: database.tradeCategories,
     categorySlugOverrides,
     validRuneStatIds,

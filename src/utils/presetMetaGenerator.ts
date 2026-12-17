@@ -19,6 +19,7 @@ import {
 import { HolisticCalculationResult, HolisticStatResult } from './holisticEngine';
 import { formatDefenseBasesSummary, isAllDefenseBasesSelected } from './metaPresetEngine';
 import { getActiveCountGroups, resolveModConstraintMode } from './modConstraintMode';
+import { resolveSafeModifiersRange } from './numberInput';
 import { MAX_PRESET_NOTE_LENGTH } from './presetsStorage';
 import { WeightedSumTierEstimate } from './tierEstimator';
 
@@ -294,6 +295,18 @@ function buildQuickFilterNoteSegments(
   if (itemMode === 'rare') {
     if (filters.openPrefix) segments.push('Open Prefix');
     if (filters.openSuffix) segments.push('Open Suffix');
+    const modRange = resolveSafeModifiersRange(filters.modifiersMin, filters.modifiersMax);
+    if (modRange.min !== undefined && modRange.max !== undefined) {
+      segments.push(
+        modRange.min === modRange.max
+          ? `${modRange.min} mods`
+          : `${modRange.min}–${modRange.max} mods`
+      );
+    } else if (modRange.min !== undefined) {
+      segments.push(`≥${modRange.min} mods`);
+    } else if (modRange.max !== undefined) {
+      segments.push(`≤${modRange.max} mods`);
+    }
   }
 
   if (filters.corrupted === 'true') {

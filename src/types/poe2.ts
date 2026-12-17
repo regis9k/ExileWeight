@@ -472,6 +472,8 @@ export interface QuickTradeFilters {
   corrupted: CorruptedOption;
   openPrefix: boolean;
   openSuffix: boolean;
+  modifiersMin: string;
+  modifiersMax: string;
   minDps: string;
   minPdps: string;
   minEdps: string;

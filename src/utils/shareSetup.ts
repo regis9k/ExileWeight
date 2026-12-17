@@ -30,6 +30,7 @@ import {
   normalizeSavedUniqueConfig,
 } from './presetsStorage';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
+import { parseBoundedInt } from './numberInput';
 import { isRemovedPseudoModId } from './pseudoResistances';
 import {
   getPrimaryRepoeStatKey,
@@ -168,6 +169,10 @@ function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilt
   }
   if (filters.openPrefix) out.openPrefix = true;
   if (filters.openSuffix) out.openSuffix = true;
+  const cleanModMin = parseBoundedInt(filters.modifiersMin, 0, 12);
+  const cleanModMax = parseBoundedInt(filters.modifiersMax, 0, 12);
+  if (cleanModMin !== null) out.modifiersMin = String(cleanModMin);
+  if (cleanModMax !== null) out.modifiersMax = String(cleanModMax);
   if (filters.minDps.trim()) out.minDps = filters.minDps.trim();
   if (filters.minPdps.trim()) out.minPdps = filters.minPdps.trim();
   if (filters.minEdps.trim()) out.minEdps = filters.minEdps.trim();
@@ -432,13 +437,28 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         }
       : { ...DEFAULT_THRESHOLD_SETTINGS };
 
-    const filters: Partial<QuickTradeFilters> =
+    const rawSharedFilters =
       parsed.f && typeof parsed.f === 'object' && !Array.isArray(parsed.f)
-        ? normalizeQuickTradeFilters({
-            ...DEFAULT_QUICK_FILTERS,
-            ...parsed.f,
-          })
-        : { ...DEFAULT_QUICK_FILTERS };
+        ? (parsed.f as Record<string, unknown>)
+        : null;
+    const sanitizeSharedModBound = (val: unknown): string => {
+      if (typeof val === 'number') {
+        return Number.isSafeInteger(val) && val >= 0 && val <= 12 ? String(val) : '';
+      }
+      if (typeof val === 'string') {
+        const parsedInt = parseBoundedInt(val, 0, 12);
+        return parsedInt !== null ? String(parsedInt) : '';
+      }
+      return '';
+    };
+    const filters: Partial<QuickTradeFilters> = rawSharedFilters
+      ? normalizeQuickTradeFilters({
+          ...DEFAULT_QUICK_FILTERS,
+          ...(rawSharedFilters as Partial<QuickTradeFilters>),
+          modifiersMin: sanitizeSharedModBound(rawSharedFilters.modifiersMin),
+          modifiersMax: sanitizeSharedModBound(rawSharedFilters.modifiersMax),
+        })
+      : { ...DEFAULT_QUICK_FILTERS };
 
     const baseType = clampSharedString(parsed.b, 128);
     const countGroupMins = normalizeCountGroupMins(parsed.g);

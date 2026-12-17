@@ -15,8 +15,24 @@ import {
 } from '../types/poe2';
 import {
   parsePositiveLocaleDecimal,
+  resolveSafeModifiersRange,
   resolveSafeSocketRange,
 } from './numberInput';
+import type { StatLookupIndex } from './statMatcher';
+
+/**
+ * Resolves the native PoE 2 Trade `# Modifiers` (`# modifiers`) pseudo stat ID
+ * in O(1) directly from `StatLookupIndex.pseudoByNormalizedText`.
+ */
+export function resolveModifiersCountStatId(
+  statIndex?: Pick<StatLookupIndex, 'pseudoByNormalizedText'> | null
+): string | undefined {
+  if (!statIndex) return undefined;
+  return (
+    statIndex.pseudoByNormalizedText.get('# modifiers') ??
+    statIndex.pseudoByNormalizedText.get('+# modifiers')
+  );
+}
 
 export interface WeightedFilterEntry {
   statId: string;
@@ -58,6 +74,8 @@ export interface BuildTradePayloadInput {
   filters: QuickTradeFilters;
   emptyPrefixStatId?: string;
   emptySuffixStatId?: string;
+  modifiersStatId?: string;
+  tradeStatIndex?: Pick<StatLookupIndex, 'pseudoByNormalizedText'>;
   tradeCategories?: TradeCategoryOption[];
   categorySlugOverrides?: CategorySlugOverrides;
   validRuneStatIds?: ReadonlySet<string>;
@@ -122,10 +140,15 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     filters,
     emptyPrefixStatId,
     emptySuffixStatId,
+    modifiersStatId,
+    tradeStatIndex,
     tradeCategories,
     categorySlugOverrides,
     validRuneStatIds,
   } = input;
+
+  const resolvedModifiersStatId =
+    modifiersStatId ?? resolveModifiersCountStatId(tradeStatIndex);
 
   const cleanUniqueName = (uniqueName ?? '').trim();
   const isUniqueQuery = cleanUniqueName.length > 0;
@@ -204,13 +227,23 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   if (!isUniqueQuery && filters.openSuffix && emptySuffixStatId) {
     upsertAndFilter(emptySuffixStatId, 1);
   }
+  if (!isUniqueQuery && resolvedModifiersStatId) {
+    const safeModifiers = resolveSafeModifiersRange(
+      filters.modifiersMin,
+      filters.modifiersMax
+    );
+    if (safeModifiers.min !== undefined || safeModifiers.max !== undefined) {
+      upsertAndFilter(resolvedModifiersStatId, safeModifiers.min, safeModifiers.max);
+    }
+  }
 
   if (deduplicatedAnd.size > 0) {
     stats.push({
       type: 'and',
       filters: Array.from(deduplicatedAnd.entries()).map(([statId, bounds]) => {
         const hasMin = bounds.min !== undefined;
-        const hasMax = bounds.max !== undefined;
+        const hasMax =
+          bounds.max !== undefined && (!hasMin || bounds.max >= bounds.min!);
         if (hasMin || hasMax) {
           return {
             id: statId,

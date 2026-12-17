@@ -32,7 +32,7 @@ import {
   getAvailableSortOptions,
 } from '../utils/holisticEngine';
 import { ActiveCountGroupInfo, getCountGroupStyle } from '../utils/modConstraintMode';
-import { resolveSafeSocketRange } from '../utils/numberInput';
+import { resolveSafeModifiersRange, resolveSafeSocketRange } from '../utils/numberInput';
 import { WeightedSumTierEstimate } from '../utils/tierEstimator';
 import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
 import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
@@ -70,6 +70,7 @@ interface TradeFiltersPanelProps {
   leagueFeedback: { type: 'success' | 'warning'; message: string } | null;
   hasEmptyPrefixStat: boolean;
   hasEmptySuffixStat: boolean;
+  hasModifiersStat?: boolean;
   payload: Poe2TradePayload;
   tradeUrl: string;
   onThresholdChange: (patch: Partial<ThresholdSettings>) => void;
@@ -161,6 +162,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   leagueFeedback,
   hasEmptyPrefixStat,
   hasEmptySuffixStat,
+  hasModifiersStat = true,
   payload,
   tradeUrl,
   onThresholdChange,
@@ -210,6 +212,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   const showAutoSyncedIlvlHint =
     parsedReqLvl !== null && derivedIlvlFromReqLvl !== null && maxIlvl === derivedIlvlFromReqLvl;
   const socketRange = resolveSafeSocketRange(filters.minSockets, filters.maxSockets);
+  const modifiersRange = resolveSafeModifiersRange(filters.modifiersMin, filters.modifiersMax);
 
   const minInputDisplayValue =
     isFilterOnlyQuery || thresholdSettings.isMinCleared
@@ -929,54 +932,124 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </div>
         </div>
 
-        {/* Open Affix for Crafting (Rare / Craft mode only) */}
+        {/* Open Affix | Modifiers (Min / Max) — Compact 2-column row with zero extra vertical height (Rare / Craft mode only) */}
         {!isUniqueMode && (
-          <div>
-            <span className="block text-[11px] text-[#b7b4aa] mb-0.5">Open Affix for Crafting</span>
-            <div className="grid grid-cols-2 gap-1.5">
-              <label
-                className={`flex items-center gap-1.5 px-2 py-1 h-7 rounded border text-[11.5px] cursor-pointer transition-colors ${
-                  filters.openPrefix
-                    ? 'border-[#60a5fa]/60 bg-[#60a5fa]/10 text-[#dbeafe]'
-                    : 'border-[#252530] bg-[#0e0e13] text-[#b7b4aa] hover:border-[#353545]'
-                } ${!hasEmptyPrefixStat ? 'opacity-50' : ''}`}
-                title={
-                  hasEmptyPrefixStat
-                    ? 'Require at least 1 open Prefix slot'
-                    : 'Import Trade stats with Empty Prefix stat ID to enable'
-                }
-              >
-                <input
-                  type="checkbox"
-                  checked={filters.openPrefix}
-                  disabled={!hasEmptyPrefixStat}
-                  onChange={(e) => onFiltersChange({ openPrefix: e.target.checked })}
-                  className="accent-[#60a5fa] h-3.5 w-3.5"
-                />
-                <span>Open Prefix</span>
-              </label>
+          <div className="grid grid-cols-2 gap-1.5" data-testid="open-affix-modifiers-row">
+            <div>
+              <span className="block text-[11px] text-[#b7b4aa] mb-0.5">Open Affix</span>
+              <div className="grid grid-cols-2 gap-1">
+                <label
+                  className={`flex items-center justify-center gap-1 px-1 py-1 h-7 rounded border text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                    filters.openPrefix
+                      ? 'border-[#60a5fa]/60 bg-[#60a5fa]/10 text-[#dbeafe]'
+                      : 'border-[#252530] bg-[#0e0e13] text-[#b7b4aa] hover:border-[#353545]'
+                  } ${!hasEmptyPrefixStat ? 'opacity-50' : ''}`}
+                  title={
+                    hasEmptyPrefixStat
+                      ? 'Require at least 1 open Prefix slot'
+                      : 'Import Trade stats with Empty Prefix stat ID to enable'
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    aria-label="Open Prefix"
+                    checked={filters.openPrefix}
+                    disabled={!hasEmptyPrefixStat}
+                    onChange={(e) => onFiltersChange({ openPrefix: e.target.checked })}
+                    className="accent-[#60a5fa] h-3 w-3 shrink-0"
+                  />
+                  <span>Prefix</span>
+                </label>
 
+                <label
+                  className={`flex items-center justify-center gap-1 px-1 py-1 h-7 rounded border text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                    filters.openSuffix
+                      ? 'border-[#34d399]/60 bg-[#34d399]/10 text-[#d1fae5]'
+                      : 'border-[#252530] bg-[#0e0e13] text-[#b7b4aa] hover:border-[#353545]'
+                  } ${!hasEmptySuffixStat ? 'opacity-50' : ''}`}
+                  title={
+                    hasEmptySuffixStat
+                      ? 'Require at least 1 open Suffix slot'
+                      : 'Import Trade stats with Empty Suffix stat ID to enable'
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    aria-label="Open Suffix"
+                    checked={filters.openSuffix}
+                    disabled={!hasEmptySuffixStat}
+                    onChange={(e) => onFiltersChange({ openSuffix: e.target.checked })}
+                    className="accent-[#34d399] h-3 w-3 shrink-0"
+                  />
+                  <span>Suffix</span>
+                </label>
+              </div>
+            </div>
+
+            <div>
               <label
-                className={`flex items-center gap-1.5 px-2 py-1 h-7 rounded border text-[11.5px] cursor-pointer transition-colors ${
-                  filters.openSuffix
-                    ? 'border-[#34d399]/60 bg-[#34d399]/10 text-[#d1fae5]'
-                    : 'border-[#252530] bg-[#0e0e13] text-[#b7b4aa] hover:border-[#353545]'
-                } ${!hasEmptySuffixStat ? 'opacity-50' : ''}`}
+                htmlFor="modifiers-min-input"
                 title={
-                  hasEmptySuffixStat
-                    ? 'Require at least 1 open Suffix slot'
-                    : 'Import Trade stats with Empty Suffix stat ID to enable'
+                  !hasModifiersStat
+                    ? 'Import Trade stats with # Modifiers pseudo stat ID to enable'
+                    : modifiersRange.hasConflict
+                      ? 'Min Modifiers exceeds Max Modifiers — impossible Max is omitted from Trade payload'
+                      : 'Total explicit modifiers (# Modifiers, 0–12) — e.g. Max 5 finds items with any open affix'
                 }
+                className="flex items-center justify-between gap-1 text-[11px] text-[#b7b4aa] mb-0.5"
               >
-                <input
-                  type="checkbox"
-                  checked={filters.openSuffix}
-                  disabled={!hasEmptySuffixStat}
-                  onChange={(e) => onFiltersChange({ openSuffix: e.target.checked })}
-                  className="accent-[#34d399] h-3.5 w-3.5"
-                />
-                <span>Open Suffix</span>
+                <span>Modifiers</span>
+                {modifiersRange.hasConflict && (
+                  <span
+                    data-testid="modifiers-conflict-hint"
+                    className="text-[9px] font-mono text-[#fbbf24]"
+                  >
+                    Min&gt;Max
+                  </span>
+                )}
               </label>
+              <div className="grid grid-cols-2 gap-1">
+                <input
+                  id="modifiers-min-input"
+                  data-testid="modifiers-min-input"
+                  aria-label="Min Modifiers"
+                  type="number"
+                  min="0"
+                  max="12"
+                  step="1"
+                  placeholder="Min"
+                  disabled={!hasModifiersStat}
+                  title={
+                    hasModifiersStat
+                      ? 'Minimum total modifiers (0–12)'
+                      : 'Import Trade stats with # Modifiers pseudo stat ID to enable'
+                  }
+                  value={filters.modifiersMin ?? ''}
+                  onChange={(e) => onFiltersChange({ modifiersMin: e.target.value })}
+                  className={`${COMPACT_SOCKET_INPUT} ${!hasModifiersStat ? 'opacity-50' : ''}`}
+                />
+                <input
+                  id="modifiers-max-input"
+                  data-testid="modifiers-max-input"
+                  aria-label="Max Modifiers"
+                  type="number"
+                  min="0"
+                  max="12"
+                  step="1"
+                  placeholder="Max"
+                  disabled={!hasModifiersStat}
+                  title={
+                    !hasModifiersStat
+                      ? 'Import Trade stats with # Modifiers pseudo stat ID to enable'
+                      : modifiersRange.hasConflict
+                        ? 'Max is below Min and will be omitted from Trade payload'
+                        : 'Maximum total modifiers (0–12, e.g. 5 for any open affix)'
+                  }
+                  value={filters.modifiersMax ?? ''}
+                  onChange={(e) => onFiltersChange({ modifiersMax: e.target.value })}
+                  className={`${modifiersRange.hasConflict ? COMPACT_SOCKET_CONFLICT_INPUT : COMPACT_SOCKET_INPUT} ${!hasModifiersStat ? 'opacity-50' : ''}`}
+                />
+              </div>
             </div>
           </div>
         )}

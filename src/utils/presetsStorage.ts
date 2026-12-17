@@ -153,6 +153,8 @@ export const DEFAULT_QUICK_FILTERS: QuickTradeFilters = {
   corrupted: 'any',
   openPrefix: false,
   openSuffix: false,
+  modifiersMin: '',
+  modifiersMax: '',
   minDps: '',
   minPdps: '',
   minEdps: '',
@@ -192,6 +194,8 @@ export function normalizeQuickTradeFilters(
     sort: VALID_SORT_OPTIONS.has(sortCandidate as QuickTradeFilters['sort'])
       ? (sortCandidate as QuickTradeFilters['sort'])
       : 'weight_desc',
+    modifiersMin: typeof raw?.modifiersMin === 'string' ? raw.modifiersMin : '',
+    modifiersMax: typeof raw?.modifiersMax === 'string' ? raw.modifiersMax : '',
     minDps: typeof raw?.minDps === 'string' ? raw.minDps : '',
     minPdps: typeof raw?.minPdps === 'string' ? raw.minPdps : '',
     minEdps: typeof raw?.minEdps === 'string' ? raw.minEdps : '',

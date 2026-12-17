@@ -180,6 +180,7 @@ import {
   buildTradePayload,
   buildTradeUrl,
   deriveMaxIlvlFromCharLevel,
+  resolveModifiersCountStatId,
 } from './utils/tradeUrlBuilder';
 import {
   calculateFinalWeight,
@@ -783,6 +784,8 @@ export default function App() {
           rarity: 'unique',
           openPrefix: false,
           openSuffix: false,
+          modifiersMin: '',
+          modifiersMax: '',
         });
         return {
           ...merged,
@@ -969,6 +972,12 @@ export default function App() {
   const statLookupIndex = useMemo(
     () => getOrBuildStatLookupIndex(database.tradeStats),
     [database.tradeStats]
+  );
+
+  // O(1) native PoE 2 Trade `# Modifiers` stat ID (e.g. pseudo.pseudo_number_of_affix_mods)
+  const modifiersStatId = useMemo(
+    () => resolveModifiersCountStatId(statLookupIndex),
+    [statLookupIndex]
   );
 
   // 1. Category DB mods filtered by defense subtype (NEVER depends on selectedMods, search, or trade filters)
@@ -1900,6 +1909,7 @@ export default function App() {
       filters: effectiveQuickFilters,
       emptyPrefixStatId: database.emptyPrefixStatId,
       emptySuffixStatId: database.emptySuffixStatId,
+      modifiersStatId,
       tradeCategories: database.tradeCategories,
       categorySlugOverrides,
       validRuneStatIds,
@@ -1916,6 +1926,7 @@ export default function App() {
     effectiveQuickFilters,
     database.emptyPrefixStatId,
     database.emptySuffixStatId,
+    modifiersStatId,
     database.tradeCategories,
     categorySlugOverrides,
     validRuneStatIds,
@@ -1937,6 +1948,8 @@ export default function App() {
         rarity: 'unique',
         openPrefix: false,
         openSuffix: false,
+        modifiersMin: '',
+        modifiersMax: '',
       },
       tradeCategories: database.tradeCategories,
       categorySlugOverrides,
@@ -3219,7 +3232,14 @@ export default function App() {
               manualMinOverride: uniqueManualMinOverride,
               isMinCleared: uniqueIsMinCleared,
             },
-            filters: { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false },
+            filters: {
+              ...uniqueQuickFilters,
+              rarity: 'unique',
+              openPrefix: false,
+              openSuffix: false,
+              modifiersMin: '',
+              modifiersMax: '',
+            },
             tradeUrl,
           }
         : {
@@ -3312,6 +3332,8 @@ export default function App() {
         rarity: 'unique',
         openPrefix: false,
         openSuffix: false,
+        modifiersMin: '',
+        modifiersMax: '',
         sort: adaptSortOptionForContext(normalizedFilters.sort, targetCatId, 'all', database.categories),
       });
       if (hydrated.warningMessage) {
@@ -3496,7 +3518,14 @@ export default function App() {
                     manualMinOverride: uniqueManualMinOverride,
                     isMinCleared: uniqueIsMinCleared,
                   },
-                  filters: { ...uniqueQuickFilters, rarity: 'unique' as const, openPrefix: false, openSuffix: false },
+                  filters: {
+                    ...uniqueQuickFilters,
+                    rarity: 'unique' as const,
+                    openPrefix: false,
+                    openSuffix: false,
+                    modifiersMin: '',
+                    modifiersMax: '',
+                  },
                   holisticTarget: undefined,
                   tradeUrl,
                 }
@@ -3652,7 +3681,14 @@ export default function App() {
           manualMinOverride: uniqueManualMinOverride,
           isMinCleared: uniqueIsMinCleared,
         },
-        filters: { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false },
+        filters: {
+          ...uniqueQuickFilters,
+          rarity: 'unique',
+          openPrefix: false,
+          openSuffix: false,
+          modifiersMin: '',
+          modifiersMax: '',
+        },
       });
     } else {
       const activeCountMins: CountGroupMins = {};
@@ -4810,7 +4846,14 @@ export default function App() {
               thresholdCalc={thresholdCalc}
               filters={
                 itemMode === 'unique'
-                  ? { ...uniqueQuickFilters, rarity: 'unique', openPrefix: false, openSuffix: false }
+                  ? {
+                      ...uniqueQuickFilters,
+                      rarity: 'unique',
+                      openPrefix: false,
+                      openSuffix: false,
+                      modifiersMin: '',
+                      modifiersMax: '',
+                    }
                   : effectiveQuickFilters
               }
               availableLeagues={availableLeagues}
@@ -4818,6 +4861,7 @@ export default function App() {
               leagueFeedback={leagueFeedback}
               hasEmptyPrefixStat={Boolean(database.emptyPrefixStatId)}
               hasEmptySuffixStat={Boolean(database.emptySuffixStatId)}
+              hasModifiersStat={Boolean(modifiersStatId)}
               payload={tradePayload}
               tradeUrl={tradeUrl}
               onThresholdChange={(patch) =>

@@ -100,3 +100,33 @@ export function resolveSafeSocketRange(
     hasConflict: false,
   };
 }
+
+/**
+ * Validates Modifiers Min / Max inputs (`0..12`).
+ * Detects `min > max` conflict and returns a safe Trade-API-valid `{ min?, max? }`
+ * (omitting an impossible `max < min` rather than emitting an always-empty query).
+ */
+export function resolveSafeModifiersRange(
+  minRaw: string | undefined,
+  maxRaw: string | undefined
+): {
+  min?: number;
+  max?: number;
+  hasConflict: boolean;
+} {
+  const minVal = parseBoundedInt(minRaw, 0, 12);
+  const maxVal = parseBoundedInt(maxRaw, 0, 12);
+  if (minVal !== null && maxVal !== null && minVal > maxVal) {
+    return {
+      min: minVal,
+      max: undefined,
+      hasConflict: true,
+    };
+  }
+  return {
+    min: minVal ?? undefined,
+    max: maxVal ?? undefined,
+    hasConflict: false,
+  };
+}
+

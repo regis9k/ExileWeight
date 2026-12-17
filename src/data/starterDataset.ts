@@ -25,6 +25,7 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'pseudo.pseudo_number_of_empty_prefix_mods', text: '# Empty Prefix Modifiers', type: 'pseudo' },
   { id: 'pseudo.pseudo_number_of_empty_suffix_mods', text: '# Empty Suffix Modifiers', type: 'pseudo' },
   { id: 'pseudo.pseudo_number_of_empty_affix_mods', text: '# Empty Modifiers', type: 'pseudo' },
+  { id: 'pseudo.pseudo_number_of_affix_mods', text: '# Modifiers', type: 'pseudo' },
 
   // Explicit Armour / Life / Defences
   { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },

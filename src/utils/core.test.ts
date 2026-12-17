@@ -13,6 +13,7 @@ import {
   parseNonNegativeIntFilter,
   parsePositiveIntFilter,
   replaceTradeUrlLeague,
+  resolveModifiersCountStatId,
   sanitizeTradePayload,
 } from './tradeUrlBuilder';
 import {
@@ -139,6 +140,7 @@ import {
   parseLocaleDecimal,
   parseNonNegativeLocaleDecimal,
   parsePositiveLocaleDecimal,
+  resolveSafeModifiersRange,
   resolveSafeSocketRange,
 } from './numberInput';
 import { isValidModDatabaseShape } from './indexedDb';
@@ -4231,8 +4233,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.034 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.034');
+  // 3. APP_VERSION bumped to 1.035 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.035');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -14228,6 +14230,381 @@ test('v1.034 Resist Tuner engine: Option A math, pinned subtraction with/without
   );
   assert.deepEqual(mergedLegacy.resistTunerProfile, customProfile);
 });
+
+test('v1.035 Modifiers (Min/Max) Quick Trade Filter: O(1) stat lookup, Trade payload emission, conflict safety, Holistic budget immunity, Share/Backup persistence & auto-note', () => {
+  const starterDb = createStarterDatabase();
+  const statIndex = getOrBuildStatLookupIndex(starterDb.tradeStats);
+  const chestCategory = POE2_CATEGORIES.find((c) => c.id === 'armour.chest')!;
+  const bowCategory = POE2_CATEGORIES.find((c) => c.id === 'weapon.bow')!;
+
+  // 1. O(1) resolution of `# Modifiers` from StatLookupIndex.pseudoByNormalizedText
+  const starterModifiersId = resolveModifiersCountStatId(statIndex);
+  assert.equal(starterModifiersId, 'pseudo.pseudo_number_of_affix_mods');
+
+  const customLiveIndex = buildStatLookupIndex([
+    { id: 'pseudo.pseudo_total_affix_count_live', text: '# Modifiers', type: 'pseudo' },
+  ]);
+  assert.equal(resolveModifiersCountStatId(customLiveIndex), 'pseudo.pseudo_total_affix_count_live');
+  assert.equal(resolveModifiersCountStatId(buildStatLookupIndex([])), undefined);
+
+  // 2. Range parser & conflict guard (0..12)
+  assert.deepEqual(resolveSafeModifiersRange('', '5'), {
+    min: undefined,
+    max: 5,
+    hasConflict: false,
+  });
+  assert.deepEqual(resolveSafeModifiersRange('4', ''), {
+    min: 4,
+    max: undefined,
+    hasConflict: false,
+  });
+  assert.deepEqual(resolveSafeModifiersRange('4', '5'), {
+    min: 4,
+    max: 5,
+    hasConflict: false,
+  });
+  assert.deepEqual(resolveSafeModifiersRange('0', '12'), {
+    min: 0,
+    max: 12,
+    hasConflict: false,
+  });
+  assert.deepEqual(resolveSafeModifiersRange('6', '4'), {
+    min: 6,
+    max: undefined,
+    hasConflict: true,
+  });
+  assert.deepEqual(resolveSafeModifiersRange('-1', '15'), {
+    min: undefined,
+    max: undefined,
+    hasConflict: false,
+  });
+
+  // 3. Trade payload emission: Max: 5 only (no min property)
+  const payloadMaxOnly = buildTradePayload({
+    category: chestCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    minWeightSum: 100,
+    filters: { ...DEFAULT_QUICK_FILTERS, modifiersMax: '5' },
+    modifiersStatId: starterModifiersId,
+  });
+  const andGroupMax = payloadMaxOnly.query.stats.find((g) => g.type === 'and');
+  assert.ok(andGroupMax, 'Expected type: "and" group for Modifiers Max: 5');
+  assert.deepEqual(andGroupMax.filters, [
+    { id: 'pseudo.pseudo_number_of_affix_mods', value: { max: 5 } },
+  ]);
+  assert.equal('min' in (andGroupMax.filters[0].value ?? {}), false);
+
+  // 4. Min: 4 only (no max property)
+  const payloadMinOnly = buildTradePayload({
+    category: chestCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    minWeightSum: 100,
+    filters: { ...DEFAULT_QUICK_FILTERS, modifiersMin: '4' },
+    tradeStatIndex: statIndex,
+  });
+  const andGroupMin = payloadMinOnly.query.stats.find((g) => g.type === 'and');
+  assert.ok(andGroupMin);
+  assert.deepEqual(andGroupMin.filters, [
+    { id: 'pseudo.pseudo_number_of_affix_mods', value: { min: 4 } },
+  ]);
+  assert.equal('max' in (andGroupMin.filters[0].value ?? {}), false);
+
+  // 5. Min: 4 & Max: 5 together
+  const payloadBoth = buildTradePayload({
+    category: chestCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    minWeightSum: 100,
+    filters: { ...DEFAULT_QUICK_FILTERS, modifiersMin: '4', modifiersMax: '5' },
+    modifiersStatId: starterModifiersId,
+  });
+  const andGroupBoth = payloadBoth.query.stats.find((g) => g.type === 'and');
+  assert.ok(andGroupBoth);
+  assert.deepEqual(andGroupBoth.filters, [
+    { id: 'pseudo.pseudo_number_of_affix_mods', value: { min: 4, max: 5 } },
+  ]);
+
+  // 6. Conflict Min: 6 > Max: 4 omits impossible max
+  const payloadConflict = buildTradePayload({
+    category: chestCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    minWeightSum: 100,
+    filters: { ...DEFAULT_QUICK_FILTERS, modifiersMin: '6', modifiersMax: '4' },
+    modifiersStatId: starterModifiersId,
+  });
+  const andGroupConflict = payloadConflict.query.stats.find((g) => g.type === 'and');
+  assert.ok(andGroupConflict);
+  assert.deepEqual(andGroupConflict.filters, [
+    { id: 'pseudo.pseudo_number_of_affix_mods', value: { min: 6 } },
+  ]);
+
+  // 7. Coexists cleanly with Open Prefix, Open Suffix, and REQ filter in the same `and` group (zero duplicates)
+  const payloadCoexist = buildTradePayload({
+    category: chestCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    requiredFilters: [{ statId: 'explicit.stat_3299347043', min: 100 }],
+    minWeightSum: 100,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      openPrefix: true,
+      openSuffix: true,
+      modifiersMin: '3',
+      modifiersMax: '5',
+    },
+    emptyPrefixStatId: starterDb.emptyPrefixStatId,
+    emptySuffixStatId: starterDb.emptySuffixStatId,
+    modifiersStatId: starterModifiersId,
+  });
+  const andGroupCoexist = payloadCoexist.query.stats.find((g) => g.type === 'and');
+  assert.ok(andGroupCoexist);
+  const andIds = andGroupCoexist.filters.map((f) => f.id);
+  assert.equal(new Set(andIds).size, andIds.length, 'No duplicate stat IDs in type: "and" group');
+  assert.ok(andIds.includes('explicit.stat_3299347043'));
+  assert.ok(andIds.includes(starterDb.emptyPrefixStatId!));
+  assert.ok(andIds.includes(starterDb.emptySuffixStatId!));
+  assert.ok(andIds.includes('pseudo.pseudo_number_of_affix_mods'));
+  const sanitized = sanitizeTradePayload(payloadCoexist);
+  const sanitizedAnd = sanitized.query.stats.find((g) => g.type === 'and');
+  assert.ok(
+    sanitizedAnd?.filters.some(
+      (f) => f.id === 'pseudo.pseudo_number_of_affix_mods' && f.value?.min === 3 && f.value?.max === 5
+    )
+  );
+
+  // 8. Unique mode omits `# Modifiers` even if filter fields are populated
+  const payloadUnique = buildTradePayload({
+    category: chestCategory,
+    uniqueName: "Kaom's Heart",
+    baseType: 'Conqueror Plate',
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1 }],
+    minWeightSum: undefined,
+    filters: { ...DEFAULT_QUICK_FILTERS, rarity: 'unique', modifiersMax: '5' },
+    modifiersStatId: starterModifiersId,
+  });
+  const uniqueHasModifiers = payloadUnique.query.stats.some((g) =>
+    g.filters.some((f) => f.id === 'pseudo.pseudo_number_of_affix_mods')
+  );
+  assert.equal(uniqueHasModifiers, false, 'Unique mode must not emit # Modifiers');
+
+  // 9. Holistic Prefix Budget Rule: Modifiers Max: 5 NEVER shrinks Auto 3-prefix budget
+  const chestMods = starterDb.modsByCategory['armour.chest'] ?? [];
+  const chestBases = starterDb.basesByCategory?.['armour.chest'] ?? [];
+  const chestModMap = new Map(chestMods.map((m) => [m.id, m]));
+  const holisticWithModifiersMax = calculateHolisticTarget({
+    categoryId: chestCategory.id,
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    categoryBases: chestBases,
+    categoryMods: chestMods,
+    maxIlvl: 82,
+    maxReqLvl: '',
+    selectedMods: [],
+    modMap: chestModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 2,
+    state: { ...DEFAULT_HOLISTIC_TARGET, mode: 'ar', prefixOverride: 'auto' },
+  });
+  const holisticWithOpenPrefix = calculateHolisticTarget({
+    categoryId: chestCategory.id,
+    defenseSubtype: 'str',
+    selectedBaseType: '',
+    categoryBases: chestBases,
+    categoryMods: chestMods,
+    maxIlvl: 82,
+    maxReqLvl: '',
+    selectedMods: [],
+    modMap: chestModMap,
+    countGroupMins: {},
+    openPrefix: true,
+    openSuffix: false,
+    targetMatchedMods: 2,
+    state: { ...DEFAULT_HOLISTIC_TARGET, mode: 'ar', prefixOverride: 'auto' },
+  });
+  assert.equal(holisticWithModifiersMax.budget.effectivePrefixBudget, 3);
+  assert.equal(holisticWithOpenPrefix.budget.effectivePrefixBudget, 2);
+  assert.equal(
+    computeLocalSlotBudget({
+      selectedMods: [],
+      modMap: chestModMap,
+      localModIds: new Set<string>(),
+      countGroupMins: {},
+      openPrefix: false,
+      openSuffix: false,
+      targetMatchedMods: 2,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+    }).effectivePrefixBudget,
+    3
+  );
+  assert.equal(bowCategory.id, 'weapon.bow');
+
+  // 10. Preset normalization, legacy default, JSON backup round-trip
+  const legacyNormalized = normalizeQuickTradeFilters({
+    league: 'Standard',
+    openPrefix: true,
+  } as Partial<typeof DEFAULT_QUICK_FILTERS>);
+  assert.equal(legacyNormalized.modifiersMin, '');
+  assert.equal(legacyNormalized.modifiersMax, '');
+
+  const presetWithModifiers = {
+    ...createExampleBootsPreset(),
+    id: 'preset-v1035-mods',
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      modifiersMin: '4',
+      modifiersMax: '5',
+    },
+  };
+  const backup = createBackupPayload([], [presetWithModifiers], {});
+  const parsedBackup = parseBackupJson(JSON.stringify(backup));
+  assert.equal(parsedBackup.presets[0].filters.modifiersMin, '4');
+  assert.equal(parsedBackup.presets[0].filters.modifiersMax, '5');
+
+  // 11. Share Setup (#s=...) round-trip and strict sanitization
+  const modMap = new Map(chestMods.map((m) => [m.id, m]));
+  const encodedShare = encodeSharedSetupToHash({
+    itemMode: 'rare',
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: [],
+    categoryModById: modMap,
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      modifiersMin: '4',
+      modifiersMax: '5',
+    },
+  });
+  const decodedShare = decodeSharedSetupFromHash(encodedShare);
+  assert.ok(decodedShare);
+  assert.equal(decodedShare.filters.modifiersMin, '4');
+  assert.equal(decodedShare.filters.modifiersMax, '5');
+
+  // Malicious / invalid share inputs sanitized to ""
+  const encodedInvalidShare = encodeSharedSetupToHash({
+    itemMode: 'rare',
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: [],
+    categoryModById: modMap,
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      modifiersMin: '-2',
+      modifiersMax: '99',
+    },
+  });
+  const decodedInvalidShare = decodeSharedSetupFromHash(encodedInvalidShare);
+  assert.ok(decodedInvalidShare);
+  assert.equal(decodedInvalidShare.filters.modifiersMin, '');
+  assert.equal(decodedInvalidShare.filters.modifiersMax, '');
+
+  // 12. Smart Save Preset auto-generated Note mentions Modifiers range concisely
+  const noteMax5 = generateDefaultPresetMeta({
+    itemMode: 'rare',
+    category: chestCategory,
+    defenseSubtype: 'str',
+    baseType: '',
+    selectedMods: [],
+    countGroupMins: {},
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, modifiersMax: '5' },
+    holisticTarget: DEFAULT_HOLISTIC_TARGET,
+    holisticResult: null,
+    weightedSumTierEstimate: null,
+  });
+  assert.ok(noteMax5.defaultNote.includes('≤5 mods'), `Got note: ${noteMax5.defaultNote}`);
+
+  const noteMin4 = generateDefaultPresetMeta({
+    itemMode: 'rare',
+    category: chestCategory,
+    defenseSubtype: 'str',
+    baseType: '',
+    selectedMods: [],
+    countGroupMins: {},
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, modifiersMin: '4' },
+    holisticTarget: DEFAULT_HOLISTIC_TARGET,
+    holisticResult: null,
+    weightedSumTierEstimate: null,
+  });
+  assert.ok(noteMin4.defaultNote.includes('≥4 mods'), `Got note: ${noteMin4.defaultNote}`);
+
+  const noteRange = generateDefaultPresetMeta({
+    itemMode: 'rare',
+    category: chestCategory,
+    defenseSubtype: 'str',
+    baseType: '',
+    selectedMods: [],
+    countGroupMins: {},
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, modifiersMin: '4', modifiersMax: '5' },
+    holisticTarget: DEFAULT_HOLISTIC_TARGET,
+    holisticResult: null,
+    weightedSumTierEstimate: null,
+  });
+  assert.ok(noteRange.defaultNote.includes('4–5 mods'), `Got note: ${noteRange.defaultNote}`);
+
+  const noteExact = generateDefaultPresetMeta({
+    itemMode: 'rare',
+    category: chestCategory,
+    defenseSubtype: 'str',
+    baseType: '',
+    selectedMods: [],
+    countGroupMins: {},
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    filters: { ...DEFAULT_QUICK_FILTERS, modifiersMin: '5', modifiersMax: '5' },
+    holisticTarget: DEFAULT_HOLISTIC_TARGET,
+    holisticResult: null,
+    weightedSumTierEstimate: null,
+  });
+  assert.ok(noteExact.defaultNote.includes('5 mods'), `Got note: ${noteExact.defaultNote}`);
+
+  // 13. Upgrade +10% Trade URL preserves preset's modifiersMax
+  const bootsSampleRaw = [
+    'Item Class: Boots',
+    'Rarity: Rare',
+    'Test Striders',
+    'Sekhema Sandals',
+    '--------',
+    'Energy Shield: 80',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '30% increased Movement Speed',
+    '+90 to maximum Life',
+    '+35% to Fire Resistance',
+  ].join('\n');
+  const pinnedEval = evaluatePinnedItemAgainstPreset(
+    bootsSampleRaw,
+    presetWithModifiers,
+    starterDb,
+    { manualMappings: {}, customMods: [] }
+  );
+  assert.ok(pinnedEval);
+  const upgradeLink = buildUpgradePlus10TradeUrl(
+    presetWithModifiers,
+    pinnedEval,
+    starterDb,
+    { manualMappings: {}, customMods: [], league: 'Standard' }
+  );
+  assert.ok(upgradeLink);
+  const upgradeAndGroup = upgradeLink.payload.query.stats.find((g) => g.type === 'and');
+  assert.ok(
+    upgradeAndGroup?.filters.some(
+      (f) => f.id === 'pseudo.pseudo_number_of_affix_mods' && f.value?.min === 4 && f.value?.max === 5
+    ),
+    'Upgrade +10% Trade URL must preserve Modifiers Min/Max'
+  );
+});
+
 
 
 
