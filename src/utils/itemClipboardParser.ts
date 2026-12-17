@@ -92,6 +92,10 @@ export interface ParsedResistanceTotals {
   totalAllRes: number;
   explicitResLineCount: number;
   implicitResLineCount: number;
+  fireRes?: number;
+  coldRes?: number;
+  lightningRes?: number;
+  chaosRes?: number;
 }
 
 export interface ParsedPseudoTotals {
@@ -156,12 +160,17 @@ export interface ParsedPoe2Item {
   defenseSubtype: Exclude<DefenseSubtype, 'all'> | null;
   itemLevel: number | null;
   sockets: number;
+  socketedRuneCount?: number;
   isCorrupted: boolean;
   matchedMods: MatchedItemMod[];
   resistances: ParsedResistanceTotals;
   pseudoTotals: ParsedPseudoTotals;
   holisticStats: ParsedItemHolisticStats;
   ignoredLines: IgnoredItemLine[];
+}
+
+export interface ParsePoe2ItemOptions {
+  includeSocketedRunes?: boolean;
 }
 
 export interface PasteModalRowOverride {
@@ -478,6 +487,9 @@ function isHeaderMetadataLine(line: string): boolean {
 function classifyResistanceLine(cleanedLine: string): {
   eleRes: number;
   chaosRes: number;
+  fireRes: number;
+  coldRes: number;
+  lightningRes: number;
 } | null {
   const m = cleanedLine.match(/^([+-]?\d+(?:\.\d+)?)%\s+to\s+(.+)$/i);
   if (!m) return null;
@@ -486,30 +498,40 @@ function classifyResistanceLine(cleanedLine: string): {
   const rest = m[2].trim().toLowerCase();
 
   if (rest === 'all elemental resistances') {
-    return { eleRes: val * 3, chaosRes: 0 };
+    return { eleRes: val * 3, chaosRes: 0, fireRes: val, coldRes: val, lightningRes: val };
   }
   if (rest === 'all elemental and chaos resistances' || rest === 'all resistances') {
-    return { eleRes: val * 3, chaosRes: val };
+    return { eleRes: val * 3, chaosRes: val, fireRes: val, coldRes: val, lightningRes: val };
   }
-  if (rest === 'fire resistance' || rest === 'cold resistance' || rest === 'lightning resistance') {
-    return { eleRes: val, chaosRes: 0 };
+  if (rest === 'fire resistance') {
+    return { eleRes: val, chaosRes: 0, fireRes: val, coldRes: 0, lightningRes: 0 };
+  }
+  if (rest === 'cold resistance') {
+    return { eleRes: val, chaosRes: 0, fireRes: 0, coldRes: val, lightningRes: 0 };
+  }
+  if (rest === 'lightning resistance') {
+    return { eleRes: val, chaosRes: 0, fireRes: 0, coldRes: 0, lightningRes: val };
   }
   if (rest === 'chaos resistance') {
-    return { eleRes: 0, chaosRes: val };
+    return { eleRes: 0, chaosRes: val, fireRes: 0, coldRes: 0, lightningRes: 0 };
   }
-  if (
-    rest === 'fire and cold resistances' ||
-    rest === 'fire and lightning resistances' ||
-    rest === 'cold and lightning resistances'
-  ) {
-    return { eleRes: val * 2, chaosRes: 0 };
+  if (rest === 'fire and cold resistances') {
+    return { eleRes: val * 2, chaosRes: 0, fireRes: val, coldRes: val, lightningRes: 0 };
   }
-  if (
-    rest === 'fire and chaos resistances' ||
-    rest === 'cold and chaos resistances' ||
-    rest === 'lightning and chaos resistances'
-  ) {
-    return { eleRes: val, chaosRes: val };
+  if (rest === 'fire and lightning resistances') {
+    return { eleRes: val * 2, chaosRes: 0, fireRes: val, coldRes: 0, lightningRes: val };
+  }
+  if (rest === 'cold and lightning resistances') {
+    return { eleRes: val * 2, chaosRes: 0, fireRes: 0, coldRes: val, lightningRes: val };
+  }
+  if (rest === 'fire and chaos resistances') {
+    return { eleRes: val, chaosRes: val, fireRes: val, coldRes: 0, lightningRes: 0 };
+  }
+  if (rest === 'cold and chaos resistances') {
+    return { eleRes: val, chaosRes: val, fireRes: 0, coldRes: val, lightningRes: 0 };
+  }
+  if (rest === 'lightning and chaos resistances') {
+    return { eleRes: val, chaosRes: val, fireRes: 0, coldRes: 0, lightningRes: val };
   }
 
   return null;
@@ -797,8 +819,10 @@ function selectBestCandidateMod(
 export function parsePoe2ItemText(
   rawText: string,
   database: ModDatabase,
-  customMods: CustomEssenceMod[] = []
+  customMods: CustomEssenceMod[] = [],
+  options: ParsePoe2ItemOptions = {}
 ): ParsedPoe2Item {
+  const includeSocketedRunes = options.includeSocketedRunes === true;
   const emptyResistances: ParsedResistanceTotals = {
     explicitEleRes: 0,
     implicitEleRes: 0,
@@ -809,6 +833,10 @@ export function parsePoe2ItemText(
     totalAllRes: 0,
     explicitResLineCount: 0,
     implicitResLineCount: 0,
+    fireRes: 0,
+    coldRes: 0,
+    lightningRes: 0,
+    chaosRes: 0,
   };
 
   const emptyPseudoTotals: ParsedPseudoTotals = {
@@ -1104,15 +1132,19 @@ export function parsePoe2ItemText(
         continue;
       }
 
-      // Exclude runes & enchants strictly from explicit matching & pseudo resistance totals
+      // Socketed runes: excluded by default (20% Q, 0 Runes); included when options.includeSocketedRunes is true
       if (tag === 'rune') {
         runeLines.push(cleaned);
-        ignoredLines.push({
-          rawText: rawLine,
-          cleanedText: cleaned,
-          reason: 'rune',
-          note: 'Socketed rune (excluded from explicit, pseudo & holistic weights)',
-        });
+        if (includeSocketedRunes) {
+          candidateModLines.push({ raw: rawLine, cleaned, tag: 'rune' });
+        } else {
+          ignoredLines.push({
+            rawText: rawLine,
+            cleanedText: cleaned,
+            reason: 'rune',
+            note: 'Socketed rune (excluded from explicit, pseudo & holistic weights)',
+          });
+        }
         continue;
       }
 
@@ -1186,6 +1218,10 @@ export function parsePoe2ItemText(
   for (const itemLine of candidateModLines) {
     const resContribution = classifyResistanceLine(itemLine.cleaned);
     if (resContribution) {
+      resistances.fireRes = (resistances.fireRes ?? 0) + resContribution.fireRes;
+      resistances.coldRes = (resistances.coldRes ?? 0) + resContribution.coldRes;
+      resistances.lightningRes = (resistances.lightningRes ?? 0) + resContribution.lightningRes;
+      resistances.chaosRes = (resistances.chaosRes ?? 0) + resContribution.chaosRes;
       if (itemLine.tag === 'implicit') {
         resistances.implicitEleRes += resContribution.eleRes;
         resistances.implicitChaosRes += resContribution.chaosRes;
@@ -1274,6 +1310,10 @@ export function parsePoe2ItemText(
   resistances.totalChaosRes =
     Math.round((resistances.explicitChaosRes + resistances.implicitChaosRes) * 10) / 10;
   resistances.totalAllRes = Math.round((resistances.totalEleRes + resistances.totalChaosRes) * 10) / 10;
+  resistances.fireRes = round1(resistances.fireRes ?? 0);
+  resistances.coldRes = round1(resistances.coldRes ?? 0);
+  resistances.lightningRes = round1(resistances.lightningRes ?? 0);
+  resistances.chaosRes = round1(resistances.chaosRes ?? 0);
 
   pseudoTotals.totalEleRes = resistances.totalEleRes;
   pseudoTotals.totalChaosRes = resistances.totalChaosRes;
@@ -1296,17 +1336,18 @@ export function parsePoe2ItemText(
   pseudoTotals.globalEleAttackDmgAvg = round1(pseudoTotals.globalEleAttackDmgAvg);
   pseudoTotals.totalExtraEleDmg = round1(pseudoTotals.totalExtraEleDmg);
 
-  // Modifier & Empty-Slot counts for native PoE 2 modifier-count pseudos
+  // Modifier & Empty-Slot counts for native PoE 2 modifier-count pseudos (socketed runes are never explicit affixes)
   let implicitLineCount = 0;
   let explicitLineCount = 0;
   for (const itemLine of candidateModLines) {
+    if (itemLine.tag === 'rune') continue;
     if (itemLine.tag === 'implicit') implicitLineCount += 1;
     else explicitLineCount += 1;
   }
   let matchedPrefixCount = 0;
   let matchedSuffixCount = 0;
   for (const matched of matchedByModId.values()) {
-    if (matched.tag === 'implicit') continue;
+    if (matched.tag === 'implicit' || matched.tag === 'rune') continue;
     if (matched.mod.affixType === 'prefix') matchedPrefixCount += 1;
     else if (matched.mod.affixType === 'suffix') matchedSuffixCount += 1;
   }
@@ -1321,7 +1362,7 @@ export function parsePoe2ItemText(
   pseudoTotals.emptySuffixCount = Math.max(0, 3 - suffixCount);
   pseudoTotals.emptyModCount = Math.max(0, 6 - explicitCount);
 
-  // 5. Compute Holistic Defence & Weapon DPS normalized strictly to 20% Quality, 0 Runes
+  // 5. Compute Holistic Defence & Weapon DPS normalized to 20% Quality (0 Runes by default, or keeping socketed runes if toggled)
   const holisticStats = computeNormalizedItemHolisticStats({
     categoryId,
     categories: activeCategories,
@@ -1337,8 +1378,11 @@ export function parsePoe2ItemText(
     headerChaosMin,
     headerChaosMax,
     headerAps,
-    nonRuneModLines: candidateModLines.map((c) => c.cleaned),
+    nonRuneModLines: candidateModLines
+      .filter((c) => c.tag !== 'rune')
+      .map((c) => c.cleaned),
     runeLines,
+    includeSocketedRunes,
   });
 
   return {
@@ -1354,6 +1398,7 @@ export function parsePoe2ItemText(
     defenseSubtype,
     itemLevel,
     sockets,
+    socketedRuneCount: runeLines.length,
     isCorrupted,
     matchedMods: Array.from(matchedByModId.values()),
     resistances,
@@ -1532,6 +1577,7 @@ function computeNormalizedItemHolisticStats(params: {
   headerAps: number;
   nonRuneModLines: string[];
   runeLines: string[];
+  includeSocketedRunes?: boolean;
 }): ParsedItemHolisticStats {
   const {
     categoryId,
@@ -1550,6 +1596,7 @@ function computeNormalizedItemHolisticStats(params: {
     headerAps,
     nonRuneModLines,
     runeLines,
+    includeSocketedRunes = false,
   } = params;
 
   const hasWeaponHeader =
@@ -1609,10 +1656,18 @@ function computeNormalizedItemHolisticStats(params: {
         if (rawVal <= 0) return { unscaled: 0, norm20: 0 };
         const totalIncMult = Math.max(0.1, 1 + (explicitInc + runeInc) / 100);
         const unscaled = Math.max(0, rawVal / (qItemMult * totalIncMult) - runeFlat);
-        const norm20 =
-          headerQuality === 20 && runeInc === 0 && runeFlat === 0
-            ? Math.round(rawVal)
-            : Math.round(unscaled * Math.max(0, 1 + explicitInc / 100) * 1.2);
+        let norm20: number;
+        if (includeSocketedRunes) {
+          norm20 =
+            headerQuality === 20
+              ? Math.round(rawVal)
+              : Math.round((unscaled + runeFlat) * Math.max(0, 1 + (explicitInc + runeInc) / 100) * 1.2);
+        } else {
+          norm20 =
+            headerQuality === 20 && runeInc === 0 && runeFlat === 0
+              ? Math.round(rawVal)
+              : Math.round(unscaled * Math.max(0, 1 + explicitInc / 100) * 1.2);
+        }
         return { unscaled, norm20 };
       };
 
@@ -1692,17 +1747,25 @@ function computeNormalizedItemHolisticStats(params: {
       const cleanChaosMin = Math.max(0, headerChaosMin - runeSums.flatChaosMin);
       const cleanChaosMax = Math.max(0, headerChaosMax - runeSums.flatChaosMax);
 
-      // Re-normalize to exact 20% Quality, 0 Runes (Quality multiplies ONLY Physical Damage!)
+      // Re-normalize to exact 20% Quality (0 Runes by default, or keeping actual socketed runes when toggled)
       const hasPhys = unscaledPhysMin > 0 || unscaledPhysMax > 0;
       const normPhysMin = hasPhys
-        ? headerQuality === 20 && runeSums.incPhys === 0 && runeSums.flatPhysMin === 0
-          ? Math.round(headerPhysMin)
-          : Math.round(unscaledPhysMin * Math.max(0, 1 + localSums.incPhys / 100) * 1.2)
+        ? includeSocketedRunes
+          ? headerQuality === 20
+            ? Math.round(headerPhysMin)
+            : Math.round((unscaledPhysMin + runeSums.flatPhysMin) * Math.max(0, 1 + totalItemIncPhys / 100) * 1.2)
+          : headerQuality === 20 && runeSums.incPhys === 0 && runeSums.flatPhysMin === 0
+            ? Math.round(headerPhysMin)
+            : Math.round(unscaledPhysMin * Math.max(0, 1 + localSums.incPhys / 100) * 1.2)
         : 0;
       const normPhysMax = hasPhys
-        ? headerQuality === 20 && runeSums.incPhys === 0 && runeSums.flatPhysMax === 0
-          ? Math.round(headerPhysMax)
-          : Math.round(unscaledPhysMax * Math.max(0, 1 + localSums.incPhys / 100) * 1.2)
+        ? includeSocketedRunes
+          ? headerQuality === 20
+            ? Math.round(headerPhysMax)
+            : Math.round((unscaledPhysMax + runeSums.flatPhysMax) * Math.max(0, 1 + totalItemIncPhys / 100) * 1.2)
+          : headerQuality === 20 && runeSums.incPhys === 0 && runeSums.flatPhysMax === 0
+            ? Math.round(headerPhysMax)
+            : Math.round(unscaledPhysMax * Math.max(0, 1 + localSums.incPhys / 100) * 1.2)
         : 0;
 
       simBase.baseAps = baseAps;
@@ -1716,16 +1779,22 @@ function computeNormalizedItemHolisticStats(params: {
       simBase.normPhysMin = normPhysMin;
       simBase.normPhysMax = normPhysMax;
 
-      const normPhysAvg = (normPhysMin + normPhysMax) / 2;
-      const cleanEleAvg = (cleanEleMin + cleanEleMax) / 2;
-      const cleanChaosAvg = (cleanChaosMin + cleanChaosMax) / 2;
+      const effAps = includeSocketedRunes ? headerAps : cleanAps;
+      const effEleMin = includeSocketedRunes ? headerEleMin : cleanEleMin;
+      const effEleMax = includeSocketedRunes ? headerEleMax : cleanEleMax;
+      const effChaosMin = includeSocketedRunes ? headerChaosMin : cleanChaosMin;
+      const effChaosMax = includeSocketedRunes ? headerChaosMax : cleanChaosMax;
 
-      normalizedPdps = normPhysAvg > 0 ? round1(normPhysAvg * cleanAps) : 0;
-      normalizedEdps = cleanEleAvg > 0 ? round1(cleanEleAvg * cleanAps) : 0;
-      normalizedChaosDps = cleanChaosAvg > 0 ? round1(cleanChaosAvg * cleanAps) : 0;
+      const normPhysAvg = (normPhysMin + normPhysMax) / 2;
+      const effEleAvg = (effEleMin + effEleMax) / 2;
+      const effChaosAvg = (effChaosMin + effChaosMax) / 2;
+
+      normalizedPdps = normPhysAvg > 0 ? round1(normPhysAvg * effAps) : 0;
+      normalizedEdps = effEleAvg > 0 ? round1(effEleAvg * effAps) : 0;
+      normalizedChaosDps = effChaosAvg > 0 ? round1(effChaosAvg * effAps) : 0;
       normalizedTotalDps =
-        normPhysAvg + cleanEleAvg + cleanChaosAvg > 0
-          ? round1((normPhysAvg + cleanEleAvg + cleanChaosAvg) * cleanAps)
+        normPhysAvg + effEleAvg + effChaosAvg > 0
+          ? round1((normPhysAvg + effEleAvg + effChaosAvg) * effAps)
           : 0;
     } else if (
       (matchedBaseEntry?.weapon?.physMax ?? 0) > 0 &&
@@ -1794,8 +1863,9 @@ function computeNormalizedItemHolisticStats(params: {
 export function extractEquipmentHolisticStatsFromRawText(
   rawText: string,
   categoryId: string | null,
-  categories?: ItemCategoryMeta[]
-): { holisticStats: ParsedItemHolisticStats; sockets: number } {
+  categories?: ItemCategoryMeta[],
+  options: ParsePoe2ItemOptions = {}
+): { holisticStats: ParsedItemHolisticStats; sockets: number; socketedRuneCount: number } {
   const empty: ParsedItemHolisticStats = {
     quality: 0,
     rawArmour: 0,
@@ -1820,7 +1890,7 @@ export function extractEquipmentHolisticStatsFromRawText(
   };
 
   if (!rawText || !rawText.trim()) {
-    return { holisticStats: empty, sockets: 0 };
+    return { holisticStats: empty, sockets: 0, socketedRuneCount: 0 };
   }
 
   const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -1947,6 +2017,7 @@ export function extractEquipmentHolisticStatsFromRawText(
 
   return {
     sockets,
+    socketedRuneCount: runeLines.length,
     holisticStats: computeNormalizedItemHolisticStats({
       categoryId,
       categories,
@@ -1964,6 +2035,7 @@ export function extractEquipmentHolisticStatsFromRawText(
       headerAps,
       nonRuneModLines,
       runeLines,
+      includeSocketedRunes: options.includeSocketedRunes === true,
     }),
   };
 }

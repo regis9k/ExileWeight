@@ -531,6 +531,11 @@ export interface PresetFolder {
   createdAt: string;
 }
 
+export interface PinnedEquippedItem {
+  rawText: string;
+  pinnedAt: number;
+}
+
 export interface SavedPreset {
   id: string;
   name: string;
@@ -559,6 +564,7 @@ export interface SavedPreset {
   itemMode?: AppItemMode;
   uniqueConfig?: SavedUniqueConfig;
   metaConfig?: SavedMetaPresetConfig;
+  pinnedItem?: PinnedEquippedItem;
   tradeUrl: string;
 }
 

@@ -189,6 +189,13 @@ import {
   simulateItemWithRunes,
 } from './itemRuneSimulator';
 import {
+  buildUpgradePlus10TradeUrl,
+  compareCandidateAgainstEquipped,
+  evaluatePinnedItemAgainstPreset,
+  isPresetPinnable,
+  sortEquippedOverviewRows,
+} from './equippedEvaluator';
+import {
   MODIFIER_COUNT_PSEUDO_KINDS,
   buildAllPseudoMods,
   buildPseudoModRequiredConstraint,
@@ -4213,8 +4220,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.032 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.032');
+  // 3. APP_VERSION bumped to 1.033 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.033');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -13136,4 +13143,522 @@ test('v1.032 Already-socketed (rune) weapons & armours strip existing runes clea
   ]);
   assert.equal(simUnique.simPdps, 162); // 50-100 / 2.0 * 2.4 * 1.2 = 72-144 avg 108 * 1.5 = 162
 });
+
+test('v1.033 evaluatePinnedItemAgainstPreset on Sorrow Gear (20% Q, 0 Runes) vs Include Socketed Runes & per-element resists', () => {
+  const starter = createStarterDatabase();
+  const bowCat = starter.categories.find((c) => c.id === 'weapon.bow')!;
+  const bowMods = starter.modsByCategory['weapon.bow'] ?? [];
+
+  // Add a synthetic Trap Tool category reusing Bow's attack weapon mods + Voltaic Trap base
+  const trapCat: ItemCategoryMeta = {
+    ...bowCat,
+    id: 'weapon.trap',
+    label: 'Trap Tool',
+    tradeCategorySlug: 'weapon.trap',
+    isWeapon: true,
+  };
+  const dbWithTrap: ModDatabase = {
+    ...starter,
+    categories: [...starter.categories, trapCat],
+    modsByCategory: {
+      ...starter.modsByCategory,
+      'weapon.trap': bowMods,
+    },
+    basesByCategory: {
+      ...starter.basesByCategory,
+      'weapon.trap': [
+        {
+          name: 'Voltaic Trap',
+          dropLevel: 72,
+          sortPower: 140,
+          summary: '55-105 Phys, 1.75 APS',
+          weapon: { physMin: 55, physMax: 105, attacksPerSecond: 1.75 },
+        },
+      ],
+    },
+  };
+
+  // Pick a non-local weighted mod (e.g., Critical Strike Chance or Critical Damage Bonus) so both W.Sum and Holistic are active
+  const critMod = bowMods.find((m) => /critical/i.test(m.text) && m.pool === 'base') ?? bowMods[0];
+  assert.ok(critMod);
+
+  const trapPreset: SavedPreset = {
+    id: 'preset-trap-1',
+    name: 'Endgame Phys Trap',
+    folderId: 'folder-build-1',
+    order: 0,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    updatedAt: '2026-12-17T00:00:00.000Z',
+    categoryId: 'weapon.trap',
+    defenseSubtype: 'all',
+    baseType: 'Voltaic Trap',
+    maxIlvl: 82,
+    selectedMods: [{ modId: critMod.id, multiplier: 1.0 }],
+    threshold: {
+      targetMatchedMods: 1,
+      targetPerfectionPct: 75,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    holisticTarget: {
+      mode: 'pdps',
+      perfectionPct: 70,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+      excludeInflatingRunes: false,
+    },
+    tradeUrl: '',
+  };
+
+  const sorrowGearText = [
+    'Item Class: Trap Tool',
+    'Rarity: Rare',
+    'Sorrow Gear',
+    'Voltaic Trap',
+    '--------',
+    'Physical Damage: 125-253',
+    'Lightning Damage: 8-25',
+    'Attacks per Second: 2.02',
+    '--------',
+    'Item Level: 79',
+    '--------',
+    '81% increased Physical Damage',
+    'Adds 39 to 53 Physical Damage',
+    '15% increased Attack Speed',
+    '15% increased Physical Damage (desecrated)',
+  ].join('\n');
+
+  const sorrowEval = evaluatePinnedItemAgainstPreset(sorrowGearText, trapPreset, dbWithTrap, {
+    includeSocketedRunes: false,
+  });
+  assert.equal(sorrowEval.isValid, true);
+  assert.equal(sorrowEval.itemSummary.name, 'Sorrow Gear');
+  assert.equal(sorrowEval.itemSummary.baseType, 'Voltaic Trap');
+  assert.equal(sorrowEval.itemSummary.ilvl, 79);
+  assert.equal(sorrowEval.socketedRuneCount, 0);
+  assert.equal(sorrowEval.hasHolistic, true);
+  assert.equal(sorrowEval.holisticLabel, 'pDPS');
+  // True PoE 2 20% Q, 0 Runes normalized pDPS: round(125*1.2)=150, round(253*1.2)=304 -> avg 227 * 2.02 = 458.54 (displayed as 459)
+  assert.ok(Math.abs((sorrowEval.parsedRare?.holisticStats?.normalizedPdps ?? 0) - 458.54) < 0.05);
+  assert.equal(sorrowEval.holisticValue, 459);
+  assert.ok(sorrowEval.holisticPerfectionPct !== null && sorrowEval.holisticPerfectionPct > 0);
+
+  // Now test a Bow WITH 2 socketed Iron Runes (+40% inc phys) + 1 Fire Resistance rune (+12% Fire Res)
+  const runeWeaponText = [
+    'Item Class: Trap Tool',
+    'Rarity: Rare',
+    'Storm Trap',
+    'Voltaic Trap',
+    '--------',
+    'Quality: +20% (augmented)',
+    'Physical Damage: 192-384 (augmented)',
+    'Attacks per Second: 2.00',
+    '--------',
+    'Sockets: S S',
+    '--------',
+    'Item Level: 81',
+    '--------',
+    '40% increased Physical Damage (rune)',
+    '+12% to Fire Resistance (rune)',
+    '--------',
+    '100% increased Physical Damage',
+    '+30% to Fire Resistance',
+    '+20% to all Elemental Resistances',
+    '+17% to Chaos Resistance',
+  ].join('\n');
+
+  const evalZeroRunes = evaluatePinnedItemAgainstPreset(runeWeaponText, trapPreset, dbWithTrap, {
+    includeSocketedRunes: false,
+  });
+  const evalWithRunes = evaluatePinnedItemAgainstPreset(runeWeaponText, trapPreset, dbWithTrap, {
+    includeSocketedRunes: true,
+  });
+
+  assert.equal(evalZeroRunes.socketedRuneCount, 2);
+  assert.equal(evalWithRunes.socketedRuneCount, 2);
+  // 0-Rune mode strips the +40% Iron Runes: 192 / 2.4 * 2.0 = 160, 384 / 2.4 * 2.0 = 320 -> avg 240 * 2.0 = 480 pDPS
+  assert.equal(evalZeroRunes.holisticValue, 480);
+  // Include-Runes mode keeps the +40% Iron Runes at 20% Q: avg 288 * 2.0 = 576 pDPS
+  assert.equal(evalWithRunes.holisticValue, 576);
+  assert.ok(evalWithRunes.holisticValue! > evalZeroRunes.holisticValue!);
+
+  // Per-element resist totals (with +30% Fire, +20% All Ele, +17% Chaos; +12% Fire rune added only when includeSocketedRunes=true)
+  assert.deepEqual(evalZeroRunes.itemSummary.totalResists, {
+    fire: 50,
+    cold: 20,
+    lightning: 20,
+    chaos: 17,
+  });
+  assert.deepEqual(evalWithRunes.itemSummary.totalResists, {
+    fire: 62,
+    cold: 20,
+    lightning: 20,
+    chaos: 17,
+  });
+});
+
+test('v1.033 Candidate vs Equipped comparison computes W.Sum delta, Holistic delta, and per-mod NEW/LOST/+/- diffs', () => {
+  const starter = createStarterDatabase();
+  const bootsMods = starter.modsByCategory['armour.boots'] ?? [];
+  const lifeMod = bootsMods.find((m) => /^\+# to maximum Life$/i.test(m.text) && m.pool === 'base')!;
+  const msMod = bootsMods.find((m) => /^#% increased Movement Speed$/i.test(m.text) && m.pool === 'base')!;
+  const fireResMod = bootsMods.find((m) => /^\+#% to Fire Resistance$/i.test(m.text) && m.pool === 'base')!;
+  const coldResMod = bootsMods.find((m) => /^\+#% to Cold Resistance$/i.test(m.text) && m.pool === 'base')!;
+  assert.ok(lifeMod && msMod && fireResMod && coldResMod);
+
+  const bootsPreset: SavedPreset = {
+    id: 'preset-boots-vs',
+    name: 'Endgame ES Boots',
+    folderId: null,
+    order: 0,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    updatedAt: '2026-12-17T00:00:00.000Z',
+    categoryId: 'armour.boots',
+    defenseSubtype: 'int',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: [
+      { modId: msMod.id, multiplier: 2.0 },
+      { modId: lifeMod.id, multiplier: 1.0 },
+      { modId: fireResMod.id, multiplier: 1.0 },
+      { modId: coldResMod.id, multiplier: 1.0 },
+    ],
+    threshold: {
+      targetMatchedMods: 4,
+      targetPerfectionPct: 75,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    holisticTarget: {
+      mode: 'es',
+      perfectionPct: 70,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+      excludeInflatingRunes: false,
+    },
+    tradeUrl: '',
+  };
+
+  const equippedBoots = [
+    'Item Class: Boots',
+    'Rarity: Rare',
+    'Old Treads',
+    'Expert Silk Slippers',
+    '--------',
+    'Quality: +20% (augmented)',
+    'Energy Shield: 120 (augmented)',
+    '--------',
+    'Item Level: 80',
+    '--------',
+    '25% increased Movement Speed',
+    '+60 to maximum Life',
+    '+30% to Fire Resistance',
+  ].join('\n');
+
+  const candidateBoots = [
+    'Item Class: Boots',
+    'Rarity: Rare',
+    'Better Treads',
+    'Expert Silk Slippers',
+    '--------',
+    'Quality: +20% (augmented)',
+    'Energy Shield: 180 (augmented)',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '35% increased Movement Speed',
+    '+49 to maximum Life',
+    '+38% to Cold Resistance',
+  ].join('\n');
+
+  const eqEval = evaluatePinnedItemAgainstPreset(equippedBoots, bootsPreset, starter);
+  const candEval = evaluatePinnedItemAgainstPreset(candidateBoots, bootsPreset, starter);
+  const diff = compareCandidateAgainstEquipped(candEval, eqEval);
+
+  assert.equal(diff.equippedName, 'Old Treads');
+  assert.equal(diff.hasAnyRunes, false);
+  assert.ok(diff.weightedScoreDelta !== null && diff.weightedScoreDelta > 0);
+  assert.ok(diff.weightedPctDelta !== null && diff.weightedPctDelta > 0);
+  assert.equal(diff.holisticLabel, 'ES');
+  assert.equal(diff.holisticValueDelta, 60); // 180 - 120 ES
+  assert.ok(diff.holisticPctDelta !== null && diff.holisticPctDelta > 0);
+
+  // Per-mod diffs: MS +10%, Life -11, Fire Res LOST, Cold Res NEW
+  assert.equal(diff.perModDiffByModId.get(msMod.id)?.status, 'up');
+  assert.equal(diff.perModDiffByModId.get(msMod.id)?.label, '+10%');
+  assert.equal(diff.perModDiffByModId.get(lifeMod.id)?.status, 'down');
+  assert.equal(diff.perModDiffByModId.get(lifeMod.id)?.label, '-11');
+  assert.equal(diff.perModDiffByModId.get(fireResMod.id)?.status, 'lost');
+  assert.equal(diff.perModDiffByModId.get(fireResMod.id)?.label, 'LOST');
+  assert.equal(diff.perModDiffByModId.get(coldResMod.id)?.status, 'new');
+  assert.equal(diff.perModDiffByModId.get(coldResMod.id)?.label, 'NEW');
+});
+
+test('v1.033 buildUpgradePlus10TradeUrl computes max(presetMin, pinned * 1.10) for W.Sum & Holistic without mutating preset', () => {
+  const starter = createStarterDatabase();
+  const bootsMods = starter.modsByCategory['armour.boots'] ?? [];
+  const msMod = bootsMods.find((m) => /^#% increased Movement Speed$/i.test(m.text) && m.pool === 'base')!;
+  const lifeMod = bootsMods.find((m) => /^\+# to maximum Life$/i.test(m.text) && m.pool === 'base')!;
+  assert.ok(msMod && lifeMod);
+
+  const originalPreset: SavedPreset = {
+    id: 'preset-upgrade-10',
+    name: 'ES Boots Upgrade Test',
+    folderId: null,
+    order: 0,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    updatedAt: '2026-12-17T00:00:00.000Z',
+    categoryId: 'armour.boots',
+    defenseSubtype: 'int',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: [
+      { modId: msMod.id, multiplier: 1.0 },
+      { modId: lifeMod.id, multiplier: 1.0 },
+    ],
+    threshold: {
+      targetMatchedMods: 2,
+      targetPerfectionPct: 50,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      league: 'Fate of the Vaal',
+      minEnergyShield: '',
+    },
+    holisticTarget: {
+      mode: 'es',
+      perfectionPct: 30,
+      prefixOverride: 'auto',
+      asOverride: 'auto',
+      excludeInflatingRunes: false,
+    },
+    tradeUrl: '',
+  };
+
+  const presetSnapshotBefore = JSON.stringify(originalPreset);
+
+  const highRollBoots = [
+    'Item Class: Boots',
+    'Rarity: Rare',
+    'High Roll Slippers',
+    'Expert Silk Slippers',
+    '--------',
+    'Quality: +20% (augmented)',
+    'Energy Shield: 300 (augmented)',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '35% increased Movement Speed',
+    '+95 to maximum Life',
+  ].join('\n');
+
+  const evalRes = evaluatePinnedItemAgainstPreset(highRollBoots, originalPreset, starter);
+  const upgrade = buildUpgradePlus10TradeUrl(originalPreset, evalRes, starter, {
+    league: 'Fate of the Vaal',
+  });
+
+  // Preset object must NEVER be mutated
+  assert.equal(JSON.stringify(originalPreset), presetSnapshotBefore);
+  assert.ok(upgrade.url.includes('Fate%20of%20the%20Vaal'));
+
+  // Weighted Sum Min >= pinnedScore * 1.10 (and >= presetMin)
+  const expectedMinWeight = Math.round(
+    Math.max(evalRes.weightedMin ?? 0, evalRes.weightedScore * 1.1) * 10
+  ) / 10;
+  assert.equal(upgrade.upgradedWeightedMin, expectedMinWeight);
+  const weightGroup = upgrade.payload.query.stats.find((s) => s.type === 'weight');
+  assert.equal(weightGroup?.value?.min, expectedMinWeight);
+
+  // Holistic ES Min = max(presetHolisticMin, round(300 * 1.10) = 330)
+  const expectedMinEs = Math.max(Math.round(evalRes.holisticMin ?? 0), 330);
+  assert.equal(upgrade.upgradedHolisticMins.es, expectedMinEs);
+  assert.equal(upgrade.payload.query.filters.equipment_filters?.filters.es?.min, expectedMinEs);
+});
+
+test('v1.033 pinnedItem persistence: Duplicate omits pinnedItem, Export/Import & folder subtree round-trip pinnedItem, legacy JSON stays compatible', () => {
+  const sampleRaw = 'Item Class: Boots\nRarity: Rare\nPinned Step\nExpert Silk Slippers\n--------\nItem Level: 80\n--------\n30% increased Movement Speed';
+  const folder: PresetFolder = {
+    id: 'folder-p1',
+    name: 'Main Build',
+    parentId: null,
+    order: 0,
+    isExpanded: true,
+    createdAt: '2026-12-17T00:00:00.000Z',
+  };
+
+  const pinnedPreset: SavedPreset = {
+    id: 'preset-pinned-1',
+    name: 'Build Boots',
+    folderId: folder.id,
+    order: 0,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    updatedAt: '2026-12-17T00:00:00.000Z',
+    categoryId: 'armour.boots',
+    defenseSubtype: 'int',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: [],
+    threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    pinnedItem: { rawText: sampleRaw, pinnedAt: 1765980000000 },
+    tradeUrl: '',
+  };
+
+  const metaPreset: SavedPreset = {
+    ...pinnedPreset,
+    id: 'preset-meta-1',
+    name: 'Build Meta',
+    presetType: 'meta',
+    itemMode: 'meta',
+    metaConfig: createDefaultMetaPresetConfig(),
+    // Even if malformed input had pinnedItem on a Meta-Preset, normalization must strip it
+    pinnedItem: { rawText: sampleRaw, pinnedAt: 1765980000000 },
+  };
+  assert.equal(isPresetPinnable(pinnedPreset), true);
+  assert.equal(isPresetPinnable(metaPreset), false);
+
+  // 1. Duplicate omits pinnedItem cleanly
+  const dupRes = duplicatePresetInList([pinnedPreset], [folder], pinnedPreset.id, 'Build Boots Copy', folder.id);
+  assert.ok(dupRes.duplicated);
+  assert.equal(dupRes.duplicated!.pinnedItem, undefined);
+  // Original still retains pinnedItem
+  const originalAfterDup = dupRes.presets.find((p) => p.id === pinnedPreset.id)!;
+  assert.equal(originalAfterDup.pinnedItem?.rawText, sampleRaw);
+
+  // 2. Folder subtree export clones pinnedItem
+  const subtree = extractFolderSubtreeForExport(folder.id, [folder], [pinnedPreset]);
+  assert.ok(subtree);
+  assert.equal(subtree!.presets[0].pinnedItem?.rawText, sampleRaw);
+  assert.notEqual(subtree!.presets[0].pinnedItem, pinnedPreset.pinnedItem);
+
+  // 3. Full JSON backup Export / Parse / Merge round-trips pinnedItem on Rare/Unique and strips it on Meta-Preset
+  const backup = createBackupPayload([folder], [pinnedPreset, metaPreset], {});
+  const parsed = parseBackupJson(JSON.stringify(backup));
+  const roundTrippedRare = parsed.presets.find((p) => p.id === pinnedPreset.id)!;
+  const roundTrippedMeta = parsed.presets.find((p) => p.id === metaPreset.id)!;
+  assert.deepEqual(roundTrippedRare.pinnedItem, { rawText: sampleRaw, pinnedAt: 1765980000000 });
+  assert.equal(roundTrippedMeta.pinnedItem, undefined);
+
+  const merged = mergeImportedBackup(
+    {
+      folders: [],
+      presets: [],
+      manualMappings: {},
+      customMods: [],
+      vmaxOverrides: {},
+      categorySlugOverrides: {},
+    },
+    parsed
+  );
+  const mergedRare = merged.presets.find((p) => p.name === 'Build Boots')!;
+  assert.equal(mergedRare.pinnedItem?.rawText, sampleRaw);
+
+  // 4. Legacy backup JSON without pinnedItem parses cleanly with pinnedItem === undefined
+  const { pinnedItem: _omit, ...legacyPreset } = pinnedPreset;
+  const legacyBackup = createBackupPayload([folder], [legacyPreset], {});
+  const parsedLegacy = parseBackupJson(JSON.stringify(legacyBackup));
+  assert.equal(parsedLegacy.presets[0].pinnedItem, undefined);
+});
+
+test('v1.033 sortEquippedOverviewRows sorts Weakest Overall, Lowest W.Sum %, Lowest Holistic %, and Folder Order accurately', () => {
+  const makeRow = (
+    id: string,
+    folderOrderIndex: number,
+    wPct: number | null,
+    hPct: number | null,
+    isPinned = true
+  ) => {
+    const combinedPct =
+      wPct !== null && hPct !== null
+        ? Math.round(((wPct + hPct) / 2) * 10) / 10
+        : wPct ?? hPct;
+    return {
+      preset: {
+        id,
+        name: id,
+        folderId: null,
+        order: folderOrderIndex,
+        createdAt: '2026-12-17T00:00:00.000Z',
+        updatedAt: '2026-12-17T00:00:00.000Z',
+        categoryId: 'armour.boots',
+        defenseSubtype: 'all' as const,
+        maxIlvl: 82,
+        selectedMods: [],
+        threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
+        filters: { ...DEFAULT_QUICK_FILTERS },
+        tradeUrl: '',
+      },
+      folderOrderIndex,
+      evaluation: isPinned
+        ? {
+            presetId: id,
+            presetType: 'rare' as const,
+            isValid: true,
+            includeSocketedRunes: false,
+            socketedRuneCount: 0,
+            itemSummary: {
+              name: id,
+              baseType: 'Base',
+              ilvl: 80,
+              isUnique: false,
+              totalResists: { fire: 0, cold: 0, lightning: 0, chaos: 0 },
+            },
+            hasWeighted: wPct !== null,
+            weightedScore: 100,
+            weightedMax: 200,
+            weightedPerfectionPct: wPct,
+            weightedMin: undefined,
+            weightedPasses: true,
+            hasHolistic: hPct !== null,
+            holisticLabel: hPct !== null ? 'pDPS' : null,
+            holisticValue: hPct !== null ? 400 : null,
+            holisticMax: hPct !== null ? 800 : null,
+            holisticPerfectionPct: hPct,
+            holisticMin: null,
+            holisticPasses: true,
+            holisticStatsDetail: [],
+            combinedPct,
+            overallPasses: true,
+          }
+        : null,
+    };
+  };
+
+  const rows = [
+    makeRow('ring-unpinned', 0, null, null, false),
+    makeRow('chest-strong', 1, 88, 92, true),       // combined 90
+    makeRow('weapon-weak-hol', 2, 75, 45, true),    // combined 60
+    makeRow('boots-weak-wsum', 3, 40, 84, true),    // combined 62
+    makeRow('amulet-wsum-only', 4, 52, null, true), // combined 52
+  ];
+
+  // Weakest Overall: amulet (52) -> weapon (60) -> boots (62) -> chest (90) -> unpinned ring
+  assert.deepEqual(
+    sortEquippedOverviewRows(rows, 'weakest_overall').map((r) => r.preset.id),
+    ['amulet-wsum-only', 'weapon-weak-hol', 'boots-weak-wsum', 'chest-strong', 'ring-unpinned']
+  );
+
+  // Lowest W.Sum %: boots (40) -> amulet (52) -> weapon (75) -> chest (88) -> unpinned ring
+  assert.deepEqual(
+    sortEquippedOverviewRows(rows, 'lowest_wsum').map((r) => r.preset.id),
+    ['boots-weak-wsum', 'amulet-wsum-only', 'weapon-weak-hol', 'chest-strong', 'ring-unpinned']
+  );
+
+  // Lowest Holistic %: weapon (45) -> boots (84) -> chest (92) -> amulet (no holistic, tier 1) -> unpinned ring (tier 2)
+  assert.deepEqual(
+    sortEquippedOverviewRows(rows, 'lowest_holistic').map((r) => r.preset.id),
+    ['weapon-weak-hol', 'boots-weak-wsum', 'chest-strong', 'amulet-wsum-only', 'ring-unpinned']
+  );
+
+  // Folder Order: preserves exact original order
+  assert.deepEqual(
+    sortEquippedOverviewRows(rows, 'folder_order').map((r) => r.preset.id),
+    ['ring-unpinned', 'chest-strong', 'weapon-weak-hol', 'boots-weak-wsum', 'amulet-wsum-only']
+  );
+});
+
 

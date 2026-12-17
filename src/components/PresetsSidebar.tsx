@@ -13,6 +13,7 @@ import {
   GripVertical,
   PanelLeftClose,
   Pencil,
+  Pin,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
@@ -40,6 +41,7 @@ import {
   PresetDropTarget,
 } from '../utils/folderTree';
 import { getFolderColorTheme, getFolderIconComponent } from '../utils/folderTheme';
+import { PinnedItemEvaluation, isPresetPinnable } from '../utils/equippedEvaluator';
 import { formatDefenseBasesSummary } from '../utils/metaPresetEngine';
 import { replaceTradeUrlLeague } from '../utils/tradeUrlBuilder';
 import { FolderCustomizeModal } from './FolderCustomizeModal';
@@ -69,6 +71,8 @@ interface PresetsSidebarProps {
   categories: ItemCategoryMeta[];
   activeLeague: string;
   activeRareCategoryLabel?: string;
+  activePresetId?: string | null;
+  pinnedEvaluationsByPresetId?: Map<string, PinnedItemEvaluation>;
   backupStatus: { type: 'success' | 'error'; message: string } | null;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
@@ -93,6 +97,8 @@ interface PresetsSidebarProps {
   ) => void;
   onDeletePreset: (presetId: string) => void;
   onOpenSavePreset: () => void;
+  onOpenEquippedOverview?: () => void;
+  onInspectPinnedPreset?: (preset: SavedPreset) => void;
   onExportBackup: () => void;
   onExportFolder: (folderId: string) => void;
   onImportBackup: (rawJson: string) => void;
@@ -105,6 +111,8 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   categories,
   activeLeague,
   activeRareCategoryLabel,
+  activePresetId = null,
+  pinnedEvaluationsByPresetId,
   backupStatus,
   onCloseMobile,
   onCollapseDesktop,
@@ -122,12 +130,19 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   onDuplicatePreset,
   onDeletePreset,
   onOpenSavePreset,
+  onOpenEquippedOverview,
+  onInspectPinnedPreset,
   onExportBackup,
   onExportFolder,
   onImportBackup,
 }) => {
   const [isCreatingRootFolder, setIsCreatingRootFolder] = useState(false);
   const [newRootFolderName, setNewRootFolderName] = useState('');
+
+  const totalPinnedCount = useMemo(
+    () => presets.filter((p) => isPresetPinnable(p) && Boolean(p.pinnedItem?.rawText)).length,
+    [presets]
+  );
 
   const [creatingSubfolderParentId, setCreatingSubfolderParentId] = useState<string | null>(null);
   const [newSubfolderName, setNewSubfolderName] = useState('');
@@ -509,7 +524,11 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
         onDrop={(e) => handlePresetDrop(e, preset)}
         onMouseEnter={(e) => handlePresetMouseEnter(e, preset)}
         onMouseLeave={() => handlePresetMouseLeave(preset.id)}
-        className={`relative group/preset rounded-md border border-[#24242f] bg-[#16161d] p-2 space-y-1.5 hover:border-[#343445] transition-colors ${
+        className={`relative group/preset rounded-md border bg-[#16161d] p-2 space-y-1.5 transition-colors ${
+          activePresetId === preset.id
+            ? 'border-[#c89b3c]/70 bg-[#1a1814]'
+            : 'border-[#24242f] hover:border-[#343445]'
+        } ${
           isDraggingThis ? 'opacity-45 border-dashed border-[#c89b3c]/60' : ''
         }`}
       >
@@ -608,6 +627,45 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
                   {preset.selectedMods.length} {preset.selectedMods.length === 1 ? 'mod' : 'mods'}
                 </div>
               )}
+              {!isMetaPreset && preset.pinnedItem && (() => {
+                const ev = pinnedEvaluationsByPresetId?.get(preset.id);
+                const pinnedName = ev?.itemSummary.name ?? 'Pinned Item';
+                const wPct = ev?.weightedPerfectionPct ?? null;
+                const hPct = ev?.holisticPerfectionPct ?? null;
+                const pctColor = (pct: number | null) =>
+                  pct === null
+                    ? 'text-[#8f8c84]'
+                    : pct >= 80
+                      ? 'text-[#34d399]'
+                      : pct >= 60
+                        ? 'text-[#f0c76b]'
+                        : 'text-[#f87171]';
+                return (
+                  <button
+                    type="button"
+                    data-testid={`preset-pinned-micro-${preset.id}`}
+                    onClick={() => onInspectPinnedPreset?.(preset)}
+                    title={`Equipped: ${pinnedName} — Click to inspect`}
+                    className="mt-1 w-full flex items-center justify-between gap-1.5 rounded bg-[#181713] border border-[#3a321d] px-1.5 py-0.5 text-[10px] hover:border-[#c89b3c]/70 transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1 min-w-0 text-[#e0c27d]">
+                      <Pin className="w-2.5 h-2.5 text-[#c89b3c] shrink-0" />
+                      <span className="truncate">{pinnedName}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold shrink-0">
+                      {wPct !== null && (
+                        <span className={pctColor(wPct)}>{Math.round(wPct)}%</span>
+                      )}
+                      {wPct !== null && hPct !== null && (
+                        <span className="text-[#5e5c56]">·</span>
+                      )}
+                      {hPct !== null && (
+                        <span className={pctColor(hPct)}>{Math.round(hPct)}%</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })()}
             </div>
           </div>
 
@@ -1006,11 +1064,27 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       </div>
 
       {/* Saved Presets Section Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-[#22222c]">
-        <h2 className="font-display text-[11px] font-semibold tracking-wider text-[#e5d8b8] uppercase truncate">
+      <div className="flex items-center justify-between gap-1 px-2.5 py-2 border-b border-[#22222c]">
+        <h2 className="font-display text-[10px] font-semibold tracking-normal text-[#e5d8b8] uppercase whitespace-nowrap">
           Saved Presets
         </h2>
         <div className="flex items-center gap-0.5 shrink-0">
+          {onOpenEquippedOverview && (
+            <button
+              type="button"
+              data-testid="sidebar-equipped-overview-btn"
+              onClick={onOpenEquippedOverview}
+              title="Open Equipped Overview (Upgrade Radar)"
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                totalPinnedCount > 0
+                  ? 'bg-[#1f1b11] border-[#6b5320] text-[#f0d084] hover:border-[#c89b3c] hover:bg-[#2a2415]'
+                  : 'bg-[#171720] border-[#2c2c3a] text-[#a8a49a] hover:text-[#f0e6cc] hover:border-[#c89b3c]/50'
+              }`}
+            >
+              <Pin className="w-2.5 h-2.5 text-[#c89b3c]" />
+              <span>Equipped ({totalPinnedCount})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setIsCreatingRootFolder((prev) => !prev)}

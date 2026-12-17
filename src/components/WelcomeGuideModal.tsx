@@ -207,13 +207,15 @@ const GUIDE_TABS: GuideTabConfig[] = [
       {
         id: 'presets-folders',
         icon: <FolderKanban className="w-4 h-4 text-[#e0b455]" />,
-        title: 'Smart Presets & Folders',
+        title: 'Smart Presets, Pin as Equipped & Overview',
         body: (
           <>
-            Save Rare, Unique, and Meta setups into nested, color-coded folders. The Save modal
-            auto-fills a clean preset name &amp; concise note — press{' '}
-            <span className="font-mono text-[#ecebe6]">Enter</span> to save instantly and hover any
-            saved preset to inspect its full note.
+            Save Rare, Unique, and Meta setups into nested folders.{' '}
+            <span className="font-mono text-[#e0b455]">Pin as Equipped</span> any pasted gear onto
+            a Rare/Unique preset to see live{' '}
+            <span className="font-mono text-[#34d399]">VS EQUIPPED</span> deltas on Trade
+            candidates and inspect your weakest slot in{' '}
+            <span className="text-[#ecebe6]">Equipped Overview</span>.
           </>
         ),
       },

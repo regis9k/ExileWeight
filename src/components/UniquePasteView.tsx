@@ -23,6 +23,7 @@ import {
   UniquePasteSource,
   computeUniqueUpgradeTargetPct,
 } from '../utils/uniqueClipboardParser';
+import { CandidateVsEquippedComparison } from '../utils/equippedEvaluator';
 import { canSimulateEquipment } from '../utils/itemRuneSimulator';
 import { QualityRunesSimulatorCard } from './QualityRunesSimulatorCard';
 
@@ -41,6 +42,9 @@ interface UniquePasteViewProps {
   targetPctInput: string;
   onSelectUpgradeOffset: (offset: 0 | 5 | 10 | 15) => void;
   onChangeTargetPctInput: (raw: string) => void;
+  pinBarSlot?: React.ReactNode;
+  vsEquippedSlot?: React.ReactNode;
+  vsEquipped?: CandidateVsEquippedComparison | null;
 }
 
 const SOURCE_BADGE: Record<UniquePasteSource, { label: string; className: string }> = {
@@ -132,6 +136,9 @@ export const UniquePasteView: React.FC<UniquePasteViewProps> = ({
   targetPctInput,
   onSelectUpgradeOffset,
   onChangeTargetPctInput,
+  pinBarSlot,
+  vsEquippedSlot,
+  vsEquipped = null,
 }) => {
   const [ignoredOpen, setIgnoredOpen] = useState(false);
 
@@ -216,6 +223,9 @@ export const UniquePasteView: React.FC<UniquePasteViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Pin as Equipped Controls Bar */}
+      {pinBarSlot}
 
       {/* Missing Inline Range Warning for Day-1 Uniques pasted with plain Ctrl+C */}
       {parsed.missingInlineRangesWarning && (
@@ -402,6 +412,9 @@ export const UniquePasteView: React.FC<UniquePasteViewProps> = ({
             />
           )}
 
+          {/* VS EQUIPPED Comparison Strip */}
+          {vsEquippedSlot}
+
           {/* Per-Stat Breakdown Table */}
           {evaluation.rows.length > 0 ? (
             <div
@@ -415,6 +428,11 @@ export const UniquePasteView: React.FC<UniquePasteViewProps> = ({
                     <th className="py-2 px-2.5 text-right font-semibold">Rolled</th>
                     <th className="py-2 px-2.5 text-right font-semibold">Range</th>
                     <th className="py-2 px-3 text-right font-semibold w-[132px]">Perfection</th>
+                    {vsEquipped && (
+                      <th className="py-2 px-2.5 text-right font-semibold whitespace-nowrap">
+                        vs Equipped
+                      </th>
+                    )}
                     {evaluation.matchesActiveSetup && (
                       <th className="py-2 px-2.5 text-right font-semibold w-[88px]">Setup</th>
                     )}
@@ -479,6 +497,30 @@ export const UniquePasteView: React.FC<UniquePasteViewProps> = ({
                             <span className="text-[#66645e] font-mono">Missing</span>
                           )}
                         </td>
+                        {vsEquipped && (() => {
+                          const diff = vsEquipped.perUniqueStatDiffById.get(row.statLine.id);
+                          return (
+                            <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[11px]">
+                              {!diff || diff.status === 'none' ? (
+                                <span className="text-[#55534e]">—</span>
+                              ) : diff.status === 'new' ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#0f2b22] border border-[#1f6b50] text-[#34d399]">
+                                  NEW
+                                </span>
+                              ) : diff.status === 'lost' ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2b1418] border border-[#7a2932] text-[#fda4af]">
+                                  LOST
+                                </span>
+                              ) : diff.status === 'same' ? (
+                                <span className="text-[#78756e]">0</span>
+                              ) : diff.status === 'up' ? (
+                                <span className="text-[#34d399] font-semibold">{diff.label}</span>
+                              ) : (
+                                <span className="text-[#f87171] font-semibold">{diff.label}</span>
+                              )}
+                            </td>
+                          );
+                        })()}
                         {evaluation.matchesActiveSetup && (
                           <td className="py-2 px-2.5 text-right whitespace-nowrap">
                             <div className="flex items-center justify-end gap-1">

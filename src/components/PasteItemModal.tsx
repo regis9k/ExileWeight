@@ -7,6 +7,8 @@ import {
   ChevronRight,
   ClipboardPaste,
   Layers,
+  Pin,
+  PinOff,
   RotateCcw,
   Scale,
   Trash2,
@@ -23,12 +25,20 @@ import {
   ItemCategoryMeta,
   ManualStatMappings,
   ModDatabase,
+  SavedPreset,
   SelectedUniqueStatConfig,
   ThresholdSettings,
   UniqueItemRecord,
   UniqueRollDirection,
   VmaxOverrides,
 } from '../types/poe2';
+import {
+  CandidateVsEquippedComparison,
+  compareCandidateAgainstEquipped,
+  evaluatePinnedItemAgainstPreset,
+  isPresetPinnable,
+  isUniqueSavedPreset,
+} from '../utils/equippedEvaluator';
 import { HolisticCalculationResult } from '../utils/holisticEngine';
 import { getCountGroupStyle } from '../utils/modConstraintMode';
 import { parseLocaleDecimal } from '../utils/numberInput';
@@ -52,7 +62,7 @@ import {
   parsePastedUniqueItem,
 } from '../utils/uniqueClipboardParser';
 import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
-import { buildUniqueNameIndex } from '../utils/uniqueParser';
+import { buildUniqueNameIndex, normalizeUniqueNameKey } from '../utils/uniqueParser';
 import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
 import {
   canSimulateEquipment,
@@ -85,9 +95,27 @@ interface PasteItemModalProps {
   activeUnique?: UniqueItemRecord | null;
   activeUniqueSelectedStats?: SelectedUniqueStatConfig[];
   activeUniqueDeltaCalc?: UniqueDeltaCalculationResult | null;
+  presets?: SavedPreset[];
+  activePresetId?: string | null;
+  preselectedPinPresetId?: string | null;
+  onPinItemToPreset?: (presetId: string, rawText: string | null) => void;
   onClose: () => void;
   onApplyLoadPlan: (plan: ItemLoadPlan, parsed: ParsedPoe2Item) => void;
   onApplyUniqueLoadPlan?: (plan: UniqueLoadPlan) => void;
+}
+
+function extractQuickItemNameFromRaw(rawText: string): string {
+  const lines = rawText
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && l !== '--------');
+  const rarityIdx = lines.findIndex((l) => /^Rarity\s*:/i.test(l));
+  if (rarityIdx >= 0 && lines[rarityIdx + 1]) {
+    return lines[rarityIdx + 1];
+  }
+  const nonClass = lines.find((l) => !/^Item\s+Class\s*:/i.test(l));
+  return nonClass || 'Pinned Item';
 }
 
 const REASON_BADGE_STYLES: Record<IgnoredLineReason, { label: string; className: string }> = {
@@ -131,6 +159,10 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   activeUnique = null,
   activeUniqueSelectedStats = [],
   activeUniqueDeltaCalc = null,
+  presets = [],
+  activePresetId = null,
+  preselectedPinPresetId = null,
+  onPinItemToPreset,
   onClose,
   onApplyLoadPlan,
   onApplyUniqueLoadPlan,
@@ -139,6 +171,10 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
   const [activeTab, setActiveTab] = useState<'evaluate' | 'load'>('evaluate');
   const [clipboardError, setClipboardError] = useState<string | null>(null);
   const [ignoredDrawerOpen, setIgnoredDrawerOpen] = useState(false);
+
+  // Pin as Equipped & VS Equipped comparison state
+  const [selectedPinPresetId, setSelectedPinPresetId] = useState<string>('');
+  const [compareIncludeRunes, setCompareIncludeRunes] = useState(false);
 
   // Tab 2 options (Rare)
   const [setBaseType, setSetBaseType] = useState(true);
@@ -165,6 +201,11 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const pinnablePresets = useMemo(
+    () => presets.filter(isPresetPinnable),
+    [presets]
+  );
+
   // Sync modal open state & initial clipboard text
   useEffect(() => {
     if (!isOpen) return;
@@ -172,6 +213,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     setClipboardError(null);
     setIgnoredDrawerOpen(false);
     setActiveTab('evaluate');
+    setCompareIncludeRunes(false);
     setSetBaseType(true);
     setGroupResistancesIntoPseudo(true);
     setIncludeMinSockets(false);
@@ -183,13 +225,26 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     setUniqueLoadOverrides({});
     setUniqueUpgradeOffset(5);
     setUniqueCustomTargetInput('');
+
+    // Initialize default pin target preset
+    const preferredId =
+      (preselectedPinPresetId && pinnablePresets.some((p) => p.id === preselectedPinPresetId)
+        ? preselectedPinPresetId
+        : null) ??
+      (activePresetId && pinnablePresets.some((p) => p.id === activePresetId)
+        ? activePresetId
+        : null) ??
+      pinnablePresets[0]?.id ??
+      '';
+    setSelectedPinPresetId(preferredId);
+
     if (!initialText) {
       window.setTimeout(() => {
         textareaRef.current?.focus();
       }, 30);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, initialText]);
+  }, [isOpen, initialText, preselectedPinPresetId, activePresetId]);
 
   // Escape key closes modal
   useEffect(() => {
@@ -353,6 +408,132 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
     loadRowOverrides,
   ]);
 
+  // Keep selectedPinPresetId smart-matched when no active/preselected preset is set and user pastes an item
+  const orderedPinPresets = useMemo(() => {
+    const isUniquePaste = parsedUnique.isUnique;
+    const pasteCat = isUniquePaste ? parsedUnique.categoryId : parsed.categoryId;
+    const pasteUniqueKey = isUniquePaste ? normalizeUniqueNameKey(parsedUnique.itemName) : '';
+
+    const rank = (p: SavedPreset): number => {
+      if (preselectedPinPresetId && p.id === preselectedPinPresetId) return 0;
+      if (activePresetId && p.id === activePresetId) return 1;
+      const pIsUnique = isUniqueSavedPreset(p);
+      if (isUniquePaste && pIsUnique) {
+        if (
+          pasteUniqueKey &&
+          normalizeUniqueNameKey(p.uniqueConfig?.uniqueName ?? '') === pasteUniqueKey
+        ) {
+          return 2;
+        }
+        if (pasteCat && p.categoryId === pasteCat) return 3;
+        return 4;
+      }
+      if (!isUniquePaste && !pIsUnique) {
+        if (pasteCat && p.categoryId === pasteCat) return 2;
+        return 3;
+      }
+      return 5;
+    };
+
+    return [...pinnablePresets].sort((a, b) => rank(a) - rank(b));
+  }, [
+    pinnablePresets,
+    parsedUnique.isUnique,
+    parsedUnique.categoryId,
+    parsedUnique.itemName,
+    parsed.categoryId,
+    preselectedPinPresetId,
+    activePresetId,
+  ]);
+
+  const effectivePinPreset = useMemo(() => {
+    if (selectedPinPresetId) {
+      const found = pinnablePresets.find((p) => p.id === selectedPinPresetId);
+      if (found) return found;
+    }
+    return orderedPinPresets[0] ?? null;
+  }, [selectedPinPresetId, pinnablePresets, orderedPinPresets]);
+
+  const activeSavedPreset = useMemo(
+    () => (activePresetId ? pinnablePresets.find((p) => p.id === activePresetId) ?? null : null),
+    [activePresetId, pinnablePresets]
+  );
+
+  // Preset whose pinned item we can inspect quickly when textarea is empty
+  const inspectablePinnedPreset = useMemo(() => {
+    if (activeSavedPreset?.pinnedItem) return activeSavedPreset;
+    if (effectivePinPreset?.pinnedItem) return effectivePinPreset;
+    return null;
+  }, [activeSavedPreset, effectivePinPreset]);
+
+  const isCurrentPasteSameAsPinned = useMemo(() => {
+    const trimmed = rawText.trim();
+    if (!trimmed || !effectivePinPreset?.pinnedItem) return false;
+    return effectivePinPreset.pinnedItem.rawText.trim() === trimmed;
+  }, [rawText, effectivePinPreset]);
+
+  // Preset to compare candidate against (active saved preset if pinned & compatible, else selected pin target preset)
+  const comparisonTargetPreset = useMemo(() => {
+    const isUniquePaste = parsedUnique.isUnique;
+    const isCompatible = (p: SavedPreset | null): p is SavedPreset => {
+      if (!p || !p.pinnedItem) return false;
+      const pIsUnique = isUniqueSavedPreset(p);
+      return isUniquePaste ? pIsUnique : !pIsUnique;
+    };
+    if (isCompatible(effectivePinPreset)) return effectivePinPreset;
+    if (isCompatible(activeSavedPreset)) return activeSavedPreset;
+    return null;
+  }, [parsedUnique.isUnique, effectivePinPreset, activeSavedPreset]);
+
+  const isSameAsComparisonPinned = useMemo(() => {
+    const trimmed = rawText.trim();
+    if (!trimmed || !comparisonTargetPreset?.pinnedItem) return false;
+    return comparisonTargetPreset.pinnedItem.rawText.trim() === trimmed;
+  }, [rawText, comparisonTargetPreset]);
+
+  const vsEquippedComparison: CandidateVsEquippedComparison | null = useMemo(() => {
+    const trimmed = rawText.trim();
+    if (!trimmed || !comparisonTargetPreset?.pinnedItem || isSameAsComparisonPinned) {
+      return null;
+    }
+    if (!parsedUnique.isUnique && !parsed.isValid) return null;
+
+    const evalOpts = {
+      includeSocketedRunes: compareIncludeRunes,
+      customMods,
+      manualMappings,
+      vmaxOverrides,
+      uniqueNameIndex: effectiveUniqueNameIndex,
+    };
+
+    const equippedEval = evaluatePinnedItemAgainstPreset(
+      comparisonTargetPreset.pinnedItem.rawText,
+      comparisonTargetPreset,
+      database,
+      evalOpts
+    );
+    const candidateEval = evaluatePinnedItemAgainstPreset(
+      rawText,
+      comparisonTargetPreset,
+      database,
+      evalOpts
+    );
+
+    return compareCandidateAgainstEquipped(candidateEval, equippedEval);
+  }, [
+    rawText,
+    comparisonTargetPreset,
+    isSameAsComparisonPinned,
+    parsedUnique.isUnique,
+    parsed.isValid,
+    compareIncludeRunes,
+    customMods,
+    manualMappings,
+    vmaxOverrides,
+    effectiveUniqueNameIndex,
+    database,
+  ]);
+
   if (!isOpen) return null;
 
   const formatMultInput = (val: number): string => {
@@ -508,7 +689,20 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                 PoE 2 Item Text (<span className="font-mono text-[#e0b455]">Ctrl+C</span>,{' '}
                 <span className="font-mono text-[#e0b455]">Ctrl+Alt+C</span>, or raw PoE 2 Trade Unique text)
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {!rawText.trim() && inspectablePinnedPreset?.pinnedItem && (
+                  <button
+                    type="button"
+                    data-testid="paste-inspect-pinned-btn"
+                    onClick={() => handleUpdateRawText(inspectablePinnedPreset.pinnedItem!.rawText)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium bg-[#1f1b11] border border-[#785e24] text-[#f2d08b] hover:border-[#c89b3c] hover:bg-[#2a2415] transition-colors cursor-pointer"
+                  >
+                    <Pin className="w-3 h-3 text-[#d4a53d]" />
+                    <span className="truncate max-w-[200px]">
+                      Inspect Pinned ({extractQuickItemNameFromRaw(inspectablePinnedPreset.pinnedItem.rawText)})
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleReadClipboard()}
@@ -551,35 +745,221 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
             )}
           </div>
 
-          {/* Parsed Item Summary & Tabs (Unique OR Rare) */}
-          {parsedUnique.isUnique && uniqueEvaluation ? (
-            <UniquePasteView
-              parsed={parsedUnique}
-              evaluation={uniqueEvaluation}
-              loadPlan={uniqueLoadPlan}
-              activeTab={activeTab}
-              onTabChange={setActiveTab}
-              loadOverrides={uniqueLoadOverrides}
-              onToggleLoadStat={handleToggleUniqueLoadStat}
-              onChangeLoadMult={handleChangeUniqueLoadMult}
-              onToggleLoadDirection={handleToggleUniqueLoadDirection}
-              onResetLoadOverrides={() => setUniqueLoadOverrides({})}
-              upgradeOffset={uniqueUpgradeOffset}
-              targetPctInput={
-                uniqueUpgradeOffset !== null
-                  ? String(effectiveUniqueTargetPct)
-                  : uniqueCustomTargetInput
+          {/* Shared Pin Controls Bar & VS Equipped Strip builders */}
+          {(() => {
+            const renderPinControlsBar = () => {
+              if (!onPinItemToPreset) return null;
+              if (pinnablePresets.length === 0) {
+                return (
+                  <div
+                    data-testid="pin-controls-empty"
+                    className="rounded-md border border-[#252532] bg-[#101016] px-3 py-1.5 flex items-center gap-2 text-[11px] text-[#85827a]"
+                  >
+                    <Pin className="w-3.5 h-3.5 text-[#6b6860] shrink-0" />
+                    <span>Save a Rare or Unique preset in the sidebar to pin this item as equipped.</span>
+                  </div>
+                );
               }
-              onSelectUpgradeOffset={handleSelectUniqueUpgradeOffset}
-              onChangeTargetPctInput={handleChangeUniqueTargetInput}
-            />
-          ) : parsed.isValid ? (
-            <div className="space-y-4">
-              {/* Compact Parsed Item Identity Strip */}
-              <div
-                data-testid="parsed-item-header"
-                className="rounded-md border border-[#2c2c38] bg-[#101016] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-              >
+              const target = effectivePinPreset;
+              const pinnedName = target?.pinnedItem
+                ? extractQuickItemNameFromRaw(target.pinnedItem.rawText)
+                : null;
+              return (
+                <div
+                  data-testid="pin-controls-bar"
+                  className="rounded-md border border-[#2c2c39] bg-[#121219] px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <Pin className="w-3.5 h-3.5 text-[#c89b3c] shrink-0" />
+                    <label
+                      htmlFor="pin-target-preset-select"
+                      className="text-[11px] font-medium text-[#a8a49a] shrink-0"
+                    >
+                      Equipped Slot:
+                    </label>
+                    <select
+                      id="pin-target-preset-select"
+                      data-testid="pin-target-preset-select"
+                      value={target?.id ?? ''}
+                      onChange={(e) => setSelectedPinPresetId(e.target.value)}
+                      className="max-w-[230px] px-2 py-1 rounded bg-[#0c0c10] border border-[#323242] text-xs text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none cursor-pointer"
+                    >
+                      {orderedPinPresets.map((p) => {
+                        const existingName = p.pinnedItem
+                          ? extractQuickItemNameFromRaw(p.pinnedItem.rawText)
+                          : null;
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                            {existingName ? ` (Pinned: ${existingName})` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {pinnedName && !isCurrentPasteSameAsPinned && (
+                      <span
+                        data-testid="pin-currently-pinned-hint"
+                        className="text-[11px] text-[#8f8c84] truncate max-w-[200px]"
+                        title={`Currently pinned: ${pinnedName}`}
+                      >
+                        Currently pinned: <span className="text-[#d6d3ca] font-medium">{pinnedName}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {target && isCurrentPasteSameAsPinned ? (
+                      <>
+                        <span
+                          data-testid="pin-status-pinned-badge"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-[#0f2920] border border-[#1d6b4f] text-[#6ee7b7]"
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Pinned</span>
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="pin-unpin-btn"
+                          onClick={() => onPinItemToPreset(target.id, null)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-[#1b1518] border border-[#4a262c] text-[#fca5a5] hover:bg-[#2a181c] transition-colors cursor-pointer"
+                        >
+                          <PinOff className="w-3 h-3" />
+                          <span>Unpin</span>
+                        </button>
+                      </>
+                    ) : target ? (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="pin-item-btn"
+                          onClick={() => onPinItemToPreset(target.id, rawText)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] transition-colors cursor-pointer"
+                        >
+                          <Pin className="w-3 h-3" />
+                          <span>{target.pinnedItem ? 'Replace Pinned' : 'Pin as Equipped'}</span>
+                        </button>
+                        {target.pinnedItem && (
+                          <button
+                            type="button"
+                            data-testid="pin-unpin-btn"
+                            onClick={() => onPinItemToPreset(target.id, null)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-[#181822] border border-[#323242] text-[#a8a49a] hover:text-[#fca5a5] hover:border-[#5e2a31] transition-colors cursor-pointer"
+                            title="Unpin currently equipped item"
+                          >
+                            <PinOff className="w-3 h-3" />
+                            <span>Unpin</span>
+                          </button>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            };
+
+            const renderVsEquippedStrip = () => {
+              if (!vsEquippedComparison) return null;
+              const wPts = vsEquippedComparison.weightedScoreDelta;
+              const wPct = vsEquippedComparison.weightedPctDelta;
+              const hVal = vsEquippedComparison.holisticValueDelta;
+              const hPct = vsEquippedComparison.holisticPctDelta;
+              const deltaTone = (v: number | null) => {
+                if (v === null || Math.abs(v) < 0.05) return 'text-[#a8a49a]';
+                return v > 0 ? 'text-[#34d399]' : 'text-[#f87171]';
+              };
+              const fmtSigned = (v: number) => `${v > 0 ? '+' : ''}${formatNumberCompact(v)}`;
+
+              return (
+                <div
+                  data-testid="vs-equipped-strip"
+                  className="rounded-md border border-[#3d3420] bg-[#16140f] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+                >
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#e0b455]">
+                      <Pin className="w-3 h-3" />
+                      <span>VS EQUIPPED</span>
+                      <span className="normal-case tracking-normal text-[#d8d5cc] font-medium">
+                        ({vsEquippedComparison.equippedName})
+                      </span>
+                    </span>
+
+                    {wPts !== null && (
+                      <span
+                        data-testid="vs-equipped-wsum-delta"
+                        className="inline-flex items-center gap-1 font-mono tabular-nums text-[11.5px]"
+                      >
+                        <span className="text-[#8f8c84]">W.Sum:</span>
+                        <span className={`font-semibold ${deltaTone(wPct ?? wPts)}`}>
+                          {fmtSigned(wPts)} pts
+                          {wPct !== null ? ` (${fmtSigned(wPct)}%)` : ''}
+                        </span>
+                      </span>
+                    )}
+
+                    {hVal !== null && vsEquippedComparison.holisticLabel && (
+                      <span
+                        data-testid="vs-equipped-holistic-delta"
+                        className="inline-flex items-center gap-1 font-mono tabular-nums text-[11.5px]"
+                      >
+                        <span className="text-[#8f8c84]">Holistic:</span>
+                        <span className={`font-semibold ${deltaTone(hVal)}`}>
+                          {fmtSigned(hVal)} {vsEquippedComparison.holisticLabel}
+                          {hPct !== null ? ` (${fmtSigned(hPct)}%)` : ''}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {vsEquippedComparison.hasAnyRunes && (
+                    <button
+                      type="button"
+                      data-testid="vs-equipped-include-runes-toggle"
+                      onClick={() => setCompareIncludeRunes((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10.5px] font-medium transition-colors cursor-pointer ${
+                        compareIncludeRunes
+                          ? 'bg-[#1a2638] border-[#3b6ca8] text-[#93c5fd]'
+                          : 'bg-[#14141c] border-[#2e2e3d] text-[#9c9990] hover:text-[#ecebe6]'
+                      }`}
+                      title="Toggle whether socketed runes on equipped/candidate items are included in the comparison"
+                    >
+                      <span>{compareIncludeRunes ? 'Include Runes: ON' : 'Include Runes: OFF'}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            };
+
+            return parsedUnique.isUnique && uniqueEvaluation ? (
+              <UniquePasteView
+                parsed={parsedUnique}
+                evaluation={uniqueEvaluation}
+                loadPlan={uniqueLoadPlan}
+                activeTab={activeTab}
+                onTabChange={setActiveTab}
+                loadOverrides={uniqueLoadOverrides}
+                onToggleLoadStat={handleToggleUniqueLoadStat}
+                onChangeLoadMult={handleChangeUniqueLoadMult}
+                onToggleLoadDirection={handleToggleUniqueLoadDirection}
+                onResetLoadOverrides={() => setUniqueLoadOverrides({})}
+                upgradeOffset={uniqueUpgradeOffset}
+                targetPctInput={
+                  uniqueUpgradeOffset !== null
+                    ? String(effectiveUniqueTargetPct)
+                    : uniqueCustomTargetInput
+                }
+                onSelectUpgradeOffset={handleSelectUniqueUpgradeOffset}
+                onChangeTargetPctInput={handleChangeUniqueTargetInput}
+                pinBarSlot={renderPinControlsBar()}
+                vsEquippedSlot={renderVsEquippedStrip()}
+                vsEquipped={vsEquippedComparison}
+              />
+            ) : parsed.isValid ? (
+              <div className="space-y-4">
+                {/* Compact Parsed Item Identity Strip */}
+                <div
+                  data-testid="parsed-item-header"
+                  className="rounded-md border border-[#2c2c38] bg-[#101016] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0">
                   <span className={`font-semibold ${rarityColor}`}>{parsed.itemName}</span>
                   {parsed.baseType && parsed.baseType !== parsed.itemName && (
@@ -623,6 +1003,9 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Pin as Equipped Controls Bar */}
+              {renderPinControlsBar()}
 
               {/* Two-Tab Mode Switcher */}
               <div
@@ -934,6 +1317,9 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                         </div>
                       )}
 
+                      {/* Live VS EQUIPPED Comparison Strip */}
+                      {renderVsEquippedStrip()}
+
                       {/* Per-Mod Breakdown Table (Interactive What-If) */}
                       {evaluation.rows.length > 0 && (
                       <div className="rounded-md border border-[#272733] bg-[#0f0f15] overflow-hidden">
@@ -961,6 +1347,14 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                               </th>
                               <th className="py-2 px-2 font-medium text-right w-20">Mult</th>
                               <th className="py-2 px-2.5 font-medium text-right">Item Roll</th>
+                              {vsEquippedComparison && (
+                                <th
+                                  data-testid="eval-vs-equipped-col-header"
+                                  className="py-2 px-2 font-medium text-right whitespace-nowrap"
+                                >
+                                  vs Equipped
+                                </th>
+                              )}
                               <th className="py-2 px-2.5 font-medium text-right">Points</th>
                               <th className="py-2 px-2.5 font-medium text-center">Rule</th>
                             </tr>
@@ -1051,6 +1445,33 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                   >
                                     {row.rolledDisplay}
                                   </td>
+                                  {vsEquippedComparison && (() => {
+                                    const diff = vsEquippedComparison.perModDiffByModId.get(row.mod.id);
+                                    return (
+                                      <td
+                                        data-testid={`eval-vs-diff-${row.mod.id}`}
+                                        className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap text-[11px]"
+                                      >
+                                        {!diff || diff.status === 'none' ? (
+                                          <span className="text-[#55534e]">—</span>
+                                        ) : diff.status === 'new' ? (
+                                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#0f2b22] border border-[#1f6b50] text-[#34d399]">
+                                            NEW
+                                          </span>
+                                        ) : diff.status === 'lost' ? (
+                                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2b1418] border border-[#7a2932] text-[#fda4af]">
+                                            LOST
+                                          </span>
+                                        ) : diff.status === 'same' ? (
+                                          <span className="text-[#78756e]">0</span>
+                                        ) : diff.status === 'up' ? (
+                                          <span className="text-[#34d399] font-semibold">{diff.label}</span>
+                                        ) : (
+                                          <span className="text-[#f87171] font-semibold">{diff.label}</span>
+                                        )}
+                                      </td>
+                                    );
+                                  })()}
                                   <td
                                     className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold ${
                                       row.checked && isNotRow
@@ -1562,7 +1983,8 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
               Could not recognize a Path of Exile 2 item or Unique name. Copy an item in-game with{' '}
               <span className="font-mono">Ctrl+C</span> / <span className="font-mono">Ctrl+Alt+C</span>, or paste highlighted text from the PoE 2 Trade website for any known Unique.
             </div>
-          ) : null}
+          ) : null;
+          })()}
         </div>
 
         {/* Footer */}

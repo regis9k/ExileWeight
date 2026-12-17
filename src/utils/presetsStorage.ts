@@ -429,6 +429,19 @@ export function normalizeSavedMetaConfig(
   };
 }
 
+function normalizePinnedItem(
+  raw: SavedPreset['pinnedItem']
+): SavedPreset['pinnedItem'] {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rawText = typeof raw.rawText === 'string' ? raw.rawText.trim() : '';
+  if (!rawText) return undefined;
+  const pinnedAt =
+    typeof raw.pinnedAt === 'number' && Number.isFinite(raw.pinnedAt) && raw.pinnedAt > 0
+      ? Math.floor(raw.pinnedAt)
+      : Date.now();
+  return { rawText, pinnedAt };
+}
+
 function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number): SavedPreset {
   const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
   const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
@@ -437,6 +450,7 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
 
   const isMeta = (preset.presetType === 'meta' || preset.itemMode === 'meta') && Boolean(cleanMeta);
   const isUnique = !isMeta && preset.itemMode === 'unique' && Boolean(cleanUnique);
+  const cleanPinned = isMeta ? undefined : normalizePinnedItem(preset.pinnedItem);
 
   const modeFields: Pick<SavedPreset, 'presetType' | 'itemMode' | 'uniqueConfig' | 'metaConfig'> =
     isMeta
@@ -460,8 +474,10 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
             metaConfig: undefined,
           };
 
+  const { pinnedItem: _discardRawPinned, ...presetWithoutPinned } = preset;
+
   return {
-    ...preset,
+    ...presetWithoutPinned,
     note: normalizePresetNote(preset.note),
     baseType: typeof preset.baseType === 'string' ? preset.baseType.trim() : '',
     order:
@@ -472,6 +488,7 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
     ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
     ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
     ...modeFields,
+    ...(cleanPinned ? { pinnedItem: cleanPinned } : {}),
     filters: normalizeQuickTradeFilters(preset.filters),
   };
 }

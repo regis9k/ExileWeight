@@ -225,7 +225,13 @@ import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
 import { BaseTypeDropdown } from './components/BaseTypeDropdown';
 import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
+import { EquippedOverviewModal } from './components/EquippedOverviewModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import {
+  PinnedItemEvaluation,
+  evaluatePinnedItemAgainstPreset,
+  isPresetPinnable,
+} from './utils/equippedEvaluator';
 import { HolisticTargetBar } from './components/HolisticTargetBar';
 import { ImportBackupModal } from './components/ImportBackupModal';
 import { MetaPresetSidebar } from './components/MetaPresetSidebar';
@@ -433,6 +439,11 @@ export default function App() {
   const [bulkPasteModalOpen, setBulkPasteModalOpen] = useState(false);
   const [pasteItemModalOpen, setPasteItemModalOpen] = useState(false);
   const [pasteItemInitialText, setPasteItemInitialText] = useState('');
+  const [pastePreselectedPinPresetId, setPastePreselectedPinPresetId] = useState<string | null>(
+    null
+  );
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [equippedOverviewOpen, setEquippedOverviewOpen] = useState(false);
   const [metaTextModalOpen, setMetaTextModalOpen] = useState(false);
   const [mappingMod, setMappingMod] = useState<ModDefinition | null>(null);
   const [pendingImportBackup, setPendingImportBackup] = useState<BackupPayload | null>(null);
@@ -1934,6 +1945,25 @@ export default function App() {
     return buildTradeUrl(activeLeagueName, tradePayload);
   }, [activeLeagueName, tradePayload]);
 
+  // Pre-evaluate pinned items on saved presets ONLY when presets/DB/mappings change (ZERO impact on affix click latency!)
+  const pinnedEvaluationsByPresetId = useMemo(() => {
+    const map = new Map<string, PinnedItemEvaluation>();
+    for (const preset of presets) {
+      if (!isPresetPinnable(preset) || !preset.pinnedItem?.rawText) continue;
+      map.set(
+        preset.id,
+        evaluatePinnedItemAgainstPreset(preset.pinnedItem.rawText, preset, database, {
+          includeSocketedRunes: false,
+          customMods,
+          manualMappings,
+          vmaxOverrides,
+          uniqueNameIndex,
+        })
+      );
+    }
+    return map;
+  }, [presets, database, customMods, manualMappings, vmaxOverrides, uniqueNameIndex]);
+
   const activeMappedCount =
     itemMode === 'unique'
       ? selectedUnique
@@ -3196,6 +3226,9 @@ export default function App() {
           };
     if (isSavingMeta) {
       setActiveMetaPresetName(name);
+      setActivePresetId(null);
+    } else {
+      setActivePresetId(newPreset.id);
     }
     setPresets((prev) => {
       const existingInFolder = getPresetsInFolder(folderId, prev, folders);
@@ -3213,6 +3246,7 @@ export default function App() {
 
   const handleLoadPreset = (preset: SavedPreset) => {
     if ((preset.presetType === 'meta' || preset.itemMode === 'meta') && preset.metaConfig) {
+      setActivePresetId(null);
       handleEditSavedMetaPreset(preset);
       return;
     }
@@ -3266,6 +3300,7 @@ export default function App() {
       if (hydrated.warningMessage) {
         showHydrationWarningToast(hydrated.warningMessage);
       }
+      setActivePresetId(preset.id);
       setSharedSetupBannerVisible(false);
       if (typeof window !== 'undefined' && window.innerWidth < 1024) {
         setSidebarOpen(false);
@@ -3336,6 +3371,7 @@ export default function App() {
     if (hydratedRare.warningMessage) {
       showHydrationWarningToast(hydratedRare.warningMessage);
     }
+    setActivePresetId(preset.id);
     setSearchQuery('');
     setSharedSetupBannerVisible(false);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -3418,6 +3454,7 @@ export default function App() {
                 threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
                 filters: { ...quickFilters },
                 holisticTarget: undefined,
+                pinnedItem: undefined,
                 tradeUrl: '',
               }
             : isSavingUnique
@@ -3475,11 +3512,43 @@ export default function App() {
     });
     if (isSavingMeta) {
       setActiveMetaPresetName(trimmed);
+      setActivePresetId(null);
+    } else {
+      setActivePresetId(presetId);
     }
     if (folderId) {
       setFolders((prev) => expandFolderAndAncestors(prev, folderId));
     }
     showSidebarToast('success', `Updated "${trimmed}" with current setup.`);
+  };
+
+  const handlePinItemToPreset = (presetId: string, rawText: string | null) => {
+    const target = presets.find((p) => p.id === presetId);
+    if (!target || !isPresetPinnable(target)) return;
+    const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+    const now = new Date().toISOString();
+    setPresets((prev) =>
+      prev.map((p) => {
+        if (p.id !== presetId) return p;
+        const { pinnedItem: _prevPinned, ...rest } = p;
+        return trimmed
+          ? {
+              ...rest,
+              updatedAt: now,
+              pinnedItem: { rawText: trimmed, pinnedAt: Date.now() },
+            }
+          : {
+              ...rest,
+              updatedAt: now,
+            };
+      })
+    );
+    showSidebarToast(
+      'success',
+      trimmed
+        ? `Pinned equipped item to "${target.name}".`
+        : `Unpinned equipped item from "${target.name}".`
+    );
   };
 
   const handleOpenOverwritePresetModal = (presetId: string) => {
@@ -3510,6 +3579,7 @@ export default function App() {
 
   const handleDeletePreset = (presetId: string) => {
     setPresets((prev) => prev.filter((p) => p.id !== presetId));
+    setActivePresetId((prev) => (prev === presetId ? null : prev));
   };
 
   const handleCopyTradeLink = async () => {
@@ -3915,6 +3985,8 @@ export default function App() {
           categories={database.categories}
           activeLeague={quickFilters.league}
           activeRareCategoryLabel={activeCategory.label}
+          activePresetId={activePresetId}
+          pinnedEvaluationsByPresetId={pinnedEvaluationsByPresetId}
           backupStatus={backupStatus}
           onCloseMobile={() => setSidebarOpen(false)}
           onCollapseDesktop={() => setSidebarOpen(false)}
@@ -3932,6 +4004,13 @@ export default function App() {
           onDuplicatePreset={handleDuplicatePreset}
           onDeletePreset={handleDeletePreset}
           onOpenSavePreset={() => setPresetModalState({ mode: 'create' })}
+          onOpenEquippedOverview={() => setEquippedOverviewOpen(true)}
+          onInspectPinnedPreset={(preset) => {
+            if (!preset.pinnedItem?.rawText) return;
+            setPastePreselectedPinPresetId(preset.id);
+            setPasteItemInitialText(preset.pinnedItem.rawText);
+            setPasteItemModalOpen(true);
+          }}
           onExportBackup={handleExportBackup}
           onExportFolder={handleExportFolder}
           onImportBackup={handleImportBackup}
@@ -4917,9 +4996,52 @@ export default function App() {
           activeUnique={selectedUnique}
           activeUniqueSelectedStats={selectedUniqueStats}
           activeUniqueDeltaCalc={uniqueDeltaCalc}
-          onClose={() => setPasteItemModalOpen(false)}
+          presets={presets}
+          activePresetId={activePresetId}
+          preselectedPinPresetId={pastePreselectedPinPresetId}
+          onPinItemToPreset={handlePinItemToPreset}
+          onClose={() => {
+            setPasteItemModalOpen(false);
+            setPastePreselectedPinPresetId(null);
+          }}
           onApplyLoadPlan={handleApplyPastedItem}
           onApplyUniqueLoadPlan={handleApplyUniqueLoadPlan}
+        />
+      </ErrorBoundary>
+      <ErrorBoundary
+        variant="modal"
+        title="Equipped Overview Error"
+        onResetView={() => setEquippedOverviewOpen(false)}
+      >
+        <EquippedOverviewModal
+          isOpen={equippedOverviewOpen}
+          presets={presets}
+          folders={folders}
+          activePresetId={activePresetId}
+          activeLeague={activeLeagueName}
+          database={database}
+          customMods={customMods}
+          manualMappings={manualMappings}
+          vmaxOverrides={vmaxOverrides}
+          categorySlugOverrides={categorySlugOverrides}
+          uniqueNameIndex={uniqueNameIndex}
+          basePinnedEvaluations={pinnedEvaluationsByPresetId}
+          onClose={() => setEquippedOverviewOpen(false)}
+          onLoadPreset={handleLoadPreset}
+          onInspectPinnedItem={(preset) => {
+            if (!preset.pinnedItem?.rawText) return;
+            setEquippedOverviewOpen(false);
+            setPastePreselectedPinPresetId(preset.id);
+            setPasteItemInitialText(preset.pinnedItem.rawText);
+            setPasteItemModalOpen(true);
+          }}
+          onPasteAndPin={(preset) => {
+            setEquippedOverviewOpen(false);
+            setPastePreselectedPinPresetId(preset.id);
+            setPasteItemInitialText('');
+            setPasteItemModalOpen(true);
+          }}
+          onUnpinItem={(presetId) => handlePinItemToPreset(presetId, null)}
         />
       </ErrorBoundary>
       <ErrorBoundary

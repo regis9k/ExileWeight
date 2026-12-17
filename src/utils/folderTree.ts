@@ -728,8 +728,9 @@ export function duplicatePresetInList(
   const cloneId =
     newId ?? `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
+  const { pinnedItem: _omitPinned, ...sourceWithoutPinned } = source;
   const duplicated: SavedPreset = {
-    ...source,
+    ...sourceWithoutPinned,
     id: cloneId,
     name: cleanName,
     note: typeof source.note === 'string' ? source.note : '',
@@ -823,6 +824,7 @@ export function extractFolderSubtreeForExport(
       selectedMods: p.selectedMods.map((m) => ({ ...m })),
       ...(p.countGroupMins ? { countGroupMins: { ...p.countGroupMins } } : {}),
       ...(p.holisticTarget ? { holisticTarget: { ...p.holisticTarget } } : {}),
+      ...(p.pinnedItem ? { pinnedItem: { ...p.pinnedItem } } : {}),
       threshold: { ...p.threshold },
       filters: { ...p.filters },
     }));
