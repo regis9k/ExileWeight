@@ -9,7 +9,10 @@ import {
   AggregatedMetaModPool,
   normalizeMetaModDisplayText,
 } from './metaPresetEngine';
-import { INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS } from './pseudoResistances';
+import {
+  INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS,
+  INDIVIDUAL_ELE_RES_PSEUDO_KINDS,
+} from './pseudoResistances';
 
 export type MetaExportSectionCode =
   | 'PSEUDO'
@@ -904,10 +907,12 @@ export function parseMetaPresetTextImport(
     }
   }
 
-  // Enforce Total Attributes vs individual Total Str/Dex/Int mutual exclusion:
-  // If both are active after import, keep Total Attributes and drop individual attribute pseudos with an info warning.
+  // Enforce Total Attributes vs Str/Dex/Int AND Total Elemental Resistance vs Fire/Cold/Lightning mutual exclusion:
+  // If both are active after import, keep the aggregate pseudo and drop overlapping individual pseudos with an info warning.
   let hasTotalAttributes = false;
   const conflictingIndividualEntries: AggregatedMetaModEntry[] = [];
+  let hasTotalEleRes = false;
+  const conflictingIndividualEleResEntries: AggregatedMetaModEntry[] = [];
 
   for (const poolKey of nextByKey.keys()) {
     const entry = activePool.byPoolKey.get(poolKey);
@@ -916,6 +921,10 @@ export function parseMetaPresetTextImport(
       hasTotalAttributes = true;
     } else if (entry.pseudoKind && INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS.has(entry.pseudoKind)) {
       conflictingIndividualEntries.push(entry);
+    } else if (entry.pseudoKind === 'total_ele_res') {
+      hasTotalEleRes = true;
+    } else if (entry.pseudoKind && INDIVIDUAL_ELE_RES_PSEUDO_KINDS.has(entry.pseudoKind)) {
+      conflictingIndividualEleResEntries.push(entry);
     }
   }
 
@@ -932,6 +941,23 @@ export function parseMetaPresetTextImport(
       reason: `Skipped overlapping individual attribute pseudo(s) (${skippedNames.join(
         ', '
       )}) because +# Total Attributes is active.`,
+      severity: 'info',
+    });
+  }
+
+  if (hasTotalEleRes && conflictingIndividualEleResEntries.length > 0) {
+    const skippedNames: string[] = [];
+    for (const conflict of conflictingIndividualEleResEntries) {
+      nextByKey.delete(conflict.poolKey);
+      parsedIntentByKey.delete(conflict.poolKey);
+      skippedNames.push(conflict.text);
+    }
+    warnings.push({
+      lineNumber: 0,
+      rawText: skippedNames.join(', '),
+      reason: `Skipped overlapping individual elemental resistance pseudo(s) (${skippedNames.join(
+        ', '
+      )}) because +#% total Elemental Resistance is active.`,
       severity: 'info',
     });
   }

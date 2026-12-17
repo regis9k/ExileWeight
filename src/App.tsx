@@ -42,6 +42,7 @@ import {
   ModDefinition,
   PresetFolder,
   QuickTradeFilters,
+  ResistTunerProfile,
   SavedMetaPresetConfig,
   SavedPreset,
   SavedUniqueConfig,
@@ -137,10 +138,17 @@ import {
   buildPseudoModRequiredConstraint,
   expandPseudoModFilters,
   getActivePseudoCoverage,
-  getConflictingAttributePseudoKinds,
+  getConflictingPseudoKinds,
   isModCoveredByPseudo,
   resolvePseudoModStatIds,
 } from './utils/pseudoResistances';
+import {
+  RESIST_ELEMENTS,
+  ResistTunerResult,
+  applyResistTunerToSelectedMods,
+  loadResistTunerProfile,
+  saveResistTunerProfile,
+} from './utils/resistTuner';
 import {
   SharedSetupState,
   decodeSharedSetupFromHash,
@@ -246,6 +254,7 @@ import { ModListSections } from './components/ModListSections';
 import { PasteItemModal } from './components/PasteItemModal';
 import { PresetsSidebar } from './components/PresetsSidebar';
 import { PresetModalMode, SavePresetModal } from './components/SavePresetModal';
+import { ResistTunerModal } from './components/ResistTunerModal';
 import { ResolvedSelectedMod, SelectedModsStrip } from './components/SelectedModsStrip';
 import { StatIdMapperModal } from './components/StatIdMapperModal';
 import { TradeFiltersPanel } from './components/TradeFiltersPanel';
@@ -445,6 +454,10 @@ export default function App() {
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [equippedOverviewOpen, setEquippedOverviewOpen] = useState(false);
   const [metaTextModalOpen, setMetaTextModalOpen] = useState(false);
+  const [resistTunerProfile, setResistTunerProfile] = useState<ResistTunerProfile>(() =>
+    loadResistTunerProfile()
+  );
+  const [resistTunerModalOpen, setResistTunerModalOpen] = useState(false);
   const [mappingMod, setMappingMod] = useState<ModDefinition | null>(null);
   const [pendingImportBackup, setPendingImportBackup] = useState<BackupPayload | null>(null);
   const [welcomeModalOpen, setWelcomeModalOpen] = useState<boolean>(
@@ -885,6 +898,10 @@ export default function App() {
   useEffect(() => {
     saveCategorySlugOverrides(categorySlugOverrides);
   }, [categorySlugOverrides]);
+
+  useEffect(() => {
+    saveResistTunerProfile(resistTunerProfile);
+  }, [resistTunerProfile]);
 
   useEffect(() => {
     return subscribeStorageWarnings((msg) => {
@@ -2127,7 +2144,7 @@ export default function App() {
       }
       const targetMod = categoryModByIdRef.current.get(modId);
       const conflictingKinds = targetMod?.isPseudo
-        ? getConflictingAttributePseudoKinds(targetMod.pseudoKind)
+        ? getConflictingPseudoKinds(targetMod.pseudoKind)
         : [];
       const filteredPrev =
         conflictingKinds.length > 0
@@ -2165,7 +2182,7 @@ export default function App() {
       const targetMod = categoryModByIdRef.current.get(modId);
       const conflictingKinds =
         numeric > 0 && targetMod?.isPseudo
-          ? getConflictingAttributePseudoKinds(targetMod.pseudoKind)
+          ? getConflictingPseudoKinds(targetMod.pseudoKind)
           : [];
       const filteredPrev =
         conflictingKinds.length > 0
@@ -2513,7 +2530,7 @@ export default function App() {
       const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
       if (!entry) return prev;
       const conflictingKinds = entry.isPseudo
-        ? getConflictingAttributePseudoKinds(entry.pseudoKind)
+        ? getConflictingPseudoKinds(entry.pseudoKind)
         : [];
       const filteredPrev =
         conflictingKinds.length > 0
@@ -2555,7 +2572,7 @@ export default function App() {
       if (!entry) return prev;
       const conflictingKinds =
         numeric > 0 && entry.isPseudo
-          ? getConflictingAttributePseudoKinds(entry.pseudoKind)
+          ? getConflictingPseudoKinds(entry.pseudoKind)
           : [];
       const filteredPrev =
         conflictingKinds.length > 0
@@ -2591,7 +2608,7 @@ export default function App() {
         const entry = aggregatedMetaPoolRef.current?.byPoolKey.get(poolKey);
         const conflictingKinds =
           nextMode === 'weighted' && entry?.isPseudo
-            ? getConflictingAttributePseudoKinds(entry.pseudoKind)
+            ? getConflictingPseudoKinds(entry.pseudoKind)
             : [];
         return prev
           .filter((m) => {
@@ -3714,7 +3731,8 @@ export default function App() {
       manualMappings,
       customMods,
       vmaxOverrides,
-      categorySlugOverrides
+      categorySlugOverrides,
+      resistTunerProfile
     );
     triggerJsonDownload(
       payload,
@@ -3758,6 +3776,9 @@ export default function App() {
     if (imported.categorySlugOverrides) {
       setCategorySlugOverrides(imported.categorySlugOverrides);
     }
+    if (imported.resistTunerProfile) {
+      setResistTunerProfile(imported.resistTunerProfile);
+    }
     const customCount = imported.customMods?.length ?? 0;
     const overrideCount = Object.keys(imported.vmaxOverrides ?? {}).length;
     const extras = [
@@ -3799,6 +3820,7 @@ export default function App() {
         customMods,
         vmaxOverrides,
         categorySlugOverrides,
+        resistTunerProfile,
       },
       pendingImportBackup
     );
@@ -3808,6 +3830,9 @@ export default function App() {
     setCustomMods(merged.customMods);
     setVmaxOverrides(merged.vmaxOverrides);
     setCategorySlugOverrides(merged.categorySlugOverrides);
+    if (merged.resistTunerProfile) {
+      setResistTunerProfile(merged.resistTunerProfile);
+    }
     setPendingImportBackup(null);
     showSidebarToast(
       'success',
@@ -4679,6 +4704,13 @@ export default function App() {
                     holisticLocalModIds={holisticResult.isActive ? holisticResult.localModIds : undefined}
                     pseudoCoveredModIds={activePseudoCoverage.coveredModIds}
                     redundantPseudoCoveredCount={activePseudoCoverage.redundantCheckedWeightedModIds.length}
+                    hasActiveResistDeficits={RESIST_ELEMENTS.some(
+                      (el) =>
+                        (resistTunerProfile.inputMode === 'manual'
+                          ? resistTunerProfile.manualWithoutSlot[el]
+                          : resistTunerProfile.sheetResists[el]) < resistTunerProfile.caps[el]
+                    )}
+                    onOpenResistTuner={() => setResistTunerModalOpen(true)}
                     onUncheckPseudoCoveredMods={() => {
                       const toRemove = new Set(activePseudoCoverage.redundantCheckedWeightedModIds);
                       setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
@@ -5056,6 +5088,44 @@ export default function App() {
           selectedMods={metaSelectedMods}
           aiContext={metaAiPromptContext}
           onApplyImport={handleApplyMetaTextImport}
+        />
+      </ErrorBoundary>
+      <ErrorBoundary
+        variant="modal"
+        title="Resist Tuner Modal Error"
+        onResetView={() => setResistTunerModalOpen(false)}
+      >
+        <ResistTunerModal
+          isOpen={resistTunerModalOpen}
+          profile={resistTunerProfile}
+          pinnedRawText={(() => {
+            if (!activePresetId) return null;
+            const activePreset = presets.find((p) => p.id === activePresetId);
+            if (!activePreset || activePreset.categoryId !== activeCategory.id) return null;
+            return activePreset.pinnedItem?.rawText ?? null;
+          })()}
+          categoryLabel={activeCategory.label}
+          categoryMods={categoryMods}
+          maxIlvl={maxIlvl}
+          database={database}
+          customMods={customMods}
+          onProfileChange={setResistTunerProfile}
+          onApply={(tunerResult: ResistTunerResult, nextProfile: ResistTunerProfile) => {
+            setResistTunerProfile(nextProfile);
+            const applied = applyResistTunerToSelectedMods({
+              selectedMods,
+              categoryMods,
+              pseudoMods,
+              tunerResult,
+            });
+            setSelectedMods(applied.nextSelectedMods);
+            setResistTunerModalOpen(false);
+            setShareToastMessage(applied.summaryToast);
+            window.setTimeout(() => {
+              setShareToastMessage((curr) => (curr === applied.summaryToast ? null : curr));
+            }, 4500);
+          }}
+          onClose={() => setResistTunerModalOpen(false)}
         />
       </ErrorBoundary>
     </div>

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ClipboardPaste, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, ClipboardPaste, Plus, SlidersHorizontal } from 'lucide-react';
 import {
   EssenceSourceMode,
   ManualStatMappings,
@@ -30,6 +30,8 @@ interface ModListSectionsProps {
   holisticLocalModIds?: Set<string>;
   pseudoCoveredModIds?: Set<string>;
   redundantPseudoCoveredCount?: number;
+  hasActiveResistDeficits?: boolean;
+  onOpenResistTuner?: () => void;
   onUncheckPseudoCoveredMods?: () => void;
   onToggleMod: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
@@ -58,6 +60,8 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   holisticLocalModIds,
   pseudoCoveredModIds,
   redundantPseudoCoveredCount = 0,
+  hasActiveResistDeficits = false,
+  onOpenResistTuner,
   onUncheckPseudoCoveredMods,
   onToggleMod,
   onMultiplierChange,
@@ -287,6 +291,28 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
               )}
             </button>
             <div className="flex items-center gap-2 shrink-0">
+              {onOpenResistTuner && (
+                <button
+                  type="button"
+                  data-testid="open-resist-tuner-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenResistTuner();
+                  }}
+                  title="Auto-calculate Fire, Cold, Lightning & Chaos resistance weights from your character resistances and caps"
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10.5px] font-medium bg-[#1a1814] border border-[#c89b3c]/50 text-[#f2d68a] hover:bg-[#c89b3c]/20 hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <SlidersHorizontal className="w-3 h-3 text-[#e0b455]" />
+                  <span>Resist Tuner</span>
+                  {hasActiveResistDeficits && (
+                    <span
+                      data-testid="resist-tuner-active-dot"
+                      className="w-1.5 h-1.5 rounded-full bg-[#e0b455]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              )}
               {redundantPseudoCoveredCount >= 1 && onUncheckPseudoCoveredMods && (
                 <button
                   type="button"

@@ -313,6 +313,12 @@ export function resolvePseudoReferenceMod(
   switch (pseudoKind) {
     case 'total_ele_res':
       return pickHighestVmax((t) => /^\+?#%\s+to\s+(?:fire|cold|lightning)\s+resistance$/i.test(t));
+    case 'total_fire_res':
+      return pickHighestVmax((t) => /^\+?#%\s+to\s+fire\s+resistance$/i.test(t));
+    case 'total_cold_res':
+      return pickHighestVmax((t) => /^\+?#%\s+to\s+cold\s+resistance$/i.test(t));
+    case 'total_lightning_res':
+      return pickHighestVmax((t) => /^\+?#%\s+to\s+lightning\s+resistance$/i.test(t));
     case 'total_chaos_res':
       return pickHighestVmax((t) => /^\+?#%\s+to\s+chaos\s+resistance$/i.test(t));
     case 'total_max_life':

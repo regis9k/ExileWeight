@@ -12,6 +12,7 @@ import {
 import {
   ParsedItemHolisticStats,
   extractEquipmentHolisticStatsFromRawText,
+  isBondedModLine,
 } from './itemClipboardParser';
 import {
   StatLookupIndex,
@@ -37,7 +38,7 @@ import {
 
 export type UniquePasteSource = 'ingame' | 'trade_text' | 'day1_fallback';
 
-export type UniqueIgnoredReason = 'fixed' | 'rune' | 'enchant' | 'noise' | 'unmatched';
+export type UniqueIgnoredReason = 'fixed' | 'rune' | 'bonded' | 'enchant' | 'noise' | 'unmatched';
 
 export interface UniqueIgnoredLine {
   rawText: string;
@@ -849,6 +850,15 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
 
       const noiseCheck = isNoiseLine(rawLine, uniqueNameKey, baseTypeKey);
       if (noiseCheck.isNoise) continue;
+
+      if (isBondedModLine(rawLine)) {
+        ignoredLines.push({
+          rawText: rawLine,
+          reason: 'bonded',
+          note: 'Bonded rune bonus (conditional, ignored)',
+        });
+        continue;
+      }
 
       if (/\(rune\)\s*$/i.test(rawLine)) {
         ignoredLines.push({

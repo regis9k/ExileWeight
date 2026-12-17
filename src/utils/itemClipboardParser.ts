@@ -63,7 +63,7 @@ export type ItemLineTag =
   | 'desecrated'
   | 'crafted';
 
-export type IgnoredLineReason = 'rune' | 'enchant' | 'implicit' | 'unmatched';
+export type IgnoredLineReason = 'rune' | 'bonded' | 'enchant' | 'implicit' | 'unmatched';
 
 export interface IgnoredItemLine {
   rawText: string;
@@ -96,6 +96,9 @@ export interface ParsedResistanceTotals {
   coldRes?: number;
   lightningRes?: number;
   chaosRes?: number;
+  implicitFireRes?: number;
+  implicitColdRes?: number;
+  implicitLightningRes?: number;
 }
 
 export interface ParsedPseudoTotals {
@@ -484,6 +487,26 @@ function isHeaderMetadataLine(line: string): boolean {
   return false;
 }
 
+export function isBondedModLine(line: string): boolean {
+  return /^bonded\s*:/i.test(line.trim());
+}
+
+/**
+ * Computes the accurate number of socketed runes on an item.
+ * Never counts `Bonded:` lines (caller passes only non-bonded rune lines).
+ * When non-bonded `(rune)` lines exist and `sockets > 0` (e.g. `Sockets: S S` with two identical
+ * runes merged into a single `+36% to Cold Resistance (rune)` line), uses `sockets` so merged
+ * runes report `2R` instead of `1R`, and multi-line Soul Cores never exceed `sockets`.
+ */
+export function computeEffectiveSocketedRuneCount(
+  sockets: number,
+  nonBondedRuneLineCount: number
+): number {
+  if (nonBondedRuneLineCount <= 0) return 0;
+  if (sockets > 0) return sockets;
+  return nonBondedRuneLineCount;
+}
+
 function classifyResistanceLine(cleanedLine: string): {
   eleRes: number;
   chaosRes: number;
@@ -497,10 +520,15 @@ function classifyResistanceLine(cleanedLine: string): {
   if (!Number.isFinite(val) || val <= 0) return null;
   const rest = m[2].trim().toLowerCase();
 
-  if (rest === 'all elemental resistances') {
+  if (rest === 'all elemental resistances' || rest === 'all elemental resistance') {
     return { eleRes: val * 3, chaosRes: 0, fireRes: val, coldRes: val, lightningRes: val };
   }
-  if (rest === 'all elemental and chaos resistances' || rest === 'all resistances') {
+  if (
+    rest === 'all elemental and chaos resistances' ||
+    rest === 'all elemental and chaos resistance' ||
+    rest === 'all resistances' ||
+    rest === 'all resistance'
+  ) {
     return { eleRes: val * 3, chaosRes: val, fireRes: val, coldRes: val, lightningRes: val };
   }
   if (rest === 'fire resistance') {
@@ -515,23 +543,21 @@ function classifyResistanceLine(cleanedLine: string): {
   if (rest === 'chaos resistance') {
     return { eleRes: 0, chaosRes: val, fireRes: 0, coldRes: 0, lightningRes: 0 };
   }
-  if (rest === 'fire and cold resistances') {
-    return { eleRes: val * 2, chaosRes: 0, fireRes: val, coldRes: val, lightningRes: 0 };
-  }
-  if (rest === 'fire and lightning resistances') {
-    return { eleRes: val * 2, chaosRes: 0, fireRes: val, coldRes: 0, lightningRes: val };
-  }
-  if (rest === 'cold and lightning resistances') {
-    return { eleRes: val * 2, chaosRes: 0, fireRes: 0, coldRes: val, lightningRes: val };
-  }
-  if (rest === 'fire and chaos resistances') {
-    return { eleRes: val, chaosRes: val, fireRes: val, coldRes: 0, lightningRes: 0 };
-  }
-  if (rest === 'cold and chaos resistances') {
-    return { eleRes: val, chaosRes: val, fireRes: 0, coldRes: val, lightningRes: 0 };
-  }
-  if (rest === 'lightning and chaos resistances') {
-    return { eleRes: val, chaosRes: val, fireRes: 0, coldRes: 0, lightningRes: val };
+
+  const dual = rest.match(/^(fire|cold|lightning|chaos)\s+and\s+(fire|cold|lightning|chaos)\s+resistances?$/);
+  if (dual && dual[1] !== dual[2]) {
+    const pair = new Set([dual[1], dual[2]]);
+    const fireRes = pair.has('fire') ? val : 0;
+    const coldRes = pair.has('cold') ? val : 0;
+    const lightningRes = pair.has('lightning') ? val : 0;
+    const chaosRes = pair.has('chaos') ? val : 0;
+    return {
+      eleRes: fireRes + coldRes + lightningRes,
+      chaosRes,
+      fireRes,
+      coldRes,
+      lightningRes,
+    };
   }
 
   return null;
@@ -837,6 +863,9 @@ export function parsePoe2ItemText(
     coldRes: 0,
     lightningRes: 0,
     chaosRes: 0,
+    implicitFireRes: 0,
+    implicitColdRes: 0,
+    implicitLightningRes: 0,
   };
 
   const emptyPseudoTotals: ParsedPseudoTotals = {
@@ -1132,6 +1161,18 @@ export function parsePoe2ItemText(
         continue;
       }
 
+      // Bonded: conditional rune bonuses (e.g. `Bonded: +40 to maximum Life (rune)`) are ALWAYS ignored
+      // and never counted as socketed runes, explicit mods, resistances, or Holistic scaling.
+      if (isBondedModLine(cleaned) || isBondedModLine(rawLine)) {
+        ignoredLines.push({
+          rawText: rawLine,
+          cleanedText: cleaned,
+          reason: 'bonded',
+          note: 'Bonded rune bonus (conditional, ignored)',
+        });
+        continue;
+      }
+
       // Socketed runes: excluded by default (20% Q, 0 Runes); included when options.includeSocketedRunes is true
       if (tag === 'rune') {
         runeLines.push(cleaned);
@@ -1225,6 +1266,10 @@ export function parsePoe2ItemText(
       if (itemLine.tag === 'implicit') {
         resistances.implicitEleRes += resContribution.eleRes;
         resistances.implicitChaosRes += resContribution.chaosRes;
+        resistances.implicitFireRes = (resistances.implicitFireRes ?? 0) + resContribution.fireRes;
+        resistances.implicitColdRes = (resistances.implicitColdRes ?? 0) + resContribution.coldRes;
+        resistances.implicitLightningRes =
+          (resistances.implicitLightningRes ?? 0) + resContribution.lightningRes;
         resistances.implicitResLineCount += 1;
       } else {
         resistances.explicitEleRes += resContribution.eleRes;
@@ -1314,6 +1359,9 @@ export function parsePoe2ItemText(
   resistances.coldRes = round1(resistances.coldRes ?? 0);
   resistances.lightningRes = round1(resistances.lightningRes ?? 0);
   resistances.chaosRes = round1(resistances.chaosRes ?? 0);
+  resistances.implicitFireRes = round1(resistances.implicitFireRes ?? 0);
+  resistances.implicitColdRes = round1(resistances.implicitColdRes ?? 0);
+  resistances.implicitLightningRes = round1(resistances.implicitLightningRes ?? 0);
 
   pseudoTotals.totalEleRes = resistances.totalEleRes;
   pseudoTotals.totalChaosRes = resistances.totalChaosRes;
@@ -1398,7 +1446,7 @@ export function parsePoe2ItemText(
     defenseSubtype,
     itemLevel,
     sockets,
-    socketedRuneCount: runeLines.length,
+    socketedRuneCount: computeEffectiveSocketedRuneCount(sockets, runeLines.length),
     isCorrupted,
     matchedMods: Array.from(matchedByModId.values()),
     resistances,
@@ -2003,6 +2051,7 @@ export function extractEquipmentHolisticStatsFromRawText(
 
       const { cleaned, tag, isAdvancedMetaLine } = cleanClipboardModLine(rawLine);
       if (isAdvancedMetaLine || !cleaned) continue;
+      if (isBondedModLine(cleaned) || isBondedModLine(rawLine)) continue;
       const cleanedNoInlineRanges = cleaned.replace(
         /(\d+(?:\.\d+)?)\(\s*-?\d+(?:\.\d+)?\s*-\s*-?\d+(?:\.\d+)?\s*\)/g,
         '$1'
@@ -2017,7 +2066,7 @@ export function extractEquipmentHolisticStatsFromRawText(
 
   return {
     sockets,
-    socketedRuneCount: runeLines.length,
+    socketedRuneCount: computeEffectiveSocketedRuneCount(sockets, runeLines.length),
     holisticStats: computeNormalizedItemHolisticStats({
       categoryId,
       categories,
@@ -2188,6 +2237,42 @@ export function evaluateItemInPreset(params: {
                 ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(
                     parsed.resistances.implicitEleRes
                   )}% impl)`
+                : `${formatNumberCompact(rawTotal)}%`;
+          }
+          break;
+        }
+        case 'total_fire_res': {
+          rawTotal = parsed.resistances.fireRes ?? 0;
+          rawPoints = round1(rawTotal * wPrimary);
+          const implFire = parsed.resistances.implicitFireRes ?? 0;
+          if (rawTotal > 0) {
+            rolledDisplay =
+              implFire > 0
+                ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(implFire)}% impl)`
+                : `${formatNumberCompact(rawTotal)}%`;
+          }
+          break;
+        }
+        case 'total_cold_res': {
+          rawTotal = parsed.resistances.coldRes ?? 0;
+          rawPoints = round1(rawTotal * wPrimary);
+          const implCold = parsed.resistances.implicitColdRes ?? 0;
+          if (rawTotal > 0) {
+            rolledDisplay =
+              implCold > 0
+                ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(implCold)}% impl)`
+                : `${formatNumberCompact(rawTotal)}%`;
+          }
+          break;
+        }
+        case 'total_lightning_res': {
+          rawTotal = parsed.resistances.lightningRes ?? 0;
+          rawPoints = round1(rawTotal * wPrimary);
+          const implLight = parsed.resistances.implicitLightningRes ?? 0;
+          if (rawTotal > 0) {
+            rolledDisplay =
+              implLight > 0
+                ? `${formatNumberCompact(rawTotal)}% (incl. ${formatNumberCompact(implLight)}% impl)`
                 : `${formatNumberCompact(rawTotal)}%`;
           }
           break;

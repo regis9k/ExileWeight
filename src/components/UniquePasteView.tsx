@@ -71,6 +71,10 @@ const IGNORED_BADGE: Record<UniqueIgnoredReason, { label: string; className: str
     label: 'Rune',
     className: 'bg-[#1a2233] text-[#93c5fd] border-[#2d4266]',
   },
+  bonded: {
+    label: 'Bonded',
+    className: 'bg-[#211b30] text-[#c4b5fd] border-[#423468]',
+  },
   enchant: {
     label: 'Enchant',
     className: 'bg-[#221b33] text-[#c4b5fd] border-[#43336b]',

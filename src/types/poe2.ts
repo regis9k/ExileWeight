@@ -146,6 +146,9 @@ export interface ModDefinition {
 
 export type PseudoModKind =
   | 'total_ele_res'
+  | 'total_fire_res'
+  | 'total_cold_res'
+  | 'total_lightning_res'
   | 'total_chaos_res'
   | 'total_attributes'
   | 'total_strength'
@@ -588,6 +591,26 @@ export type VmaxOverrides = Record<string, number>;
 
 export type CategorySlugOverrides = Record<string, string>;
 
+export type ResistElementKey = 'fire' | 'cold' | 'lightning' | 'chaos';
+
+export interface ResistValues {
+  fire: number;
+  cold: number;
+  lightning: number;
+  chaos: number;
+}
+
+export type ResistTunerInputMode = 'sheet' | 'manual';
+
+export interface ResistTunerProfile {
+  caps: ResistValues;
+  sheetResists: ResistValues;
+  manualWithoutSlot: ResistValues;
+  inputMode: ResistTunerInputMode;
+  subtractPinnedRunes: boolean;
+  baseResMult: number;
+}
+
 export interface BackupPayload {
   schemaVersion: number;
   exportedAt: string;
@@ -597,6 +620,7 @@ export interface BackupPayload {
   customMods?: CustomEssenceMod[];
   vmaxOverrides?: VmaxOverrides;
   categorySlugOverrides?: CategorySlugOverrides;
+  resistTunerProfile?: ResistTunerProfile;
 }
 
 export interface TradeWeightFilter {

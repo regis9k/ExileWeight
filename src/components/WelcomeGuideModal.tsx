@@ -76,16 +76,18 @@ const GUIDE_TABS: GuideTabConfig[] = [
       {
         id: 'pseudo-pools',
         icon: <Sparkles className="w-4 h-4 text-[#93c5fd]" />,
-        title: 'Native PSEUDO & Special Pools',
+        title: 'Native PSEUDO, Resist Tuner & Pools',
         body: (
           <>
             <span className="font-mono text-[#93c5fd]">PSEUDO</span> rows emit clean native{' '}
             <span className="font-mono text-[#ecebe6]">pseudo.*</span> filters for Attributes, Life,
-            Mana, Ele/Chaos Res &amp; Modifier/Empty-Slot counts, with automatic{' '}
-            <span className="font-mono text-[#7dd3fc]">IN PSEUDO</span> deduplication. Combine with{' '}
+            Mana, All-Ele / Fire / Cold / Lightning / Chaos Res &amp; Modifier counts, with{' '}
+            <span className="font-mono text-[#7dd3fc]">IN PSEUDO</span> deduplication. Use{' '}
+            <span className="font-mono text-[#e0b455]">Resist Tuner</span> to auto-scale resist
+            weights from your character deficits, alongside{' '}
             <span className="text-[#ecebe6]">DESECRATED</span>,{' '}
-            <span className="text-[#ecebe6]">ESSENCE</span>, and{' '}
-            <span className="text-[#ecebe6]">VAAL IMPLICITS</span>.
+            <span className="text-[#ecebe6]">ESSENCE</span> &amp;{' '}
+            <span className="text-[#ecebe6]">VAAL</span>.
           </>
         ),
       },

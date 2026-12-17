@@ -11,6 +11,7 @@ import {
   ModDefinition,
   PresetFolder,
   QuickTradeFilters,
+  ResistTunerProfile,
   SavedMetaPresetConfig,
   SavedPreset,
   SavedUniqueConfig,
@@ -32,6 +33,7 @@ import { POE2_CATEGORIES } from '../data/categories';
 import { normalizeHolisticTarget } from './holisticEngine';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import { isRemovedMetaPseudoPoolKey, isRemovedPseudoModId } from './pseudoResistances';
+import { loadResistTunerProfile, normalizeResistTunerProfile } from './resistTuner';
 import { buildTradePayload, buildTradeUrl } from './tradeUrlBuilder';
 
 const FOLDERS_KEY = 'exileweight_folders_v1';
@@ -820,7 +822,8 @@ export function buildEmergencyBackupJsonFromLocalStorage(): string {
     loadManualMappings(),
     loadCustomMods(),
     loadVmaxOverrides(),
-    loadCategorySlugOverrides()
+    loadCategorySlugOverrides(),
+    loadResistTunerProfile()
   );
   return JSON.stringify(payload, null, 2);
 }
@@ -970,7 +973,8 @@ export function createBackupPayload(
   manualMappings: ManualStatMappings,
   customMods: CustomEssenceMod[] = [],
   vmaxOverrides: VmaxOverrides = {},
-  categorySlugOverrides: CategorySlugOverrides = {}
+  categorySlugOverrides: CategorySlugOverrides = {},
+  resistTunerProfile?: ResistTunerProfile
 ): BackupPayload {
   return {
     schemaVersion: 3,
@@ -981,6 +985,9 @@ export function createBackupPayload(
     customMods,
     vmaxOverrides,
     ...(Object.keys(categorySlugOverrides).length > 0 ? { categorySlugOverrides } : {}),
+    ...(resistTunerProfile
+      ? { resistTunerProfile: normalizeResistTunerProfile(resistTunerProfile) }
+      : {}),
   };
 }
 
@@ -1054,6 +1061,11 @@ export function parseBackupJson(rawText: string): BackupPayload {
     ...(Object.keys(validSlugOverrides).length > 0
       ? { categorySlugOverrides: validSlugOverrides }
       : {}),
+    ...(candidate.resistTunerProfile &&
+    typeof candidate.resistTunerProfile === 'object' &&
+    !Array.isArray(candidate.resistTunerProfile)
+      ? { resistTunerProfile: normalizeResistTunerProfile(candidate.resistTunerProfile) }
+      : {}),
   };
 }
 
@@ -1064,6 +1076,7 @@ export interface MergeBackupState {
   customMods: CustomEssenceMod[];
   vmaxOverrides: VmaxOverrides;
   categorySlugOverrides?: CategorySlugOverrides;
+  resistTunerProfile?: ResistTunerProfile;
 }
 
 export interface MergeBackupResult extends MergeBackupState {
@@ -1212,6 +1225,14 @@ export function mergeImportedBackup(
     customMods: mergedCustomMods,
     vmaxOverrides: mergedVmaxOverrides,
     categorySlugOverrides: mergedSlugOverrides,
+    resistTunerProfile: (() => {
+      if (!imported.resistTunerProfile) return existing.resistTunerProfile;
+      if (!existing.resistTunerProfile) return imported.resistTunerProfile;
+      const isExistingDefault =
+        JSON.stringify(normalizeResistTunerProfile(existing.resistTunerProfile)) ===
+        JSON.stringify(normalizeResistTunerProfile(null));
+      return isExistingDefault ? imported.resistTunerProfile : existing.resistTunerProfile;
+    })(),
     addedFolderCount: remappedImportedFolders.length,
     addedPresetCount: remappedImportedPresets.length,
     addedCustomModCount: addedCustomMods.length,

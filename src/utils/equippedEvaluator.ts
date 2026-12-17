@@ -340,11 +340,7 @@ function resolveRarePresetContext(
 
   const mappedWeightedEntries = weightedEntriesForThreshold.filter((e) => e.isMapped);
   const pseudoResistanceMultipliers = mappedWeightedEntries
-    .filter(
-      (e) =>
-        e.mod.isPseudo &&
-        (e.mod.pseudoKind === 'total_ele_res' || e.mod.pseudoKind === 'total_chaos_res')
-    )
+    .filter((e) => e.mod.isPseudo && !e.mod.pseudoMeta?.isModifierCount)
     .map((e) => e.multiplier);
 
   const thresholdCalc = calculateWeightedSumThreshold(

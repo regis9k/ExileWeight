@@ -17,7 +17,12 @@ import {
 import { RequiredFilterEntry, WeightedFilterEntry } from './tradeUrlBuilder';
 import { calculateFinalWeight, computeModRollSummary, formatNumberCompact } from './weightCalculator';
 
-export type PseudoResistanceKind = 'total_ele_res' | 'total_chaos_res';
+export type PseudoResistanceKind =
+  | 'total_ele_res'
+  | 'total_fire_res'
+  | 'total_cold_res'
+  | 'total_lightning_res'
+  | 'total_chaos_res';
 
 export const REMOVED_PSEUDO_KINDS: ReadonlySet<string> = new Set([
   'total_all_res',
@@ -37,6 +42,12 @@ export const INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS: ReadonlySet<PseudoModKind> = new
   'total_strength',
   'total_dexterity',
   'total_intelligence',
+]);
+
+export const INDIVIDUAL_ELE_RES_PSEUDO_KINDS: ReadonlySet<PseudoModKind> = new Set([
+  'total_fire_res',
+  'total_cold_res',
+  'total_lightning_res',
 ]);
 
 export function isModifierCountPseudoKind(kind?: PseudoModKind | string | null): boolean {
@@ -77,8 +88,29 @@ export function getConflictingAttributePseudoKinds(
   return [];
 }
 
+/**
+ * Returns mutually exclusive PSEUDO kinds for interactive auto-unchecking:
+ * - `total_attributes` <-> `total_strength` / `total_dexterity` / `total_intelligence`
+ * - `total_ele_res` <-> `total_fire_res` / `total_cold_res` / `total_lightning_res`
+ */
+export function getConflictingPseudoKinds(
+  kind?: PseudoModKind | string | null
+): PseudoModKind[] {
+  if (!kind) return [];
+  if (kind === 'total_ele_res') {
+    return ['total_fire_res', 'total_cold_res', 'total_lightning_res'];
+  }
+  if (INDIVIDUAL_ELE_RES_PSEUDO_KINDS.has(kind as PseudoModKind)) {
+    return ['total_ele_res'];
+  }
+  return getConflictingAttributePseudoKinds(kind);
+}
+
 export const PSEUDO_MOD_ORDER: PseudoModKind[] = [
   'total_ele_res',
+  'total_fire_res',
+  'total_cold_res',
+  'total_lightning_res',
   'total_chaos_res',
   'total_attributes',
   'total_strength',
@@ -193,6 +225,24 @@ const NATIVE_PSEUDO_TEMPLATES_BY_KIND: Partial<Record<PseudoModKind, readonly st
     '+#% total elemental resistances',
     '#% total elemental resistances',
   ],
+  total_fire_res: [
+    '+#% total to fire resistance',
+    '#% total to fire resistance',
+    '+#% total fire resistance',
+    '#% total fire resistance',
+  ],
+  total_cold_res: [
+    '+#% total to cold resistance',
+    '#% total to cold resistance',
+    '+#% total cold resistance',
+    '#% total cold resistance',
+  ],
+  total_lightning_res: [
+    '+#% total to lightning resistance',
+    '#% total to lightning resistance',
+    '+#% total lightning resistance',
+    '#% total lightning resistance',
+  ],
   total_chaos_res: [
     '+#% total to chaos resistance',
     '#% total to chaos resistance',
@@ -258,6 +308,42 @@ const RARITY_LIST = [RARITY_TEMPLATE] as const;
 const LOCAL_ELE_DMG_LIST = Array.from(LOCAL_ELE_DMG_TEMPLATES);
 const GLOBAL_ELE_ATTACK_DMG_LIST = Array.from(GLOBAL_ELE_ATTACK_DMG_TEMPLATES);
 const EXTRA_ELE_DMG_LIST = Array.from(EXTRA_ELE_DMG_TEMPLATES);
+
+const FIRE_RES_SOURCE_LIST = [
+  '#% to fire resistance',
+  '#% to fire and cold resistances',
+  '#% to cold and fire resistances',
+  '#% to fire and lightning resistances',
+  '#% to lightning and fire resistances',
+  '#% to fire and chaos resistances',
+  '#% to chaos and fire resistances',
+  ALL_ELE_RES_TEMPLATE,
+  ...ALL_RES_INCLUDING_CHAOS_LIST,
+] as const;
+
+const COLD_RES_SOURCE_LIST = [
+  '#% to cold resistance',
+  '#% to fire and cold resistances',
+  '#% to cold and fire resistances',
+  '#% to cold and lightning resistances',
+  '#% to lightning and cold resistances',
+  '#% to cold and chaos resistances',
+  '#% to chaos and cold resistances',
+  ALL_ELE_RES_TEMPLATE,
+  ...ALL_RES_INCLUDING_CHAOS_LIST,
+] as const;
+
+const LIGHTNING_RES_SOURCE_LIST = [
+  '#% to lightning resistance',
+  '#% to fire and lightning resistances',
+  '#% to lightning and fire resistances',
+  '#% to cold and lightning resistances',
+  '#% to lightning and cold resistances',
+  '#% to lightning and chaos resistances',
+  '#% to chaos and lightning resistances',
+  ALL_ELE_RES_TEMPLATE,
+  ...ALL_RES_INCLUDING_CHAOS_LIST,
+] as const;
 
 const ELE_RES_IMPLICIT_LIST = [
   ...SINGLE_ELE_RES_LIST,
@@ -568,6 +654,21 @@ function buildComponentsForPseudoKind(params: {
       pushEntries(collectEntriesByTemplates(statIndex, ALL_ELE_RES_LIST), 3, 3);
       pushEntries(collectEntriesByTemplates(statIndex, ELE_CHAOS_RES_LIST), 1, 1);
       pushEntries(collectEntriesByTemplates(statIndex, ALL_RES_INCLUDING_CHAOS_LIST), 3, 3);
+      break;
+    }
+
+    case 'total_fire_res': {
+      pushEntries(collectEntriesByTemplates(statIndex, FIRE_RES_SOURCE_LIST), 1, 1);
+      break;
+    }
+
+    case 'total_cold_res': {
+      pushEntries(collectEntriesByTemplates(statIndex, COLD_RES_SOURCE_LIST), 1, 1);
+      break;
+    }
+
+    case 'total_lightning_res': {
+      pushEntries(collectEntriesByTemplates(statIndex, LIGHTNING_RES_SOURCE_LIST), 1, 1);
       break;
     }
 
@@ -1222,6 +1323,102 @@ export function buildAllPseudoMods(params: {
         },
       ],
     });
+
+    // Per-element native Resistance Pseudos (Fire / Cold / Lightning)
+    const perElementDefs: Array<{
+      kind: 'total_fire_res' | 'total_cold_res' | 'total_lightning_res';
+      group: string;
+      label: string;
+      template: string;
+      sources: readonly string[];
+    }> = [
+      {
+        kind: 'total_fire_res',
+        group: 'PseudoTotalFireResistance',
+        label: 'Fire',
+        template: '#% to fire resistance',
+        sources: FIRE_RES_SOURCE_LIST,
+      },
+      {
+        kind: 'total_cold_res',
+        group: 'PseudoTotalColdResistance',
+        label: 'Cold',
+        template: '#% to cold resistance',
+        sources: COLD_RES_SOURCE_LIST,
+      },
+      {
+        kind: 'total_lightning_res',
+        group: 'PseudoTotalLightningResistance',
+        label: 'Lightning',
+        template: '#% to lightning resistance',
+        sources: LIGHTNING_RES_SOURCE_LIST,
+      },
+    ];
+
+    for (const def of perElementDefs) {
+      const elemBaseMax = scanMaxVMax(baseMods, (n) => n === def.template);
+      const elemPoolMax =
+        elemBaseMax || scanMaxVMax(poolRollMods, (n) => def.sources.includes(n));
+      const hasElemSource =
+        elemPoolMax > 0 || maxSingleEleVMax > 0 || hasImplicitTemplate(def.sources);
+      if (!hasElemSource) continue;
+
+      const vMaxThisEle =
+        elemBaseMax > 0
+          ? elemBaseMax
+          : maxSingleEleVMax > 0
+            ? maxSingleEleVMax
+            : elemPoolMax > 0
+              ? elemPoolMax
+              : maxImplicitVal(def.sources) || 45;
+
+      const sourceLabel = `T1 ${def.label} Res (${formatNumberCompact(vMaxThisEle)}%)`;
+      const comps = buildComponentsForPseudoKind({
+        pseudoKind: def.kind,
+        statIndex,
+        hintHashes,
+      });
+      const nativeMeta = resolvePseudoDisplayMeta(
+        def.kind,
+        comps,
+        `Auto-expands to ${comps.length} ${def.label} Res Trade stats (Implicits + Explicits + Desecrated)`
+      );
+
+      result.push({
+        id: `${categoryId}::pseudo::${def.kind}`,
+        group: def.group,
+        categoryId,
+        text: `+#% total ${def.label} Resistance`,
+        affixType: 'suffix',
+        pool: 'base',
+        poolLabel: 'Pseudo',
+        isRangeMod: false,
+        isLocal: false,
+        isPseudo: true,
+        pseudoKind: def.kind,
+        pseudoMeta: {
+          vMaxPrimary: vMaxThisEle,
+          vMaxEle: vMaxThisEle,
+          eleSourceLabel: sourceLabel,
+          subtitle: `Explicits + Implicits + Desecrated · T1 ${formatNumberCompact(vMaxThisEle)}%`,
+          tooltip: `Sums total ${def.label} Resistance across explicits, implicits, dual/all-res & desecrated mods via native PoE 2 pseudo stat.`,
+          nativePseudoStatId: nativeMeta.nativePseudoStatId,
+          nativePseudoStatText: nativeMeta.nativePseudoStatText,
+          components: comps,
+        },
+        tradeStatId: nativeMeta.tradeStatId,
+        tradeStatText: nativeMeta.tradeStatText,
+        tiers: [
+          {
+            id: `${categoryId}::pseudo::${def.kind}_t1`,
+            name: sourceLabel,
+            tierNumber: 1,
+            requiredLevel: 1,
+            values: [{ min: vMaxThisEle, max: vMaxThisEle }],
+          },
+        ],
+      });
+    }
   }
 
   const maxChaosBase = scanMaxVMax(baseMods, (n) => n === CHAOS_RES_TEMPLATE);
@@ -2048,6 +2245,15 @@ export function getActivePseudoCoverage(
         coveredDomains.add('cold_res');
         coveredDomains.add('lightning_res');
         break;
+      case 'total_fire_res':
+        coveredDomains.add('fire_res');
+        break;
+      case 'total_cold_res':
+        coveredDomains.add('cold_res');
+        break;
+      case 'total_lightning_res':
+        coveredDomains.add('lightning_res');
+        break;
       case 'total_chaos_res':
         coveredDomains.add('chaos_res');
         break;
@@ -2108,9 +2314,12 @@ export function isModCoveredByPseudo(
 ): boolean {
   if (mod.isPseudo) {
     return Boolean(
-      mod.pseudoKind &&
+      (mod.pseudoKind &&
         INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS.has(mod.pseudoKind) &&
-        activeWeightedPseudoKinds?.has('total_attributes')
+        activeWeightedPseudoKinds?.has('total_attributes')) ||
+        (mod.pseudoKind &&
+          INDIVIDUAL_ELE_RES_PSEUDO_KINDS.has(mod.pseudoKind) &&
+          activeWeightedPseudoKinds?.has('total_ele_res'))
     );
   }
   if (coveredDomains.size === 0) return false;

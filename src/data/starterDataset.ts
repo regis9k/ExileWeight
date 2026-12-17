@@ -9,6 +9,9 @@ import { parseAllPob2UniquesFiles } from '../utils/uniqueParser';
 export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   // Official PoE 2 Trade API native pseudo.* stats
   { id: 'pseudo.pseudo_total_elemental_resistance', text: '#% total Elemental Resistance', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_fire_resistance', text: '+#% total to Fire Resistance', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_cold_resistance', text: '+#% total to Cold Resistance', type: 'pseudo' },
+  { id: 'pseudo.pseudo_total_lightning_resistance', text: '+#% total to Lightning Resistance', type: 'pseudo' },
   { id: 'pseudo.pseudo_total_chaos_resistance', text: '#% total to Chaos Resistance', type: 'pseudo' },
   { id: 'pseudo.pseudo_total_attributes', text: '+# total to Attributes', type: 'pseudo' },
   { id: 'pseudo.pseudo_total_strength', text: '+# total to Strength', type: 'pseudo' },

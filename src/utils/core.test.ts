@@ -66,7 +66,9 @@ import {
 import {
   buildItemLoadPlan,
   cleanClipboardModLine,
+  computeEffectiveSocketedRuneCount,
   evaluateItemInPreset,
+  isBondedModLine,
   looksLikePoe2ItemText,
   parsePoe2ItemText,
 } from './itemClipboardParser';
@@ -206,6 +208,7 @@ import {
   expandPseudoResistanceFilters,
   getActivePseudoCoverage,
   getConflictingAttributePseudoKinds,
+  getConflictingPseudoKinds,
   getModAtomicPseudoDomains,
   isModCoveredByPseudo,
   isModifierCountPseudoKind,
@@ -214,6 +217,14 @@ import {
   resolveNativePseudoStatId,
   resolvePseudoModStatIds,
 } from './pseudoResistances';
+import {
+  DEFAULT_RESIST_TUNER_PROFILE,
+  applyResistTunerToSelectedMods,
+  computeResistTunerResult,
+  extractPinnedItemResistContributions,
+  getCategoryMaxSingleElementResistT1,
+  normalizeResistTunerProfile,
+} from './resistTuner';
 import {
   getActiveCountGroups,
   getAvailableCountGroupsForMod,
@@ -4220,8 +4231,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.033 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.033');
+  // 3. APP_VERSION bumped to 1.034 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.034');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -13660,5 +13671,563 @@ test('v1.033 sortEquippedOverviewRows sorts Weakest Overall, Lowest W.Sum %, Low
     ['ring-unpinned', 'chest-strong', 'weapon-weak-hol', 'boots-weak-wsum', 'amulet-wsum-only']
   );
 });
+
+const DREAD_MANTLE_CLIPBOARD = `Item Class: Body Armours
+Rarity: Rare
+Dread Mantle
+Exquisite Vest
+--------
+Quality: +20% (augmented)
+Evasion Rating: 1218 (augmented)
+--------
+Requirements:
+Level: 65
+Dex: 145
+--------
+Sockets: S S 
+--------
+Item Level: 81
+--------
++13% to Cold Resistance (implicit)
+--------
++36% to Cold Resistance (rune)
+Bonded: +40 to maximum Life (rune)
+Bonded: +40 to maximum Mana (rune)
+--------
++112 to maximum Life
++248 to Evasion Rating
+114% increased Evasion Rating
++24 to Dexterity
+`;
+
+test('v1.034 Bonded: rune parsing ignores conditional Bonded lines, computes accurate 2R socketedRuneCount, and protects Holistic/Unique stats', () => {
+  const baseDb = createStarterDatabase();
+  const chestFixtureMods = [...(baseDb.modsByCategory['armour.boots'] ?? [])];
+  const db = {
+    ...baseDb,
+    modsByCategory: {
+      ...baseDb.modsByCategory,
+      'armour.chest': chestFixtureMods,
+    },
+  };
+
+  // Direct helper checks
+  assert.equal(isBondedModLine('Bonded: +40 to maximum Life (rune)'), true);
+  assert.equal(isBondedModLine('  bonded: +40 to maximum Mana (rune)  '), true);
+  assert.equal(isBondedModLine('+36% to Cold Resistance (rune)'), false);
+
+  assert.equal(computeEffectiveSocketedRuneCount(2, 0), 0);
+  assert.equal(computeEffectiveSocketedRuneCount(2, 1), 2); // 2 sockets with merged single rune line -> 2R
+  assert.equal(computeEffectiveSocketedRuneCount(2, 3), 2); // multi-line runes never exceed socket count
+  assert.equal(computeEffectiveSocketedRuneCount(0, 2), 2); // fallback if sockets header missing
+
+  // 1. Dread Mantle parsed with includeSocketedRunes: false
+  const parsedNoRunes = parsePoe2ItemText(DREAD_MANTLE_CLIPBOARD, db, [], {
+    includeSocketedRunes: false,
+  });
+  assert.equal(parsedNoRunes.isValid, true);
+  assert.equal(parsedNoRunes.categoryId, 'armour.chest');
+  assert.equal(parsedNoRunes.sockets, 2);
+  assert.equal(parsedNoRunes.socketedRuneCount, 2); // 2R, NOT 3R and NOT 1R!
+  assert.equal(parsedNoRunes.resistances.coldRes, 13); // implicit only
+  assert.equal(parsedNoRunes.resistances.fireRes, 0);
+  assert.equal(parsedNoRunes.resistances.lightningRes, 0);
+
+  const bondedIgnoredNoRunes = parsedNoRunes.ignoredLines.filter((l) => l.reason === 'bonded');
+  assert.equal(bondedIgnoredNoRunes.length, 2);
+  assert.ok(bondedIgnoredNoRunes.every((l) => l.note === 'Bonded rune bonus (conditional, ignored)'));
+  assert.ok(bondedIgnoredNoRunes.some((l) => l.rawText.includes('+40 to maximum Life')));
+  assert.ok(bondedIgnoredNoRunes.some((l) => l.rawText.includes('+40 to maximum Mana')));
+
+  // Non-bonded rune line is ignored as 'rune' when includeSocketedRunes is false
+  const nonBondedRuneIgnored = parsedNoRunes.ignoredLines.filter((l) => l.reason === 'rune');
+  assert.equal(nonBondedRuneIgnored.length, 1);
+  assert.ok(nonBondedRuneIgnored[0].rawText.includes('+36% to Cold Resistance'));
+
+  // 2. Dread Mantle parsed with includeSocketedRunes: true
+  const parsedWithRunes = parsePoe2ItemText(DREAD_MANTLE_CLIPBOARD, db, [], {
+    includeSocketedRunes: true,
+  });
+  assert.equal(parsedWithRunes.socketedRuneCount, 2);
+  assert.equal(parsedWithRunes.resistances.coldRes, 49); // 13% implicit + 36% rune
+  // Bonded lines STILL ignored even with includeSocketedRunes: true!
+  const bondedIgnoredWithRunes = parsedWithRunes.ignoredLines.filter((l) => l.reason === 'bonded');
+  assert.equal(bondedIgnoredWithRunes.length, 2);
+  // Maximum Life must remain 112 (NOT 152 from Bonded: +40 to maximum Life)
+  const lifeEntry = parsedWithRunes.matchedMods.find((m) =>
+    m.mod.text.toLowerCase().includes('to maximum life') && !m.mod.text.toLowerCase().includes('%')
+  );
+  assert.ok(lifeEntry);
+  assert.equal(lifeEntry!.rolledValue, 112);
+  assert.equal(parsedWithRunes.matchedMods.filter((m) => m.mod.text.toLowerCase().includes('to maximum life')).length, 1);
+
+  // 3. Pinned evaluator also preserves 2R and accurate Cold res with/without runes
+  const chestPreset = {
+    id: 'chest-bonded-test',
+    name: 'Evasion Chest',
+    folderId: null,
+    order: 0,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    updatedAt: '2026-12-17T00:00:00.000Z',
+    categoryId: 'armour.chest',
+    defenseSubtype: 'dex' as const,
+    maxIlvl: 82,
+    selectedMods: [],
+    threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    tradeUrl: '',
+    pinnedItem: { rawText: DREAD_MANTLE_CLIPBOARD, pinnedAt: 1700000000000 },
+  };
+  const evalOff = evaluatePinnedItemAgainstPreset(DREAD_MANTLE_CLIPBOARD, chestPreset, db, {
+    includeSocketedRunes: false,
+  });
+  assert.equal(evalOff?.socketedRuneCount, 2);
+  assert.equal(evalOff?.itemSummary.totalResists.cold, 13);
+
+  const evalOn = evaluatePinnedItemAgainstPreset(DREAD_MANTLE_CLIPBOARD, chestPreset, db, {
+    includeSocketedRunes: true,
+  });
+  assert.equal(evalOn?.socketedRuneCount, 2);
+  assert.equal(evalOn?.itemSummary.totalResists.cold, 49);
+
+  // 4. Unique clipboard parser also catches Bonded: lines with reason 'bonded'
+  const uniqueBondedClip = `Item Class: Body Armours
+Rarity: Unique
+Skin of the Loyal
+Simple Robe
+--------
+Sockets: S S
+--------
+Item Level: 80
+--------
++36% to Cold Resistance (rune)
+Bonded: +40 to maximum Life (rune)
+--------
+100% increased Global Defences
+`;
+  const parsedUnique = parsePastedUniqueItem({
+    rawText: uniqueBondedClip,
+    database: db,
+    uniqueNameIndex: buildUniqueNameIndex(db.uniques ?? []),
+    manualMappings: {},
+  });
+  assert.equal(parsedUnique.isUnique, true);
+  assert.ok(parsedUnique.ignoredLines.some((l) => l.reason === 'bonded' && l.rawText.includes('Bonded: +40')));
+  assert.ok(parsedUnique.ignoredLines.some((l) => l.reason === 'rune' && l.rawText.includes('+36% to Cold')));
+});
+
+test('v1.034 Native per-element resistance PSEUDO mods: O(1) resolution, T1 scaling, atomic IN PSEUDO coverage, mutual exclusion, and clipboard evaluation', () => {
+  const baseDb = createStarterDatabase();
+  const chestMods = [...(baseDb.modsByCategory['armour.boots'] ?? [])];
+  const db = {
+    ...baseDb,
+    modsByCategory: {
+      ...baseDb.modsByCategory,
+      'armour.chest': chestMods,
+    },
+  };
+  const pseudos = buildAllPseudoMods({
+    categoryId: 'armour.chest',
+    categoryMods: chestMods,
+    maxIlvl: 82,
+    tradeStats: db.tradeStats,
+  });
+
+  const elePseudo = pseudos.find((p) => p.pseudoKind === 'total_ele_res')!;
+  const firePseudo = pseudos.find((p) => p.pseudoKind === 'total_fire_res')!;
+  const coldPseudo = pseudos.find((p) => p.pseudoKind === 'total_cold_res')!;
+  const lightningPseudo = pseudos.find((p) => p.pseudoKind === 'total_lightning_res')!;
+  const chaosPseudo = pseudos.find((p) => p.pseudoKind === 'total_chaos_res')!;
+
+  assert.ok(elePseudo && firePseudo && coldPseudo && lightningPseudo && chaosPseudo);
+
+  // 1. Order: Fire, Cold, Lightning immediately after total Elemental Resistance and before Chaos
+  const idxEle = pseudos.findIndex((p) => p.pseudoKind === 'total_ele_res');
+  const idxFire = pseudos.findIndex((p) => p.pseudoKind === 'total_fire_res');
+  const idxCold = pseudos.findIndex((p) => p.pseudoKind === 'total_cold_res');
+  const idxLightning = pseudos.findIndex((p) => p.pseudoKind === 'total_lightning_res');
+  const idxChaos = pseudos.findIndex((p) => p.pseudoKind === 'total_chaos_res');
+  assert.equal(idxFire, idxEle + 1);
+  assert.equal(idxCold, idxEle + 2);
+  assert.equal(idxLightning, idxEle + 3);
+  assert.equal(idxChaos, idxEle + 4);
+
+  // 2. Native O(1) Trade pseudo IDs resolved cleanly from starterDataset
+  assert.equal(firePseudo.pseudoMeta?.nativePseudoStatId, 'pseudo.pseudo_total_fire_resistance');
+  assert.equal(coldPseudo.pseudoMeta?.nativePseudoStatId, 'pseudo.pseudo_total_cold_resistance');
+  assert.equal(lightningPseudo.pseudoMeta?.nativePseudoStatId, 'pseudo.pseudo_total_lightning_resistance');
+
+  // 3. Expansion emits single native pseudo filter with weight = (100 / T1_max) * Mult
+  const t1ColdMax = coldPseudo.pseudoMeta!.vMaxEle;
+  const expandedCold = expandPseudoModFilters({
+    mod: coldPseudo,
+    multiplier: 1.5,
+    tradeStats: db.tradeStats,
+  });
+  assert.equal(expandedCold.length, 1);
+  assert.equal(expandedCold[0].statId, 'pseudo.pseudo_total_cold_resistance');
+  assert.equal(
+    expandedCold[0].weight,
+    Number(((100 / t1ColdMax) * 1.5).toFixed(3))
+  );
+
+  // 4. Fallback constituent expansion when native pseudo.* is missing from tradeStats
+  const tradeStatsWithoutNative = db.tradeStats.filter(
+    (s) => s.id !== 'pseudo.pseudo_total_cold_resistance'
+  );
+  const pseudosFallback = buildAllPseudoMods({
+    categoryId: 'armour.chest',
+    categoryMods: chestMods,
+    maxIlvl: 82,
+    tradeStats: tradeStatsWithoutNative,
+  });
+  const coldFallback = pseudosFallback.find((p) => p.pseudoKind === 'total_cold_res')!;
+  assert.equal(coldFallback.pseudoMeta?.nativePseudoStatId, undefined);
+  const expandedFallback = expandPseudoModFilters({
+    mod: coldFallback,
+    multiplier: 1.0,
+    tradeStats: tradeStatsWithoutNative,
+  });
+  assert.ok(expandedFallback.length >= 1);
+  assert.ok(expandedFallback.every((f) => f.statId !== 'pseudo.pseudo_total_cold_resistance'));
+
+  // 5. Atomic IN PSEUDO coverage (strict ALL-components hybrid rule)
+  const coldBaseMod = chestMods.find((m) => m.text === '+#% to Cold Resistance')!;
+  const fireBaseMod = chestMods.find((m) => m.text === '+#% to Fire Resistance')!;
+  const dualFireColdMod = {
+    ...coldBaseMod,
+    id: 'test_dual_fire_cold',
+    text: '+#% to Fire and Cold Resistances',
+    isHybrid: true,
+  };
+  const allEleMod = {
+    ...coldBaseMod,
+    id: 'test_all_ele',
+    text: '+#% to all Elemental Resistances',
+    isHybrid: true,
+  };
+  const dualColdChaosMod = {
+    ...coldBaseMod,
+    id: 'test_dual_cold_chaos',
+    text: '+#% to Cold and Chaos Resistances',
+    isHybrid: true,
+  };
+
+  // Only total_cold_res active: covers Cold ONLY, NOT Fire, NOT Fire+Cold, NOT All Ele
+  const covColdOnly = getActivePseudoCoverage([{ mod: coldPseudo, multiplier: 1 }]);
+  assert.equal(isModCoveredByPseudo(coldBaseMod, covColdOnly.coveredDomains, covColdOnly.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(fireBaseMod, covColdOnly.coveredDomains, covColdOnly.activeWeightedPseudoKinds), false);
+  assert.equal(isModCoveredByPseudo(dualFireColdMod, covColdOnly.coveredDomains, covColdOnly.activeWeightedPseudoKinds), false);
+  assert.equal(isModCoveredByPseudo(allEleMod, covColdOnly.coveredDomains, covColdOnly.activeWeightedPseudoKinds), false);
+  assert.equal(isModCoveredByPseudo(dualColdChaosMod, covColdOnly.coveredDomains, covColdOnly.activeWeightedPseudoKinds), false);
+
+  // total_fire_res + total_cold_res active: covers Fire+Cold, NOT All Ele
+  const covFireCold = getActivePseudoCoverage([
+    { mod: firePseudo, multiplier: 1 },
+    { mod: coldPseudo, multiplier: 1 },
+  ]);
+  assert.equal(isModCoveredByPseudo(dualFireColdMod, covFireCold.coveredDomains, covFireCold.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(allEleMod, covFireCold.coveredDomains, covFireCold.activeWeightedPseudoKinds), false);
+
+  // total_cold_res + total_chaos_res active: covers Cold+Chaos
+  const covColdChaos = getActivePseudoCoverage([
+    { mod: coldPseudo, multiplier: 1 },
+    { mod: chaosPseudo, multiplier: 1 },
+  ]);
+  assert.equal(isModCoveredByPseudo(dualColdChaosMod, covColdChaos.coveredDomains, covColdChaos.activeWeightedPseudoKinds), true);
+
+  // 6. Mutual exclusion & defensive dominance
+  assert.deepEqual(getConflictingPseudoKinds('total_ele_res'), [
+    'total_fire_res',
+    'total_cold_res',
+    'total_lightning_res',
+  ]);
+  assert.deepEqual(getConflictingPseudoKinds('total_cold_res'), ['total_ele_res']);
+  assert.deepEqual(getConflictingPseudoKinds('total_fire_res'), ['total_ele_res']);
+  assert.deepEqual(getConflictingPseudoKinds('total_lightning_res'), ['total_ele_res']);
+  assert.deepEqual(getConflictingPseudoKinds('total_chaos_res'), []);
+
+  const covAllEle = getActivePseudoCoverage([{ mod: elePseudo, multiplier: 1 }]);
+  assert.equal(isModCoveredByPseudo(coldPseudo, covAllEle.coveredDomains, covAllEle.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(firePseudo, covAllEle.coveredDomains, covAllEle.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(lightningPseudo, covAllEle.coveredDomains, covAllEle.activeWeightedPseudoKinds), true);
+  assert.equal(isModCoveredByPseudo(chaosPseudo, covAllEle.coveredDomains, covAllEle.activeWeightedPseudoKinds), false);
+
+  // 7. Meta-Preset text import enforces total_ele_res <-> individual ele res mutual exclusion
+  const metaPool = aggregateMetaModPool({
+    gearScopeCategories: ['armour.chest', 'armour.boots'],
+    defenseBases: [...ALL_CONCRETE_DEFENSE_BASES],
+    maxIlvl: 82,
+    database: db,
+    customMods: [],
+    essenceExclusiveOnly: false,
+  });
+  const tsvConflict = [
+    'Section\tMod\tMult\tMode\tSlots\tRange',
+    'PSEUDO\t+#% total Elemental Resistance\t1.0\t\t2\t1 - 45',
+    'PSEUDO\t+#% total Cold Resistance\t1.2\t\t2\t1 - 45',
+  ].join('\n');
+  const metaImport = parseMetaPresetTextImport(tsvConflict, metaPool, 'replace', []);
+  const importedKinds = metaImport.nextSelectedMods.map(
+    (e) => metaPool.byPoolKey.get(e.poolKey)?.pseudoKind
+  );
+  // Aggregate-wins with info warning (matches Total Attributes vs Str/Dex/Int policy)
+  assert.ok(importedKinds.includes('total_ele_res'));
+  assert.ok(!importedKinds.includes('total_cold_res'));
+  assert.ok(metaImport.warnings.length >= 1);
+
+  // 8. evaluateItemInPreset scores total_cold_res accurately on Dread Mantle (13% off, 49% on)
+  const resolvedSelectedCold = [
+    {
+      mod: coldPseudo,
+      multiplier: 1.0,
+      mode: 'weighted' as const,
+      required: false,
+      reqMin: '',
+      resolvedStatId: coldPseudo.pseudoMeta?.nativePseudoStatId,
+    },
+  ];
+  const thresholdCalc = calculateWeightedSumThreshold(
+    resolvedSelectedCold.map((e) => e.multiplier),
+    DEFAULT_THRESHOLD_SETTINGS
+  );
+
+  const parsedNoRunes = parsePoe2ItemText(DREAD_MANTLE_CLIPBOARD, db, [], { includeSocketedRunes: false });
+  const evalNoRunes = evaluateItemInPreset({
+    parsed: parsedNoRunes,
+    activeCategoryId: 'armour.chest',
+    activeCategoryLabel: 'Body Armour',
+    resolvedSelectedMods: resolvedSelectedCold,
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc,
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    database: db,
+    manualMappings: {},
+  });
+  const coldEvalOff = evalNoRunes.rows.find((r) => r.mod.pseudoKind === 'total_cold_res')!;
+  assert.equal(coldEvalOff.rolledValue, 13);
+
+  const parsedWithRunes = parsePoe2ItemText(DREAD_MANTLE_CLIPBOARD, db, [], { includeSocketedRunes: true });
+  const evalWithRunes = evaluateItemInPreset({
+    parsed: parsedWithRunes,
+    activeCategoryId: 'armour.chest',
+    activeCategoryLabel: 'Body Armour',
+    resolvedSelectedMods: resolvedSelectedCold,
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc,
+    thresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    database: db,
+    manualMappings: {},
+  });
+  const coldEvalOn = evalWithRunes.rows.find((r) => r.mod.pseudoKind === 'total_cold_res')!;
+  assert.equal(coldEvalOn.rolledValue, 49);
+});
+
+test('v1.034 Resist Tuner engine: Option A math, pinned subtraction with/without runes, clamping, smart Apply (pruning & REQ/NOT/COUNT preservation), and backup round-trip', () => {
+  const baseDb = createStarterDatabase();
+  const chestMods = [...(baseDb.modsByCategory['armour.boots'] ?? [])];
+  const db = {
+    ...baseDb,
+    modsByCategory: {
+      ...baseDb.modsByCategory,
+      'armour.chest': chestMods,
+    },
+  };
+  const pseudos = buildAllPseudoMods({
+    categoryId: 'armour.chest',
+    categoryMods: chestMods,
+    maxIlvl: 82,
+    tradeStats: db.tradeStats,
+  });
+  const t1Max = getCategoryMaxSingleElementResistT1(chestMods, 82);
+  assert.ok(t1Max.cold > 0 && t1Max.chaos > 0);
+
+  // 1. Pinned subtraction from Dread Mantle (+13% implicit Cold, +36% rune Cold; Bonded ignored)
+  const pinnedWithRunes = extractPinnedItemResistContributions(DREAD_MANTLE_CLIPBOARD, db, true);
+  assert.equal(pinnedWithRunes.hasItem, true);
+  assert.equal(pinnedWithRunes.socketedRuneCount, 2);
+  assert.equal(pinnedWithRunes.resists.cold, 49);
+  assert.equal(pinnedWithRunes.resistsWithoutRunes.cold, 13);
+  assert.equal(pinnedWithRunes.runeResists.cold, 36);
+
+  const pinnedWithoutRunes = extractPinnedItemResistContributions(DREAD_MANTLE_CLIPBOARD, db, false);
+  assert.equal(pinnedWithoutRunes.resists.cold, 13);
+
+  // 2. Option A math with exact T1 = 45 ele / 27 chaos
+  const stdT1 = { fire: 45, cold: 45, lightning: 45, chaos: 27 };
+  const profileSheet = normalizeResistTunerProfile({
+    ...DEFAULT_RESIST_TUNER_PROFILE,
+    caps: { fire: 75, cold: 75, lightning: 75, chaos: 75 },
+    sheetResists: { fire: 80, cold: 75, lightning: 75, chaos: 30 },
+    inputMode: 'sheet',
+    subtractPinnedRunes: true,
+    baseResMult: 1.0,
+  });
+
+  // With runes ON: Cold withoutSlot = 75 - 49 = 26 -> deficit = 49 -> 49/45 = 1.09
+  // Chaos: withoutSlot = 30 -> deficit = 45 -> 45/27 = 1.67 -> clamped to 1.50 ('high')
+  // Fire (80 >= 75) & Lightning (75 >= 75): deficit = 0 -> mult = 0 ('capped')
+  const resWithRunes = computeResistTunerResult({
+    profile: profileSheet,
+    pinnedContribution: pinnedWithRunes,
+    t1Max: stdT1,
+  });
+  assert.equal(resWithRunes.effectiveMode, 'sheet');
+  assert.equal(resWithRunes.rows.fire.status, 'capped');
+  assert.equal(resWithRunes.rows.fire.mult, 0);
+  assert.equal(resWithRunes.rows.cold.withoutSlot, 26);
+  assert.equal(resWithRunes.rows.cold.deficit, 49);
+  assert.equal(resWithRunes.rows.cold.mult, 1.09);
+  assert.equal(resWithRunes.rows.cold.status, 'needed');
+  assert.equal(resWithRunes.rows.lightning.status, 'capped');
+  assert.equal(resWithRunes.rows.chaos.deficit, 45);
+  assert.equal(resWithRunes.rows.chaos.mult, 1.5);
+  assert.equal(resWithRunes.rows.chaos.status, 'high');
+  assert.equal(resWithRunes.useAggregateElePseudo, false);
+
+  // With runes OFF: Cold withoutSlot = 75 - 13 = 62 -> deficit = 13 -> 13/45 = 0.29
+  const resWithoutRunes = computeResistTunerResult({
+    profile: { ...profileSheet, subtractPinnedRunes: false },
+    pinnedContribution: pinnedWithoutRunes,
+    t1Max: stdT1,
+  });
+  assert.equal(resWithoutRunes.rows.cold.withoutSlot, 62);
+  assert.equal(resWithoutRunes.rows.cold.deficit, 13);
+  assert.equal(resWithoutRunes.rows.cold.mult, 0.29);
+
+  // Clamping floor check: 3% deficit -> 3/45 = 0.067 -> clamps up to 0.15 * baseResMult (0.8 => 0.12)
+  const floorRes = computeResistTunerResult({
+    profile: {
+      ...DEFAULT_RESIST_TUNER_PROFILE,
+      inputMode: 'manual',
+      manualWithoutSlot: { fire: 72, cold: 75, lightning: 75, chaos: 75 },
+      baseResMult: 0.8,
+    },
+    pinnedContribution: null,
+    t1Max: stdT1,
+  });
+  assert.equal(floorRes.rows.fire.clampedScale, 0.15);
+  assert.equal(floorRes.rows.fire.mult, 0.12);
+
+  // 3. applyResistTunerToSelectedMods: unequal ele deficits + pruning capped plain mods + preserving REQ/NOT/COUNT
+  const elePseudo = pseudos.find((p) => p.pseudoKind === 'total_ele_res')!;
+  const coldPseudo = pseudos.find((p) => p.pseudoKind === 'total_cold_res')!;
+  const chaosPseudo = pseudos.find((p) => p.pseudoKind === 'total_chaos_res')!;
+  const fireBaseMod = chestMods.find((m) => m.text === '+#% to Fire Resistance')!;
+  const lightningBaseMod = chestMods.find((m) => m.text === '+#% to Lightning Resistance')!;
+  const lifeBaseMod = chestMods.find((m) => m.text === '+# to maximum Life')!;
+
+  const initialSelection = [
+    { modId: elePseudo.id, multiplier: 1.0, mode: 'weighted' as const, required: false, reqMin: '' },
+    // Plain-weighted capped Fire base mod -> MUST be pruned
+    { modId: fireBaseMod.id, multiplier: 0.8, mode: 'weighted' as const, required: false, reqMin: '' },
+    // REQ capped Lightning base mod -> MUST be preserved!
+    { modId: lightningBaseMod.id, multiplier: 1.0, mode: 'req' as const, required: true, reqMin: '30' },
+    // Unrelated Life mod -> MUST be preserved!
+    { modId: lifeBaseMod.id, multiplier: 1.5, mode: 'weighted' as const, required: false, reqMin: '' },
+  ];
+
+  const appliedUnequal = applyResistTunerToSelectedMods({
+    selectedMods: initialSelection,
+    categoryMods: chestMods,
+    pseudoMods: pseudos,
+    tunerResult: resWithRunes,
+  });
+  assert.equal(appliedUnequal.usedAggregateEle, false);
+  assert.equal(appliedUnequal.prunedCappedModCount, 1);
+  assert.ok(!appliedUnequal.nextSelectedMods.some((s) => s.modId === elePseudo.id));
+  assert.ok(!appliedUnequal.nextSelectedMods.some((s) => s.modId === fireBaseMod.id));
+  assert.ok(appliedUnequal.nextSelectedMods.some((s) => s.modId === lightningBaseMod.id && s.mode === 'req'));
+  assert.ok(appliedUnequal.nextSelectedMods.some((s) => s.modId === lifeBaseMod.id));
+  assert.equal(
+    appliedUnequal.nextSelectedMods.find((s) => s.modId === coldPseudo.id)?.multiplier,
+    1.09
+  );
+  assert.equal(
+    appliedUnequal.nextSelectedMods.find((s) => s.modId === chaosPseudo.id)?.multiplier,
+    1.5
+  );
+  assert.ok(appliedUnequal.summaryToast.includes('Cold 1.09x'));
+  assert.ok(appliedUnequal.summaryToast.includes('Chaos 1.5x'));
+
+  // 4. applyResistTunerToSelectedMods: all 3 ele deficits within 0.05 -> uses aggregate total_ele_res
+  const equalRes = computeResistTunerResult({
+    profile: {
+      ...DEFAULT_RESIST_TUNER_PROFILE,
+      inputMode: 'manual',
+      manualWithoutSlot: { fire: 35, cold: 34, lightning: 36, chaos: 75 }, // deficits 40, 41, 39 -> mults 0.89, 0.91, 0.87 (spread 0.04 <= 0.05)
+      baseResMult: 1.0,
+    },
+    pinnedContribution: null,
+    t1Max: stdT1,
+  });
+  assert.equal(equalRes.useAggregateElePseudo, true);
+  assert.equal(equalRes.aggregateEleMult, 0.89);
+
+  const appliedEqual = applyResistTunerToSelectedMods({
+    selectedMods: [
+      { modId: coldPseudo.id, multiplier: 1.09, mode: 'weighted', required: false, reqMin: '' },
+      { modId: chaosPseudo.id, multiplier: 1.5, mode: 'weighted', required: false, reqMin: '' },
+    ],
+    categoryMods: chestMods,
+    pseudoMods: pseudos,
+    tunerResult: equalRes,
+  });
+  assert.equal(appliedEqual.usedAggregateEle, true);
+  assert.equal(
+    appliedEqual.nextSelectedMods.find((s) => s.modId === elePseudo.id)?.multiplier,
+    0.89
+  );
+  assert.ok(!appliedEqual.nextSelectedMods.some((s) => s.modId === coldPseudo.id));
+  assert.ok(!appliedEqual.nextSelectedMods.some((s) => s.modId === chaosPseudo.id));
+
+  // 5. Full Export/Import backup round-trip for resistTunerProfile + legacy compatibility
+  const customProfile = normalizeResistTunerProfile({
+    caps: { fire: 80, cold: 78, lightning: 75, chaos: 75 },
+    sheetResists: { fire: 82, cold: 61, lightning: 75, chaos: 42 },
+    manualWithoutSlot: { fire: 60, cold: 30, lightning: 75, chaos: 42 },
+    inputMode: 'sheet',
+    subtractPinnedRunes: false,
+    baseResMult: 1.25,
+  });
+  const backup = createBackupPayload([], [], {}, undefined, undefined, undefined, customProfile);
+  const parsedBackup = parseBackupJson(JSON.stringify(backup));
+  assert.deepEqual(parsedBackup.resistTunerProfile, customProfile);
+
+  const merged = mergeImportedBackup(
+    {
+      folders: [],
+      presets: [],
+      manualMappings: {},
+      customMods: [],
+      vmaxOverrides: {},
+      categorySlugOverrides: {},
+      resistTunerProfile: DEFAULT_RESIST_TUNER_PROFILE,
+    },
+    parsedBackup
+  );
+  assert.deepEqual(merged.resistTunerProfile, customProfile);
+
+  // Legacy backup without resistTunerProfile keeps existing profile cleanly
+  const legacyBackup = createBackupPayload([], [], {});
+  const parsedLegacy = parseBackupJson(JSON.stringify(legacyBackup));
+  assert.equal(parsedLegacy.resistTunerProfile, undefined);
+  const mergedLegacy = mergeImportedBackup(
+    {
+      folders: [],
+      presets: [],
+      manualMappings: {},
+      customMods: [],
+      vmaxOverrides: {},
+      categorySlugOverrides: {},
+      resistTunerProfile: customProfile,
+    },
+    parsedLegacy
+  );
+  assert.deepEqual(mergedLegacy.resistTunerProfile, customProfile);
+});
+
 
 
