@@ -42,6 +42,7 @@ interface ModRowProps {
   vmaxOverride?: number;
   isInHolistic?: boolean;
   isInPseudo?: boolean;
+  baseAffinityBadges?: string[];
   onToggle: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
   onCycleMode: (modId: string) => void;
@@ -84,6 +85,20 @@ export function shouldToggleModRowClick(
   return true;
 }
 
+function getBaseAffinityBadgeStyle(baseLabel: string): string {
+  const lower = baseLabel.toLowerCase();
+  if (lower.includes('ruby')) {
+    return 'bg-[#2b1417] text-[#fca5a5] border-[#7f1d1d]/75';
+  }
+  if (lower.includes('emerald')) {
+    return 'bg-[#10261b] text-[#6ee7b7] border-[#065f46]/75';
+  }
+  if (lower.includes('sapphire')) {
+    return 'bg-[#111e33] text-[#93c5fd] border-[#1e40af]/75';
+  }
+  return 'bg-[#242014] text-[#fde68a] border-[#78591a]/75';
+}
+
 const ModRowInner: React.FC<ModRowProps> = ({
   mod,
   maxIlvl,
@@ -102,6 +117,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
   vmaxOverride,
   isInHolistic = false,
   isInPseudo = false,
+  baseAffinityBadges,
   onToggle,
   onMultiplierChange,
   onCycleMode,
@@ -289,6 +305,23 @@ const ModRowInner: React.FC<ModRowProps> = ({
                 title="Covered by active PSEUDO mod — automatically excluded from Weighted Sum and Top-N Max to prevent double-counting (REQ / NOT / COUNT still apply)"
               >
                 IN PSEUDO
+              </span>
+            )}
+
+            {baseAffinityBadges && baseAffinityBadges.length > 0 && (
+              <span
+                data-testid={`base-affinity-badges-${mod.id}`}
+                className="inline-flex items-center gap-0.5"
+                title={`Rolls only on: ${baseAffinityBadges.join(', ')}`}
+              >
+                {baseAffinityBadges.map((badge) => (
+                  <span
+                    key={badge}
+                    className={`px-1 py-0.2 rounded text-[9px] font-mono font-medium border leading-tight ${getBaseAffinityBadgeStyle(badge)}`}
+                  >
+                    {badge}
+                  </span>
+                ))}
               </span>
             )}
 

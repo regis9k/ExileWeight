@@ -21,6 +21,9 @@ import {
   CATEGORY_GROUP_LABELS,
   DEFENSE_SUBTYPES,
   POE2_CATEGORIES,
+  getCategoryAffixCaps,
+  hasBaseTypeTagFiltering,
+  isTimeLostJewelCategory,
 } from './data/categories';
 import { createStarterDatabase } from './data/starterDataset';
 import {
@@ -201,6 +204,8 @@ import {
   calculateFinalWeight,
   calculateWeightedSumThreshold,
   computeModRollSummary,
+  getModBaseAffinityBadges,
+  isModEligibleForBaseType,
   isModEligibleForDefense,
 } from './utils/weightCalculator';
 import {
@@ -302,15 +307,21 @@ function buildCategoryModsSnapshot(
   targetDefenseSubtype: DefenseSubtype,
   targetMaxIlvl: number,
   allCustomMods: CustomEssenceMod[],
-  selectedIdSet?: Set<string>
+  selectedIdSet?: Set<string>,
+  targetBaseType?: string
 ): ModDefinition[] {
   const catMeta =
     db.categories.find((c) => c.id === targetCategoryId) ??
     POE2_CATEGORIES.find((c) => c.id === targetCategoryId);
   const raw = db.modsByCategory[targetCategoryId] ?? [];
-  const filteredDbMods = catMeta?.hasDefenseSubtypes
+  const defenseFiltered = catMeta?.hasDefenseSubtypes
     ? raw.filter((m) => isModEligibleForDefense(m, targetDefenseSubtype))
     : raw;
+  const catBases = db.basesByCategory?.[targetCategoryId] ?? [];
+  const filteredDbMods =
+    catMeta && hasBaseTypeTagFiltering(catMeta) && targetBaseType
+      ? defenseFiltered.filter((m) => isModEligibleForBaseType(m, targetBaseType, catBases))
+      : defenseFiltered;
   const pseudoMods = buildAllPseudoMods({
     categoryId: targetCategoryId,
     categoryMods: filteredDbMods,
@@ -861,7 +872,14 @@ export default function App() {
     setMaxIlvl(pendingSharedSetup.maxIlvl);
     setSelectedMods(resolvedSelections);
     setCountGroupMins(normalizeCountGroupMins(pendingSharedSetup.countGroupMins));
-    setThresholdSettings({ ...pendingSharedSetup.threshold });
+    const sharedCaps = getCategoryAffixCaps(targetCategory, database.categories);
+    setThresholdSettings({
+      ...pendingSharedSetup.threshold,
+      targetMatchedMods: Math.min(
+        Math.max(1, pendingSharedSetup.threshold.targetMatchedMods),
+        sharedCaps.maxExplicitMods
+      ),
+    });
     const restoredHolistic = normalizeHolisticTarget(pendingSharedSetup.holisticTarget);
     setHolisticTarget({
       ...restoredHolistic,
@@ -1006,13 +1024,25 @@ export default function App() {
     [statLookupIndex]
   );
 
-  // 1. Category DB mods filtered by defense subtype (NEVER depends on selectedMods, search, or trade filters)
+  // Active category base items (computed ONCE per category/db change)
+  const categoryBases = useMemo(
+    () => database.basesByCategory?.[activeCategory.id] ?? [],
+    [database.basesByCategory, activeCategory.id]
+  );
+
+  // 1. Category DB mods filtered by defense subtype & Base-Type RePoE tag eligibility (NEVER depends on selectedMods, search, or trade filters)
   const filteredDbMods = useMemo(() => {
     const raw = database.modsByCategory[activeCategory.id] ?? [];
-    return activeCategory.hasDefenseSubtypes
+    const defenseFiltered = activeCategory.hasDefenseSubtypes
       ? raw.filter((m) => isModEligibleForDefense(m, defenseSubtype))
       : raw;
-  }, [database.modsByCategory, activeCategory, defenseSubtype]);
+    if (hasBaseTypeTagFiltering(activeCategory) && baseType) {
+      return defenseFiltered.filter((m) =>
+        isModEligibleForBaseType(m, baseType, categoryBases)
+      );
+    }
+    return defenseFiltered;
+  }, [database.modsByCategory, activeCategory, defenseSubtype, baseType, categoryBases]);
 
   // 2. Normalized Pseudo Mods (strictly independent of selectedMods, multipliers, reqFilters, and searchQuery)
   const pseudoMods = useMemo(
@@ -1069,6 +1099,22 @@ export default function App() {
   }, [baseWithPseudoMods, categoryCustomMods, selectedCustomModIdsKey]);
 
   const totalPseudoAvailable = pseudoMods.length;
+
+  // Compact Jewel base-affinity micro-badges (computed ONCE when viewing Any Base on tag-filtered categories, never on affix clicks)
+  const baseAffinityBadgesByModId = useMemo(() => {
+    if (!hasBaseTypeTagFiltering(activeCategory) || baseType || categoryBases.length === 0) {
+      return undefined;
+    }
+    const map = new Map<string, string[]>();
+    for (const mod of categoryMods) {
+      if (mod.isPseudo) continue;
+      const badges = getModBaseAffinityBadges(mod, categoryBases);
+      if (badges.length > 0) {
+        map.set(mod.id, badges);
+      }
+    }
+    return map.size > 0 ? map : undefined;
+  }, [activeCategory, baseType, categoryBases, categoryMods]);
 
   // Mods filtered by search input
   const visibleMods = useMemo(() => {
@@ -1423,23 +1469,31 @@ export default function App() {
     return Array.from(finalMap.entries()).map(([statId, weight]) => ({ statId, weight }));
   }, [mappedSelectedEntries]);
 
-  // Weighted Sum threshold calculation (ONLY includes mods with Mult > 0; modifier-count pseudos strictly contribute 100 * Mult)
+  // Weighted Sum threshold calculation (ONLY includes mods with Mult > 0; modifier-count pseudos strictly contribute 100 * Mult;
+  // enforces dynamic category prefix/suffix/explicit caps such as 2 Pre + 2 Suf = 4 for Jewels)
   const thresholdCalc = useMemo(() => {
+    const caps = getCategoryAffixCaps(activeCategory);
     const pseudoResistanceMultipliers = mappedSelectedEntries
       .filter((entry) => entry.isPseudo && !entry.item.mod.pseudoMeta?.isModifierCount)
       .map((entry) => entry.item.multiplier);
+    const weightedItems = mappedSelectedEntries.map((entry) => ({
+      multiplier: entry.item.multiplier,
+      affixType: entry.item.mod.affixType,
+      isPseudo: entry.isPseudo,
+      isModifierCountPseudo: Boolean(entry.item.mod.pseudoMeta?.isModifierCount),
+    }));
     return calculateWeightedSumThreshold(
       mappedSelectedEntries.map((entry) => entry.item.multiplier),
       thresholdSettings,
-      { pseudoResistanceMultipliers }
+      {
+        pseudoResistanceMultipliers,
+        weightedItems,
+        maxPrefixes: caps.maxPrefixes,
+        maxSuffixes: caps.maxSuffixes,
+        maxExplicitMods: caps.maxExplicitMods,
+      }
     );
-  }, [mappedSelectedEntries, thresholdSettings]);
-
-  // Holistic Defence & Weapon DPS Target ceiling calculation (pure, memoized, zero tradeStats scans)
-  const categoryBases = useMemo(
-    () => database.basesByCategory?.[activeCategory.id] ?? [],
-    [database.basesByCategory, activeCategory.id]
-  );
+  }, [activeCategory, mappedSelectedEntries, thresholdSettings]);
 
   const holisticResult = useMemo(
     () =>
@@ -2403,12 +2457,18 @@ export default function App() {
 
   // Handlers
   const handleCategoryChange = (newCategoryId: string) => {
+    const nextCaps = getCategoryAffixCaps(newCategoryId, database.categories);
     setCategoryId(newCategoryId);
     setBaseType('');
     setSelectedMods([]);
     setCountGroupMins({});
     setSearchQuery('');
     setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
+    setThresholdSettings((prev) =>
+      prev.targetMatchedMods > nextCaps.maxExplicitMods
+        ? { ...prev, targetMatchedMods: nextCaps.maxExplicitMods }
+        : prev
+    );
     setQuickFilters((prev) => ({
       ...prev,
       sort: adaptSortOptionForContext(prev.sort, newCategoryId, defenseSubtype),
@@ -2463,9 +2523,10 @@ export default function App() {
         plan.targetDefenseSubtype
       ),
     }));
+    const planCaps = getCategoryAffixCaps(plan.targetCategoryId, database.categories);
     setThresholdSettings((prev) => ({
       ...prev,
-      targetMatchedMods: plan.targetN,
+      targetMatchedMods: Math.min(Math.max(1, plan.targetN), planCaps.maxExplicitMods),
       manualMinOverride: plan.manualMinOverride,
       isMinCleared: false,
     }));
@@ -3091,6 +3152,12 @@ export default function App() {
       setSelectedMods(projected.selectedMods);
       setCountGroupMins({});
       setHolisticTarget(projected.holisticTarget);
+      const projectedCaps = getCategoryAffixCaps(projected.categoryId, database.categories);
+      setThresholdSettings((prev) =>
+        prev.targetMatchedMods > projectedCaps.maxExplicitMods
+          ? { ...prev, targetMatchedMods: projectedCaps.maxExplicitMods }
+          : prev
+      );
       setQuickFilters((prev) => ({
         ...prev,
         sort: adaptSortOptionForContext(
@@ -3750,7 +3817,14 @@ export default function App() {
     setMaxIlvl(preset.maxIlvl);
     setSelectedMods(resolvedSelections);
     setCountGroupMins(normalizeCountGroupMins(preset.countGroupMins));
-    setThresholdSettings({ ...preset.threshold });
+    const loadedCaps = getCategoryAffixCaps(hydratedRare.categoryId, database.categories);
+    setThresholdSettings({
+      ...preset.threshold,
+      targetMatchedMods: Math.min(
+        Math.max(1, preset.threshold.targetMatchedMods),
+        loadedCaps.maxExplicitMods
+      ),
+    });
     setHolisticTarget({
       ...restoredHolistic,
       mode: adaptHolisticModeForContext(
@@ -4269,6 +4343,7 @@ export default function App() {
       { group: 'armour', label: CATEGORY_GROUP_LABELS.armour, items: [] },
       { group: 'offhand', label: CATEGORY_GROUP_LABELS.offhand, items: [] },
       { group: 'jewellery', label: CATEGORY_GROUP_LABELS.jewellery, items: [] },
+      { group: 'jewel', label: CATEGORY_GROUP_LABELS.jewel, items: [] },
       { group: 'weapon', label: CATEGORY_GROUP_LABELS.weapon, items: [] },
       { group: 'other', label: CATEGORY_GROUP_LABELS.other, items: [] },
     ];
@@ -5032,6 +5107,14 @@ export default function App() {
                           })}
                         </div>
                       </div>
+                    ) : isTimeLostJewelCategory(activeCategory) && !baseType ? (
+                      <span
+                        data-testid="timelost-any-base-note"
+                        className="text-[11px] text-[#c8b88a]"
+                        title="PoE 2 Trade uses a single 'jewel' category for both standard and Time-Lost Jewels. Pick a Time-Lost base or radius mod to narrow results."
+                      >
+                        Trade searches all Jewels until a specific <span className="font-mono text-[#e5d8b8]">Time-Lost</span> base or radius mod is picked.
+                      </span>
                     ) : (
                       <span className="text-[11px] text-[#7f7d75]">
                         Press <span className="font-mono text-[#b7b4aa]">Ctrl+V</span> anywhere to evaluate or load a copied PoE 2 item
@@ -5185,6 +5268,7 @@ export default function App() {
                     vmaxOverrides={vmaxOverrides}
                     holisticLocalModIds={holisticResult.isActive ? holisticResult.localModIds : undefined}
                     pseudoCoveredModIds={activePseudoCoverage.coveredModIds}
+                    baseAffinityBadgesByModId={baseAffinityBadgesByModId}
                     redundantPseudoCoveredCount={activePseudoCoverage.redundantCheckedWeightedModIds.length}
                     hasActiveResistDeficits={RESIST_ELEMENTS.some(
                       (el) =>

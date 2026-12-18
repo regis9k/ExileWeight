@@ -4,6 +4,8 @@ import {
   calculateFinalWeight,
   calculateWeightedSumThreshold,
   computeModRollSummary,
+  getModBaseAffinityBadges,
+  isModEligibleForBaseType,
   isModEligibleForDefense,
 } from './weightCalculator';
 import {
@@ -59,9 +61,11 @@ import {
   inferKnownStatScaleHandlers,
   isExcludedNonEquippableItemClass,
   isNormalRareDroppableBase,
+  isTimeLostJewelRepoeBase,
   parseRepoeModText,
   parseRepoeToDatabase,
   resolveCategoryFromEssenceClass,
+  resolveRepoeBaseCategoryId,
   scaleStatRange,
 } from './repoeParser';
 import {
@@ -92,11 +96,16 @@ import { createStarterDatabase } from '../data/starterDataset';
 import {
   POE2_CATEGORIES,
   buildTradeCategorySlugIndex,
+  getCategoryAffixCaps,
+  hasBaseTypeTagFiltering,
+  hasCategoryRequirements,
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
+  isJewelCategory,
   isSlugInLiveTradeCategories,
   isSocketableCategory,
+  isTimeLostJewelCategory,
   resolveTradeCategorySlug,
 } from '../data/categories';
 import {
@@ -4256,8 +4265,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.038 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.038');
+  // 3. APP_VERSION bumped to 1.039 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.039');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5755,7 +5764,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 10);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 11);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7725,7 +7734,7 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
 });
 
 test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v7', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 10);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 11);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -11170,7 +11179,8 @@ test('v1.027 Dynamic Category Discovery (Traps & Patch 1.0 Classes), Live Trade 
   assert.equal(isExcludedNonEquippableItemClass('QuestItem'), true);
   assert.equal(isExcludedNonEquippableItemClass('LifeFlask'), true);
   assert.equal(isExcludedNonEquippableItemClass('Charm'), true);
-  assert.equal(isExcludedNonEquippableItemClass('Jewel'), true);
+  assert.equal(isExcludedNonEquippableItemClass('Jewel'), false);
+  assert.equal(isExcludedNonEquippableItemClass('AbyssJewel'), true);
   assert.equal(isExcludedNonEquippableItemClass('Hidden Item'), true);
   assert.equal(isExcludedNonEquippableItemClass('HiddenItem'), true);
   assert.equal(isExcludedNonEquippableItemClass('Trap'), false);
@@ -12191,7 +12201,7 @@ test('v1.028 Deep Math Edge-Case Safety (tierEstimator, holisticEngine, weightCa
 });
 
 test('v1.029 RePoE Patch 1.0 mods.min.json pre-rendered text recovery & per_minute scaling when stat_translations English is empty', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 10);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 11);
 
   // 1. Direct parseRepoeModText unit cases
   const fireRes = parseRepoeModText('+(6-10)% to [Resistances|Fire Resistance]', [
@@ -15590,6 +15600,613 @@ test('v1.038 Holistic overlay emission across ALL modes (single/dual defence & w
   );
   assert.deepEqual(parsedWeaponWithTotal, { pdps: 458.54, edps: 33.33, dps: 491.87 });
 });
+
+test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affix caps, base-type tag filtering, global vs (Local) stat audit, Trade payload, clipboard, uniques & overlay', () => {
+  assert.equal(APP_VERSION, '1.039');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 11);
+
+  // 1. Category registry & dynamic affix caps
+  const jewelCat = POE2_CATEGORIES.find((c) => c.id === 'jewel.standard');
+  const timeLostCat = POE2_CATEGORIES.find((c) => c.id === 'jewel.timelost');
+  const ringCat = POE2_CATEGORIES.find((c) => c.id === 'accessory.ring');
+  assert.ok(jewelCat);
+  assert.ok(timeLostCat);
+  assert.ok(ringCat);
+  assert.equal(jewelCat!.group, 'jewel');
+  assert.equal(timeLostCat!.group, 'jewel');
+  assert.equal(jewelCat!.tradeCategorySlug, 'jewel');
+  assert.equal(timeLostCat!.tradeCategorySlug, 'jewel');
+  assert.equal(isJewelCategory(jewelCat), true);
+  assert.equal(isJewelCategory(timeLostCat), true);
+  assert.equal(isTimeLostJewelCategory(jewelCat), false);
+  assert.equal(isTimeLostJewelCategory(timeLostCat), true);
+  assert.equal(hasCategoryRequirements(jewelCat), false);
+  assert.equal(hasCategoryRequirements(timeLostCat), false);
+  assert.equal(hasCategoryRequirements(ringCat), true);
+  assert.equal(hasBaseTypeTagFiltering(jewelCat), true);
+  assert.equal(hasBaseTypeTagFiltering(timeLostCat), true);
+  assert.equal(hasBaseTypeTagFiltering(ringCat), false);
+  assert.deepEqual(getCategoryAffixCaps(jewelCat), {
+    maxPrefixes: 2,
+    maxSuffixes: 2,
+    maxExplicitMods: 4,
+  });
+  assert.deepEqual(getCategoryAffixCaps(timeLostCat), {
+    maxPrefixes: 2,
+    maxSuffixes: 2,
+    maxExplicitMods: 4,
+  });
+  assert.deepEqual(getCategoryAffixCaps(ringCat), {
+    maxPrefixes: 3,
+    maxSuffixes: 3,
+    maxExplicitMods: 6,
+  });
+
+  // 2. RePoE Jewel & Time-Lost Jewel ingestion, split & unique-only base exclusion
+  assert.equal(
+    isTimeLostJewelRepoeBase('Metadata/Items/Jewels/JewelStrRadius', {
+      name: 'Time-Lost Ruby',
+      tags: ['jewel', 'strjewel', 'radius_jewel'],
+    }),
+    true
+  );
+  assert.equal(
+    isTimeLostJewelRepoeBase('Metadata/Items/Jewels/JewelStr', {
+      name: 'Ruby',
+      tags: ['jewel', 'strjewel'],
+    }),
+    false
+  );
+  assert.equal(
+    resolveRepoeBaseCategoryId('Metadata/Items/Jewels/JewelDex', {
+      item_class: 'Jewel',
+      name: 'Emerald',
+      tags: ['jewel', 'dexjewel'],
+    }),
+    'jewel.standard'
+  );
+  assert.equal(
+    resolveRepoeBaseCategoryId('Metadata/Items/Jewels/JewelIntRadius', {
+      item_class: 'Jewel',
+      name: 'Time-Lost Sapphire',
+      tags: ['jewel', 'intjewel', 'radius_jewel'],
+    }),
+    'jewel.timelost'
+  );
+  assert.equal(
+    checkNormalRareDroppableRepoeBase('Metadata/Items/Jewels/JewelStr', {
+      name: 'Ruby',
+      item_class: 'Jewel',
+      domain: 'jewel',
+      release_state: 'released',
+      tags: ['jewel', 'strjewel'],
+    }).ok,
+    true
+  );
+  assert.equal(
+    checkNormalRareDroppableRepoeBase('Metadata/Items/Jewels/JewelTimeless', {
+      name: 'Timeless Jewel',
+      item_class: 'Jewel',
+      domain: 'jewel',
+      release_state: 'released',
+      tags: ['jewel'],
+    }).ok,
+    false
+  );
+  assert.equal(
+    checkNormalRareDroppableRepoeBase('Metadata/Items/Jewels/JewelPrismatic', {
+      name: 'Prismatic Jewel',
+      item_class: 'Jewel',
+      domain: 'jewel',
+      release_state: 'released',
+      tags: ['jewel'],
+    }).ok,
+    false
+  );
+
+  // Full synthetic RePoE parse matching real Patch 1.0 RePoE shape (`domain: 'misc'`, `not_for_sale` on Time-Lost,
+  // unique-only `Diamond` / `Time-Lost Diamond` carrying str/dex/int tags, and bare Time-Lost mod text wrapped against Trade stats)
+  const rawRepoeBases: Record<string, any> = {
+    'Metadata/Items/Jewels/JewelStr': {
+      name: 'Ruby',
+      item_class: 'Jewel',
+      domain: 'misc',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['jewel', 'strjewel', 'default'],
+    },
+    'Metadata/Items/Jewels/JewelDex': {
+      name: 'Emerald',
+      item_class: 'Jewel',
+      domain: 'misc',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['jewel', 'dexjewel', 'default'],
+    },
+    'Metadata/Items/Jewels/JewelInt': {
+      name: 'Sapphire',
+      item_class: 'Jewel',
+      domain: 'misc',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['jewel', 'intjewel', 'default'],
+    },
+    'Metadata/Items/Jewels/JewelDiamondUniqueOnly': {
+      name: 'Diamond',
+      item_class: 'Jewel',
+      domain: 'misc',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['jewel', 'strjewel', 'dexjewel', 'intjewel', 'default'],
+    },
+    'Metadata/Items/Jewels/JewelTimeLostDiamondUniqueOnly': {
+      name: 'Time-Lost Diamond',
+      item_class: 'Jewel',
+      domain: 'misc',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['jewel', 'not_for_sale', 'str_radius_jewel', 'dex_radius_jewel', 'int_radius_jewel', 'radius_jewel', 'default'],
+    },
+    'Metadata/Items/Jewels/JewelStrRadius': {
+      name: 'Time-Lost Ruby',
+      item_class: 'Jewel',
+      domain: 'misc',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['jewel', 'not_for_sale', 'radius_jewel', 'str_radius_jewel', 'default'],
+    },
+    'Metadata/Items/Jewels/JewelDexRadius': {
+      name: 'Time-Lost Emerald',
+      item_class: 'Jewel',
+      domain: 'misc',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['jewel', 'not_for_sale', 'radius_jewel', 'dex_radius_jewel', 'default'],
+    },
+  };
+
+  const rawRepoeMods: Record<string, any> = {
+    JewelArmourPercent: {
+      domain: 'misc',
+      generation_type: 'prefix',
+      name: 'Armoured',
+      required_level: 1,
+      groups: ['JewelArmour'],
+      text: '(7-15)% increased Armour',
+      stats: [{ id: 'physical_damage_reduction_rating_+%', min: 7, max: 15 }],
+      spawn_weights: [
+        { tag: 'strjewel', weight: 1000 },
+        { tag: 'radius_jewel', weight: 0 },
+        { tag: 'default', weight: 0 },
+      ],
+    },
+    JewelEvasionPercent: {
+      domain: 'misc',
+      generation_type: 'prefix',
+      name: 'Evasive',
+      required_level: 1,
+      groups: ['JewelEvasion'],
+      text: '(7-15)% increased Evasion Rating',
+      stats: [{ id: 'evasion_rating_+%', min: 7, max: 15 }],
+      spawn_weights: [
+        { tag: 'dexjewel', weight: 1000 },
+        { tag: 'radius_jewel', weight: 0 },
+        { tag: 'default', weight: 0 },
+      ],
+    },
+    JewelCritChanceGlobal: {
+      domain: 'misc',
+      generation_type: 'suffix',
+      name: 'of Precision',
+      required_level: 1,
+      groups: ['JewelCritChance'],
+      text: '(5-15)% increased Critical Hit Chance',
+      stats: [{ id: 'critical_strike_chance_+%', min: 5, max: 15 }],
+      spawn_weights: [
+        { tag: 'dexjewel', weight: 800 },
+        { tag: 'intjewel', weight: 800 },
+        { tag: 'radius_jewel', weight: 0 },
+        { tag: 'default', weight: 0 },
+      ],
+    },
+    JewelAllElemRes: {
+      domain: 'misc',
+      generation_type: 'suffix',
+      name: 'of the Rainbow',
+      required_level: 1,
+      groups: ['JewelAllRes'],
+      text: '+(5-10)% to all Elemental Resistances',
+      stats: [{ id: 'base_resist_all_elements_%', min: 5, max: 10 }],
+      spawn_weights: [
+        { tag: 'strjewel', weight: 600 },
+        { tag: 'dexjewel', weight: 600 },
+        { tag: 'intjewel', weight: 600 },
+        { tag: 'radius_jewel', weight: 0 },
+        { tag: 'default', weight: 0 },
+      ],
+    },
+    JewelRadiusArmour: {
+      domain: 'misc',
+      generation_type: 'prefix',
+      name: 'Armoured',
+      required_level: 1,
+      groups: ['IncreasedPhysicalDamageReductionRatingPercent'],
+      // Real Patch 1.0 RePoE omits the "Small Passive Skills in Radius also grant " wrapper and shares raw stat_id!
+      text: '(2-3)% increased Armour',
+      stats: [{ id: 'physical_damage_reduction_rating_+%', min: 2, max: 3 }],
+      spawn_weights: [
+        { tag: 'str_radius_jewel', weight: 1 },
+        { tag: 'default', weight: 0 },
+      ],
+    },
+    TimeLostSmallPassiveStr: {
+      domain: 'misc',
+      generation_type: 'prefix',
+      name: 'Timeless',
+      required_level: 1,
+      groups: ['TimeLostSmallStr'],
+      text: 'Small Passive Skills in Radius also grant +(2-4) to Strength',
+      stats: [{ id: 'radius_small_passive_str', min: 2, max: 4 }],
+      spawn_weights: [
+        { tag: 'str_radius_jewel', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+    },
+    TimeLostNotableEffect: {
+      domain: 'misc',
+      generation_type: 'suffix',
+      name: 'of Echoes',
+      required_level: 1,
+      groups: ['TimeLostNotableEff'],
+      text: 'Notable Passive Skills in Radius have (5-15)% increased Effect',
+      stats: [{ id: 'radius_notable_effect_%', min: 5, max: 15 }],
+      spawn_weights: [
+        { tag: 'radius_jewel', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+    },
+  };
+
+  const jewelTradeStats = [
+    { id: 'explicit.stat_2375316951', text: '#% increased Critical Hit Chance (Local)', type: 'explicit' as const },
+    { id: 'explicit.stat_587431675', text: '#% increased Critical Hit Chance', type: 'explicit' as const },
+    { id: 'explicit.stat_1062208444', text: '#% increased Armour (Local)', type: 'explicit' as const },
+    { id: 'explicit.stat_2866361420', text: '#% increased Armour', type: 'explicit' as const },
+    { id: 'explicit.stat_3858398337', text: 'Small Passive Skills in Radius also grant #% increased Armour', type: 'explicit' as const },
+    { id: 'explicit.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'explicit' as const },
+    { id: 'explicit.stat_2106365538', text: '#% increased Evasion Rating', type: 'explicit' as const },
+    { id: 'explicit.stat_210067635', text: '#% increased Attack Speed (Local)', type: 'explicit' as const },
+    { id: 'explicit.stat_681332047', text: '#% increased Attack Speed', type: 'explicit' as const },
+    { id: 'explicit.stat_4253454700', text: '#% increased Block chance (Local)', type: 'explicit' as const },
+    { id: 'explicit.stat_2901986750', text: '+#% to all Elemental Resistances', type: 'explicit' as const },
+  ];
+
+  const parsedRepoe = parseRepoeToDatabase({
+    baseItems: rawRepoeBases,
+    mods: rawRepoeMods,
+    statTranslations: [],
+    tradeStats: jewelTradeStats,
+    manualMappings: {},
+    repoeBaseUrl: 'test://repoe',
+    tradeStatsSource: 'test://stats',
+  });
+  const parsedStdBases = parsedRepoe.basesByCategory?.['jewel.standard'] ?? [];
+  const parsedTlBases = parsedRepoe.basesByCategory?.['jewel.timelost'] ?? [];
+
+  // Unique-only Diamond base with zero craftable mods is pruned cleanly
+  assert.deepEqual(
+    parsedStdBases.map((b) => b.name).sort(),
+    ['Emerald', 'Ruby', 'Sapphire']
+  );
+  assert.deepEqual(
+    parsedTlBases.map((b) => b.name).sort(),
+    ['Time-Lost Emerald', 'Time-Lost Ruby']
+  );
+  assert.ok(parsedStdBases.every((b) => Array.isArray(b.tags) && b.tags.length > 0));
+
+  const parsedStdMods = parsedRepoe.modsByCategory['jewel.standard'] ?? [];
+  const parsedTlMods = parsedRepoe.modsByCategory['jewel.timelost'] ?? [];
+  const armourMod = parsedStdMods.find((m) => m.text === '#% increased Armour');
+  const evasionMod = parsedStdMods.find((m) => m.text === '#% increased Evasion Rating');
+  const critMod = parsedStdMods.find((m) => m.text === '#% increased Critical Hit Chance');
+  const allResMod = parsedStdMods.find((m) => m.text === '+#% to all Elemental Resistances');
+  assert.ok(armourMod);
+  assert.ok(evasionMod);
+  assert.ok(critMod);
+  assert.ok(allResMod);
+
+  // 3. Global vs (Local) Trade Stat ID audit: Jewel mods MUST NEVER bind to (Local) stats!
+  assert.equal(armourMod!.tradeStatId, 'explicit.stat_2866361420');
+  assert.equal(evasionMod!.tradeStatId, 'explicit.stat_2106365538');
+  assert.equal(critMod!.tradeStatId, 'explicit.stat_587431675');
+  assert.equal(allResMod!.tradeStatId, 'explicit.stat_2901986750');
+  // Even when ONLY a (Local) candidate exists in tradeStats, Jewel mod must NOT bind to it!
+  const localOnlyBlock = matchModToTradeStat(
+    {
+      id: 'jewel::block_local_only_test',
+      group: 'JewelBlockTest',
+      categoryId: 'jewel.standard',
+      text: '#% increased Block chance',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: false,
+      tiers: [{ id: 't1', name: 'T1', tierNumber: 1, requiredLevel: 1, values: [{ min: 5, max: 10 }] }],
+    },
+    buildStatLookupIndex(jewelTradeStats),
+    {}
+  );
+  assert.equal(localOnlyBlock.statId, undefined);
+
+  // 4. Base-Type RePoE tag filtering & compact base-affinity micro-badges
+  assert.equal(isModEligibleForBaseType(armourMod!, 'Ruby', parsedStdBases), true);
+  assert.equal(isModEligibleForBaseType(armourMod!, 'Emerald', parsedStdBases), false);
+  assert.equal(isModEligibleForBaseType(armourMod!, '', parsedStdBases), true);
+  assert.equal(isModEligibleForBaseType(evasionMod!, 'Emerald', parsedStdBases), true);
+  assert.equal(isModEligibleForBaseType(evasionMod!, 'Ruby', parsedStdBases), false);
+  assert.equal(isModEligibleForBaseType(critMod!, 'Emerald', parsedStdBases), true);
+  assert.equal(isModEligibleForBaseType(critMod!, 'Sapphire', parsedStdBases), true);
+  assert.equal(isModEligibleForBaseType(critMod!, 'Ruby', parsedStdBases), false);
+
+  assert.deepEqual(getModBaseAffinityBadges(armourMod!, parsedStdBases), ['Ruby']);
+  assert.deepEqual(getModBaseAffinityBadges(evasionMod!, parsedStdBases), ['Emerald']);
+  assert.deepEqual(getModBaseAffinityBadges(critMod!, parsedStdBases), ['Emerald', 'Sapphire']);
+  // Shared across ALL bases in the category -> no cluttered badges
+  assert.deepEqual(getModBaseAffinityBadges(allResMod!, parsedStdBases), []);
+
+  // Time-Lost Jewel mods stay strictly separated from standard Jewels & auto-wrap bare RePoE radius mods
+  const tlArmourMod = parsedTlMods.find((m) => m.text.includes('increased Armour'));
+  assert.ok(tlArmourMod);
+  assert.equal(tlArmourMod!.text, 'Small Passive Skills in Radius also grant #% increased Armour');
+  assert.equal(tlArmourMod!.tradeStatId, 'explicit.stat_3858398337');
+  assert.equal(isModEligibleForBaseType(tlArmourMod!, 'Time-Lost Ruby', parsedTlBases), true);
+  assert.equal(isModEligibleForBaseType(tlArmourMod!, 'Time-Lost Emerald', parsedTlBases), false);
+  const tlStrMod = parsedTlMods.find((m) => m.text.includes('to Strength'));
+  const tlNotableMod = parsedTlMods.find((m) => m.text.includes('Notable Passive Skills'));
+  assert.ok(tlStrMod);
+  assert.ok(tlNotableMod);
+  assert.equal(isModEligibleForBaseType(tlStrMod!, 'Time-Lost Ruby', parsedTlBases), true);
+  assert.equal(isModEligibleForBaseType(tlStrMod!, 'Time-Lost Emerald', parsedTlBases), false);
+  assert.deepEqual(getModBaseAffinityBadges(tlStrMod!, parsedTlBases), ['Ruby']);
+  assert.deepEqual(getModBaseAffinityBadges(tlNotableMod!, parsedTlBases), []);
+
+  // 5. Dynamic 2 Pre + 2 Suf = 4 Top-N Threshold Math
+  // 5a. Checking 4 prefixes on a Jewel (target N=4) MUST cap at 2 prefixes = 200 pts (NOT 400 pts!)
+  const jewel4Prefixes = calculateWeightedSumThreshold(
+    [1, 1, 1, 1],
+    { targetMatchedMods: 4, targetPerfectionPct: 100, manualMinOverride: '', isMinCleared: false },
+    {
+      weightedItems: [
+        { multiplier: 1, affixType: 'prefix' },
+        { multiplier: 1, affixType: 'prefix' },
+        { multiplier: 1, affixType: 'prefix' },
+        { multiplier: 1, affixType: 'prefix' },
+      ],
+      maxPrefixes: 2,
+      maxSuffixes: 2,
+      maxExplicitMods: 4,
+    }
+  );
+  assert.equal(jewel4Prefixes.effectiveN, 2);
+  assert.equal(jewel4Prefixes.maxScoreN, 200);
+  assert.equal(jewel4Prefixes.calculatedMin, 200);
+
+  // 5b. Checking 3 prefixes (mults 2.0, 1.5, 1.0) + 2 suffixes (mults 1.2, 0.8) on a Jewel (N=4):
+  // Must take top 2 prefixes (200 + 150) + top 2 suffixes (120 + 80) = 550 pts!
+  const jewel3Pre2Suf = calculateWeightedSumThreshold(
+    [2.0, 1.5, 1.0, 1.2, 0.8],
+    { targetMatchedMods: 4, targetPerfectionPct: 80, manualMinOverride: '', isMinCleared: false },
+    {
+      weightedItems: [
+        { multiplier: 2.0, affixType: 'prefix' },
+        { multiplier: 1.5, affixType: 'prefix' },
+        { multiplier: 1.0, affixType: 'prefix' },
+        { multiplier: 1.2, affixType: 'suffix' },
+        { multiplier: 0.8, affixType: 'suffix' },
+      ],
+      maxPrefixes: 2,
+      maxSuffixes: 2,
+      maxExplicitMods: 4,
+    }
+  );
+  assert.equal(jewel3Pre2Suf.effectiveN, 4);
+  assert.equal(jewel3Pre2Suf.maxScoreN, 550);
+  assert.equal(jewel3Pre2Suf.calculatedMin, 440);
+
+  // 5c. 6-mod gear keeps 3 Pre + 3 Suf = 6 untouched
+  const gear4Prefixes = calculateWeightedSumThreshold(
+    [1, 1, 1, 1],
+    { targetMatchedMods: 4, targetPerfectionPct: 100, manualMinOverride: '', isMinCleared: false },
+    {
+      weightedItems: [
+        { multiplier: 1, affixType: 'prefix' },
+        { multiplier: 1, affixType: 'prefix' },
+        { multiplier: 1, affixType: 'prefix' },
+        { multiplier: 1, affixType: 'prefix' },
+      ],
+      maxPrefixes: 3,
+      maxSuffixes: 3,
+      maxExplicitMods: 6,
+    }
+  );
+  assert.equal(gear4Prefixes.effectiveN, 3);
+  assert.equal(gear4Prefixes.maxScoreN, 300);
+
+  // 6. Official PoE 2 Trade JSON payload for Jewels
+  const jewelPayload = buildTradePayload({
+    category: jewelCat!,
+    baseType: 'Emerald',
+    weightedFilters: [{ statId: 'explicit.stat_2106365538', weight: 6.667 }],
+    minWeightSum: 150,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      openPrefix: true,
+      modifiersMax: '3',
+      maxReqLvl: '80',
+      maxReqStr: '100',
+      minSockets: '2',
+      minEvasion: '300',
+    },
+    emptyPrefixStatId: 'pseudo.pseudo_number_of_empty_prefix_mods',
+    modifiersStatId: 'pseudo.pseudo_number_of_affix_mods',
+  });
+  assert.equal(jewelPayload.query.type, 'Emerald');
+  assert.equal(jewelPayload.query.filters.type_filters?.filters.category?.option, 'jewel');
+  assert.equal(jewelPayload.query.filters.req_filters, undefined);
+  assert.equal(jewelPayload.query.filters.equipment_filters, undefined);
+  const jewelAndFilters = jewelPayload.query.stats.find((s) => s.type === 'and')?.filters ?? [];
+  assert.ok(jewelAndFilters.some((f) => f.id === 'pseudo.pseudo_number_of_empty_prefix_mods'));
+  assert.ok(jewelAndFilters.some((f) => f.id === 'pseudo.pseudo_number_of_affix_mods' && f.value?.max === 3));
+
+  // 7. Starter dataset + Clipboard Paste + Pin as Equipped + Uniques + Legacy hydration + Meta-Preset + Overlay
+  const starterDb = createStarterDatabase();
+  const starterStdMods = starterDb.modsByCategory['jewel.standard'] ?? [];
+  const starterTlMods = starterDb.modsByCategory['jewel.timelost'] ?? [];
+  assert.ok(starterStdMods.length >= 10);
+  assert.ok(starterTlMods.length >= 4);
+  assert.equal((starterDb.basesByCategory?.['jewel.standard'] ?? []).length, 3);
+  assert.equal((starterDb.basesByCategory?.['jewel.timelost'] ?? []).length, 3);
+
+  // Paste Rare Emerald Jewel (2 Prefixes + 1 Suffix -> 0 open prefix, 1 open suffix, 1 open total)
+  const rareEmeraldText = [
+    'Item Class: Jewels',
+    'Rarity: Rare',
+    'Gale Shard',
+    'Emerald',
+    '--------',
+    'Item Level: 81',
+    '--------',
+    '14% increased Evasion Rating',
+    '12% increased Projectile Damage',
+    '13% increased Critical Hit Chance',
+    '--------',
+    'Place into an allocated Jewel Socket on the Passive Skill Tree. Right click to remove from the Socket.',
+  ].join('\n');
+  assert.equal(looksLikePoe2ItemText(rareEmeraldText), true);
+  const parsedEmerald = parsePoe2ItemText(rareEmeraldText, starterDb);
+  assert.equal(parsedEmerald.isValid, true);
+  assert.equal(parsedEmerald.categoryId, 'jewel.standard');
+  assert.equal(parsedEmerald.baseType, 'Emerald');
+  assert.equal(parsedEmerald.matchedMods.length, 3);
+  assert.equal(parsedEmerald.pseudoTotals.emptyPrefixCount, 0);
+  assert.equal(parsedEmerald.pseudoTotals.emptySuffixCount, 1);
+  assert.equal(parsedEmerald.pseudoTotals.emptyModCount, 1);
+  assert.equal(parsedEmerald.ignoredLines.filter((l) => l.reason === 'unmatched').length, 0);
+
+  // Paste Rare Time-Lost Ruby Jewel (1 Prefix + 1 Suffix -> 1 open prefix, 1 open suffix, 2 open total)
+  const rareTimeLostText = [
+    'Item Class: Jewels',
+    'Rarity: Rare',
+    'Echo Core',
+    'Time-Lost Ruby',
+    '--------',
+    'Radius: Large',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    'Notable Passive Skills in Radius also grant 14% increased Armour',
+    'Small Passive Skills in Radius also grant 3% increased Attack Speed',
+    '--------',
+    'Place into an allocated Jewel Socket on the Passive Skill Tree. Right click to remove from the Socket.',
+  ].join('\n');
+  const parsedTimeLost = parsePoe2ItemText(rareTimeLostText, starterDb);
+  assert.equal(parsedTimeLost.isValid, true);
+  assert.equal(parsedTimeLost.categoryId, 'jewel.timelost');
+  assert.equal(parsedTimeLost.baseType, 'Time-Lost Ruby');
+  assert.equal(parsedTimeLost.matchedMods.length, 2);
+  assert.equal(parsedTimeLost.pseudoTotals.emptyPrefixCount, 1);
+  assert.equal(parsedTimeLost.pseudoTotals.emptySuffixCount, 1);
+  assert.equal(parsedTimeLost.pseudoTotals.emptyModCount, 2);
+
+  // Build load plan for Emerald caps targetN <= 4 and preserves Emerald base
+  const emeraldLoadPlan = buildItemLoadPlan({
+    parsed: parsedEmerald,
+    fallbackCategoryId: 'jewel.standard',
+    fallbackDefenseSubtype: 'all',
+    database: starterDb,
+    maxIlvl: 82,
+    currentThresholdSettings: DEFAULT_THRESHOLD_SETTINGS,
+    customMods: [],
+    vmaxOverrides: {},
+    options: {
+      groupResistancesIntoPseudo: false,
+      setBaseType: true,
+      includeMinSockets: false,
+      upgradeMode: 'plus10',
+    },
+  });
+  assert.equal(emeraldLoadPlan.targetCategoryId, 'jewel.standard');
+  assert.equal(emeraldLoadPlan.targetBaseType, 'Emerald');
+  assert.ok(emeraldLoadPlan.targetN >= 1 && emeraldLoadPlan.targetN <= 4);
+
+  // Pin as Equipped evaluation for a Jewel preset uses 2/2/4 caps cleanly
+  const emeraldPreset = {
+    ...createExampleBootsPreset('Standard'),
+    id: 'preset-emerald-jewel',
+    name: 'Emerald Crit/EV',
+    categoryId: 'jewel.standard',
+    defenseSubtype: 'all' as const,
+    baseType: 'Emerald',
+    selectedMods: emeraldLoadPlan.selectedMods,
+    threshold: {
+      targetMatchedMods: 4,
+      targetPerfectionPct: 80,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    pinnedItem: { rawText: rareEmeraldText, pinnedAt: Date.now() },
+  };
+  const pinnedJewelEval = evaluatePinnedItemAgainstPreset(
+    rareEmeraldText,
+    emeraldPreset,
+    starterDb
+  );
+  assert.equal(pinnedJewelEval.isValid, true);
+  assert.equal(pinnedJewelEval.hasHolistic, false);
+  assert.equal(pinnedJewelEval.weightedMax, 300);
+  // (14/20 + 12/18 + 13/15) * 100 = 223.33 / 300 = 74.4%
+  assert.ok((pinnedJewelEval.weightedPerfectionPct ?? 0) > 70 && (pinnedJewelEval.weightedPerfectionPct ?? 0) < 80);
+
+  // Starter Unique Jewels map to jewel.standard / jewel.timelost (no other.jewel)
+  const theAdorned = (starterDb.uniques ?? []).find((u) => u.name === 'The Adorned');
+  const againstDarkness = (starterDb.uniques ?? []).find((u) => u.name === 'Against the Darkness');
+  assert.ok(theAdorned);
+  assert.ok(againstDarkness);
+  assert.equal(theAdorned!.categoryId, 'jewel.standard');
+  assert.equal(againstDarkness!.categoryId, 'jewel.timelost');
+
+  // Legacy `other.jewel` preset hydrates seamlessly to `jewel.standard`
+  const legacyHydrated = hydrateRarePresetAgainstDb({
+    presetName: 'Legacy Jewel',
+    categoryId: 'other.jewel',
+    defenseSubtype: 'all',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: [],
+    database: starterDb,
+    customMods: [],
+  });
+  assert.equal(legacyHydrated.categoryId, 'jewel.standard');
+
+  // Meta-Preset default core scope leaves Jewels unchecked by default
+  assert.equal(DEFAULT_META_CORE_CATEGORIES.includes('jewel.standard'), false);
+  assert.equal(DEFAULT_META_CORE_CATEGORIES.includes('jewel.timelost'), false);
+
+  // Trade Overlay context & userscript fallback host when .itemPopupAdditional is absent (Jewels!)
+  const jewelOverlayCtx = buildTradeOverlayContext({
+    mode: 'rare',
+    label: 'Emerald',
+    weightedMax: 300,
+    holisticResult: null,
+  });
+  assert.ok(jewelOverlayCtx);
+  assert.equal(jewelOverlayCtx.wMax, 300);
+  assert.equal(jewelOverlayCtx.hm, undefined);
+  const overlayScript = buildTradeOverlayUserscript(APP_VERSION);
+  assert.ok(overlayScript.includes('ew-overlay-fallback-bar'));
+  assert.doesNotThrow(() => new Function(overlayScript));
+});
+
 
 
 

@@ -93,7 +93,7 @@ const FILENAME_CATEGORY_FALLBACK: Record<string, { categoryId: string; categoryL
   'trap.lua': { categoryId: 'weapon.trap', categoryLabel: 'Trap' },
   'traps.lua': { categoryId: 'weapon.trap', categoryLabel: 'Trap' },
   'charm.lua': { categoryId: 'other.charm', categoryLabel: 'Charm' },
-  'jewel.lua': { categoryId: 'other.jewel', categoryLabel: 'Jewel' },
+  'jewel.lua': { categoryId: 'jewel.standard', categoryLabel: 'Jewel' },
   'flask.lua': { categoryId: 'other.flask', categoryLabel: 'Flask' },
   'talisman.lua': { categoryId: 'other.talisman', categoryLabel: 'Talisman' },
   'special.lua': { categoryId: 'other.special', categoryLabel: 'Unique' },
@@ -276,8 +276,11 @@ export function resolveUniqueCategory(
   if (/\bcharm\b/i.test(cleanBase)) {
     return { categoryId: 'other.charm', categoryLabel: 'Charm' };
   }
-  if (/\bjewel\b|\bdiamond\b|\bemerald\b|\bruby\b|\bsapphire\b|\btime-lost\b/i.test(cleanBase)) {
-    return { categoryId: 'other.jewel', categoryLabel: 'Jewel' };
+  if (/\btime[-\s]?lost\b/i.test(cleanBase)) {
+    return { categoryId: 'jewel.timelost', categoryLabel: 'Time-Lost Jewel' };
+  }
+  if (/\bjewel\b|\bdiamond\b|\bemerald\b|\bruby\b|\bsapphire\b/i.test(cleanBase)) {
+    return { categoryId: 'jewel.standard', categoryLabel: 'Jewel' };
   }
   if (/\bflask\b/i.test(cleanBase)) {
     return { categoryId: 'other.flask', categoryLabel: 'Flask' };
@@ -1121,6 +1124,36 @@ function getUniqueStatCandidates(
   return candidates;
 }
 
+function shouldPreferLocalUniqueStat(template: string, categoryId: string): boolean {
+  const clean = template.trim();
+  if (!clean) return false;
+  if (/\b(global|from\s+equipped|while|when|if\s+you|recently|allies|minions)\b/i.test(clean)) {
+    return false;
+  }
+  const isArmourOrOffhandDefense =
+    categoryId.startsWith('armour.') ||
+    categoryId === 'offhand.shield' ||
+    categoryId === 'offhand.buckler' ||
+    categoryId === 'offhand.focus';
+  if (isArmourOrOffhandDefense) {
+    return (
+      /^#%\s+increased\s+(?:armour|evasion\s+rating|energy\s+shield|armour\s+and\s+evasion|armour\s+and\s+energy\s+shield|evasion\s+and\s+energy\s+shield|block\s+chance)$/i.test(
+        clean
+      ) ||
+      /^\+?#\s+to\s+(?:armour|evasion\s+rating|maximum\s+energy\s+shield)$/i.test(clean)
+    );
+  }
+  if (categoryId.startsWith('weapon.')) {
+    if (/\bto\s+(?:attacks|spells)\b/i.test(clean)) return false;
+    return (
+      /^#%\s+increased\s+(?:physical\s+damage|attack\s+speed)$/i.test(clean) ||
+      /^\+?#%\s+to\s+critical\s+(?:hit|strike)\s+chance$/i.test(clean) ||
+      /^adds\s+#\s+to\s+#\s+(?:physical|fire|cold|lightning|chaos)\s+damage$/i.test(clean)
+    );
+  }
+  return false;
+}
+
 /**
  * Strictly `O(1)` Trade `stat_id` resolution for a single Unique stat line:
  *  1. Checks user `manualMappings` override first.
@@ -1175,12 +1208,18 @@ export function resolveUniqueStatTradeId(
 
   // 3. Pre-indexed O(1) StatLookupIndex lookup
   const preferredType = statLine.section === 'implicit' ? 'implicit' : 'explicit';
+  const preferLocal = shouldPreferLocalUniqueStat(statLine.normalizedTemplate, categoryId);
   const pickBest = (list?: TradeStatEntry[]): TradeStatEntry | undefined => {
     if (!list || list.length === 0) return undefined;
     if (list.length === 1) return list[0];
-    // For non-category-base matches, prefer non-local global stat over (Local) unless weapon/armour base matched above
-    const nonLocal = list.find((e) => !/\(local\)/i.test(e.text));
-    return nonLocal ?? list[0];
+    if (preferLocal) {
+      const localEntry = list.find((e) => /\(local\)/i.test(e.text));
+      if (localEntry) return localEntry;
+    } else {
+      const nonLocal = list.find((e) => !/\(local\)/i.test(e.text));
+      if (nonLocal) return nonLocal;
+    }
+    return list[0];
   };
 
   const directPreferred =

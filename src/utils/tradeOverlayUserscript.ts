@@ -485,10 +485,8 @@ export function buildTradeOverlayUserscript(appVersion: string): string {
 
   function renderRow(row) {
     if (!currentCtx) return;
-    const additional = row.querySelector('.itemPopupAdditional');
-    if (!additional) return;
-
-    const existingPill = additional.querySelector('.' + PILL_CLASS);
+    const existingAdditional = row.querySelector('.itemPopupAdditional');
+    const existingPill = row.querySelector('.' + PILL_CLASS);
     if (existingPill && row.dataset.ewSig === currentCtxSig) {
       return;
     }
@@ -607,8 +605,27 @@ export function buildTradeOverlayUserscript(appVersion: string): string {
       pill.appendChild(span);
     });
 
+    let host = existingAdditional;
+    if (!host) {
+      host = row.querySelector('.ew-overlay-fallback-bar');
+      if (!host) {
+        const container =
+          row.querySelector('.middle .itemPopupContainer') ||
+          row.querySelector('.itemPopupContainer') ||
+          row.querySelector('.middle');
+        if (!container) {
+          row.dataset.ewSig = currentCtxSig;
+          return;
+        }
+        host = document.createElement('div');
+        host.className = 'ew-overlay-fallback-bar';
+        host.style.cssText = 'display:flex;justify-content:flex-end;padding:3px 6px;';
+        container.appendChild(host);
+      }
+    }
+
     if (!existingPill) {
-      additional.appendChild(pill);
+      host.appendChild(pill);
     }
     row.dataset.ewSig = currentCtxSig;
   }

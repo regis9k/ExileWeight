@@ -850,6 +850,8 @@ export type TradeStatResolutionTier =
 export interface ModTradeStatMatchResult {
   statId?: string;
   statText?: string;
+  /** Upgraded display text when RePoE omits an outer wrapper (e.g. Time-Lost Jewel Small/Notable Passive Skills in Radius). */
+  resolvedDisplayText?: string;
   isManual: boolean;
   resolutionTier: TradeStatResolutionTier;
   primaryRepoeStatId?: string;
@@ -1067,6 +1069,10 @@ function pickBestCandidateWithTier(
 
   if (poolCandidates.length === 0) return undefined;
   if (poolCandidates.length === 1) {
+    // Never bind a strictly global mod (e.g. Jewel / Jewellery) to an explicitly `(Local)` Trade stat
+    if (!preferLocal && hasLocalHint(poolCandidates[0])) {
+      return undefined;
+    }
     return { entry: poolCandidates[0], tier: 'unique' };
   }
 
@@ -1081,6 +1087,11 @@ function pickBestCandidateWithTier(
       return { entry: chosenGroup[0], tier: 'ee2_local_hint' };
     }
     return { entry: chosenGroup[0], tier: 'unverified_ambiguous' };
+  }
+
+  // If every candidate in this pool is explicitly tagged `(Local)` and we need a global stat, do not bind to `(Local)`
+  if (!preferLocal && localTagged.length === poolCandidates.length) {
+    return undefined;
   }
 
   // Tier 4: Safe fallback — NEVER blindly pick #2 for `local_*` stats.
@@ -1208,8 +1219,94 @@ export function matchModToTradeStat(
 
   const preferredTypes = getPreferredPoolTypesForMod(mod);
 
+  // Time-Lost Jewels (`jewel.timelost`): non-corrupted, non-local-radius mods in RePoE omit the
+  // in-game "Small Passive Skills in Radius also grant " / "Notable Passive Skills in Radius also grant "
+  // wrapper AND share raw `statIds` with standard Jewels. Resolve them strictly against wrapped
+  // Trade stats so they NEVER bind to standard Jewel stat IDs.
+  const isTimeLostGrantedRadiusMod =
+    mod.categoryId === 'jewel.timelost' &&
+    mod.pool !== 'corrupted' &&
+    !(primaryRepoeStatId && primaryRepoeStatId.startsWith('local_jewel_'));
+
+  if (isTimeLostGrantedRadiusMod) {
+    const alreadyWrapped = /^(Small|Notable)\s+Passive\s+Skills\s+in\s+Radius\s+also\s+grant\s+/i.test(
+      mod.text
+    );
+    const mentionsRadius = /\bin\s+radius\b|\bupgrades\s+radius\b/i.test(mod.text);
+
+    if (alreadyWrapped) {
+      const wrappedHit = matchSingleTemplateWithTier(mod.text, index, preferredTypes, false);
+      if (wrappedHit) {
+        return {
+          statId: wrappedHit.entry.id,
+          statText: wrappedHit.entry.text,
+          isManual: false,
+          resolutionTier: wrappedHit.tier,
+          primaryRepoeStatId,
+          isLocal: false,
+        };
+      }
+    } else if (!mentionsRadius && mod.text.trim()) {
+      const baseText = mod.text.trim();
+      const lookupBodies = Array.from(
+        new Set(
+          [
+            baseText,
+            baseText.replace(/\bcharges\b/gi, 'charge'),
+            baseText.replace(/\breduced\b/gi, 'increased'),
+            baseText.replace(/\bincreased\b/gi, 'reduced'),
+          ].filter(Boolean)
+        )
+      );
+
+      const tryPrefix = (prefix: string) => {
+        for (const body of lookupBodies) {
+          const hit = matchSingleTemplateWithTier(`${prefix}${body}`, index, preferredTypes, false);
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      const smallPrefix = 'Small Passive Skills in Radius also grant ';
+      const notablePrefix = 'Notable Passive Skills in Radius also grant ';
+      const smallHit = tryPrefix(smallPrefix);
+      const notableHit = tryPrefix(notablePrefix);
+
+      let chosen: { prefix: string; hit: NonNullable<typeof smallHit> } | null = null;
+      if (smallHit && !notableHit) {
+        chosen = { prefix: smallPrefix, hit: smallHit };
+      } else if (notableHit && !smallHit) {
+        chosen = { prefix: notablePrefix, hit: notableHit };
+      } else if (smallHit && notableHit) {
+        // Disambiguate rare shared stats (e.g. Desecrated `% increased maximum Life/Mana`) by exact pool type first
+        const primaryPool = preferredTypes[0] ?? 'explicit';
+        const notableExactPool = notableHit.entry.type === primaryPool;
+        const smallExactPool = smallHit.entry.type === primaryPool;
+        if (notableExactPool && !smallExactPool) {
+          chosen = { prefix: notablePrefix, hit: notableHit };
+        } else if (smallExactPool && !notableExactPool) {
+          chosen = { prefix: smallPrefix, hit: smallHit };
+        } else {
+          chosen = { prefix: notablePrefix, hit: notableHit };
+        }
+      }
+
+      if (chosen) {
+        return {
+          statId: chosen.hit.entry.id,
+          statText: chosen.hit.entry.text,
+          resolvedDisplayText: `${chosen.prefix}${baseText}`,
+          isManual: false,
+          resolutionTier: chosen.hit.tier,
+          primaryRepoeStatId,
+          isLocal: false,
+        };
+      }
+    }
+  }
+
   // Tier 2: Built-in verified RePoE -> Trade hash dictionary (`VERIFIED_REPOE_TRADE_MAP`)
-  if (primaryRepoeStatId) {
+  if (primaryRepoeStatId && !isTimeLostGrantedRadiusMod) {
     const verifiedHash = VERIFIED_REPOE_TRADE_MAP[primaryRepoeStatId];
     if (verifiedHash) {
       const verifiedHit = resolveStatHashInIndex(verifiedHash, preferredTypes, index);
@@ -1640,15 +1737,20 @@ export function remapAllCategoryMods(
       const cleanedMod = cleanedText === mod.text ? mod : { ...mod, text: cleanedText };
       const res = matchModToTradeStat(cleanedMod, index, manualMappings);
       if (res.statId) matchedCount++;
-      const upgradedText =
-        cleanedMod.isFallbackText && !cleanedMod.isHybrid && res.statText
+      const upgradedText = res.resolvedDisplayText
+        ? cleanPoe2Markup(res.resolvedDisplayText)
+        : cleanedMod.isFallbackText && !cleanedMod.isHybrid && res.statText
           ? cleanPoe2Markup(res.statText)
           : cleanedText;
       return {
         ...cleanedMod,
         text: upgradedText,
         isFallbackText:
-          cleanedMod.isFallbackText && (!res.statText || cleanedMod.isHybrid) ? true : false,
+          res.resolvedDisplayText
+            ? false
+            : cleanedMod.isFallbackText && (!res.statText || cleanedMod.isHybrid)
+              ? true
+              : false,
         tradeStatId: res.statId,
         tradeStatText: res.statText,
       };

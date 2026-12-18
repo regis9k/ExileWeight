@@ -58,7 +58,8 @@ export function hydrateRarePresetAgainstDb(params: {
   } = params;
 
   const categories = database.categories.length > 0 ? database.categories : POE2_CATEGORIES;
-  const matchedCat = categories.find((c) => c.id === rawCategoryId);
+  const normalizedCategoryId = rawCategoryId === 'other.jewel' ? 'jewel.standard' : rawCategoryId;
+  const matchedCat = categories.find((c) => c.id === normalizedCategoryId);
   const categoryFallback = !matchedCat;
   const resolvedCat = matchedCat ?? categories[0] ?? POE2_CATEGORIES[0];
   const resolvedCategoryId = resolvedCat.id;

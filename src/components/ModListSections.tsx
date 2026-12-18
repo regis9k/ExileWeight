@@ -29,6 +29,7 @@ interface ModListSectionsProps {
   vmaxOverrides: VmaxOverrides;
   holisticLocalModIds?: Set<string>;
   pseudoCoveredModIds?: Set<string>;
+  baseAffinityBadgesByModId?: Map<string, string[]>;
   redundantPseudoCoveredCount?: number;
   hasActiveResistDeficits?: boolean;
   onOpenResistTuner?: () => void;
@@ -59,6 +60,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   vmaxOverrides,
   holisticLocalModIds,
   pseudoCoveredModIds,
+  baseAffinityBadgesByModId,
   redundantPseudoCoveredCount = 0,
   hasActiveResistDeficits = false,
   onOpenResistTuner,
@@ -217,6 +219,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
         vmaxOverride={vmaxOverrides[mod.id]}
         isInHolistic={Boolean(holisticLocalModIds && holisticLocalModIds.has(mod.id))}
         isInPseudo={Boolean(pseudoCoveredModIds && pseudoCoveredModIds.has(mod.id))}
+        baseAffinityBadges={baseAffinityBadgesByModId?.get(mod.id)}
         onToggle={onToggleMod}
         onMultiplierChange={onMultiplierChange}
         onCycleMode={onCycleMode}

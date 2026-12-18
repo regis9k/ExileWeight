@@ -1,4 +1,5 @@
 import {
+  hasCategoryRequirements,
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
@@ -483,30 +484,32 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     };
   }
 
-  // Requirements (Max) filters — strictly emitted via req_filters (never ilvl in type_filters)
-  const reqFilters: NonNullable<Poe2TradePayload['query']['filters']['req_filters']>['filters'] = {};
-  const reqLvl = parsePositiveIntFilter(filters.maxReqLvl, 100);
-  const reqStr = parsePositiveIntFilter(filters.maxReqStr);
-  const reqDex = parsePositiveIntFilter(filters.maxReqDex);
-  const reqInt = parsePositiveIntFilter(filters.maxReqInt);
+  // Requirements (Max) filters — strictly emitted via req_filters (skipped for categories without requirements like Jewels)
+  if (hasCategoryRequirements(category)) {
+    const reqFilters: NonNullable<Poe2TradePayload['query']['filters']['req_filters']>['filters'] = {};
+    const reqLvl = parsePositiveIntFilter(filters.maxReqLvl, 100);
+    const reqStr = parsePositiveIntFilter(filters.maxReqStr);
+    const reqDex = parsePositiveIntFilter(filters.maxReqDex);
+    const reqInt = parsePositiveIntFilter(filters.maxReqInt);
 
-  if (reqLvl !== null) {
-    reqFilters.lvl = { max: reqLvl };
-  }
-  if (reqStr !== null) {
-    reqFilters.str = { max: reqStr };
-  }
-  if (reqDex !== null) {
-    reqFilters.dex = { max: reqDex };
-  }
-  if (reqInt !== null) {
-    reqFilters.int = { max: reqInt };
-  }
+    if (reqLvl !== null) {
+      reqFilters.lvl = { max: reqLvl };
+    }
+    if (reqStr !== null) {
+      reqFilters.str = { max: reqStr };
+    }
+    if (reqDex !== null) {
+      reqFilters.dex = { max: reqDex };
+    }
+    if (reqInt !== null) {
+      reqFilters.int = { max: reqInt };
+    }
 
-  if (Object.keys(reqFilters).length > 0) {
-    queryFilters.req_filters = {
-      filters: reqFilters,
-    };
+    if (Object.keys(reqFilters).length > 0) {
+      queryFilters.req_filters = {
+        filters: reqFilters,
+      };
+    }
   }
 
   // Resolve PoE 2 Trade API sort order (equipment sorts work even without weighted filters;

@@ -1,4 +1,4 @@
-export type ItemCategoryGroup = 'armour' | 'offhand' | 'jewellery' | 'weapon' | 'other';
+export type ItemCategoryGroup = 'armour' | 'offhand' | 'jewellery' | 'jewel' | 'weapon' | 'other';
 
 export type DefenseSubtype =
   | 'all'
@@ -32,6 +32,16 @@ export interface ItemCategoryMeta {
   hasSpirit?: boolean;
   /** Auto-derived from indexed base items: true if equipment supports augmentable sockets */
   hasSockets?: boolean;
+  /** Whether this category has character level / attribute requirements (`req_filters`) — false for Jewels */
+  hasRequirements?: boolean;
+  /** Maximum explicit prefixes allowed on a Rare item in this category (default 3; 2 for Jewels) */
+  maxPrefixes?: number;
+  /** Maximum explicit suffixes allowed on a Rare item in this category (default 3; 2 for Jewels) */
+  maxSuffixes?: number;
+  /** Maximum total explicit modifiers allowed on a Rare item in this category (default 6; 4 for Jewels) */
+  maxExplicitMods?: number;
+  /** Whether selecting a specific Base Type strictly filters the mod pool using RePoE base tags (true for Jewels) */
+  hasBaseTypeTagFiltering?: boolean;
   /** True when dynamically discovered from RePoE base_items.min.json rather than built-in static catalog */
   isDynamic?: boolean;
 }
@@ -114,6 +124,16 @@ export interface ModDefinition {
    * Defense subtypes where this mod can roll. Empty or undefined means all subtypes for the category.
    */
   defenseSubtypes?: DefenseSubtype[];
+  /**
+   * When present on base-tag-filtered categories (e.g. Jewels), exact Base Type names
+   * on which this mod has `spawn_weight > 0` in RePoE.
+   */
+  eligibleBaseNames?: string[];
+  /**
+   * Optional RePoE order-dependent `spawn_weights` preserved for Base-Type tag filtering
+   * (e.g. Jewels: `str_jewel`, `dex_jewel`, `int_jewel`, `radius_jewel`, etc.).
+   */
+  spawnWeights?: Array<{ tag: string; weight: number }>;
   tiers: ModTier[];
   /**
    * Auto-matched official PoE 2 Trade stat ID (e.g. "explicit.stat_3299347043").
@@ -299,6 +319,8 @@ export interface BaseItemEntry {
   defences?: BaseItemDefences;
   weapon?: BaseItemWeaponStats;
   spirit?: number;
+  /** Exact RePoE tags on this base item (used for Base-Type tag filtering on Jewels, e.g. `str_jewel`, `dex_jewel`, `int_jewel`) */
+  tags?: string[];
   implicitsFull?: string[];
 }
 
@@ -359,7 +381,7 @@ export interface UniqueItemRecord {
   name: string;
   baseType: string;
   baseTypeByVariant?: Record<number, string>; // 1-based variant index -> clean base type name
-  categoryId: string; // Matched ExileWeight categoryId (e.g. 'armour.gloves') or 'other.charm' / 'other.jewel' / 'other.flask'
+  categoryId: string; // Matched ExileWeight categoryId (e.g. 'armour.gloves', 'jewel.standard', 'jewel.timelost') or 'other.charm' / 'other.flask'
   categoryLabel: string; // Human-readable label, e.g. 'Gloves', 'Body Armour', 'Jewel'
   sourceFile: string; // e.g. 'gloves.lua'
   variants: string[]; // Variant labels from "Variant:" lines (empty if single variant)

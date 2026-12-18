@@ -102,6 +102,45 @@ export const POE2_CATEGORIES: ItemCategoryMeta[] = [
     isWeapon: false,
     defaultTags: ['belt', 'default'],
   },
+  // Jewels (2 Prefixes + 2 Suffixes = 4 Explicit Mods max; Base-Type RePoE tag filtering)
+  {
+    id: 'jewel.standard',
+    label: 'Jewel',
+    group: 'jewel',
+    hasDefenseSubtypes: false,
+    isWeapon: false,
+    defaultTags: ['jewel', 'default'],
+    itemClass: 'Jewel',
+    tradeCategorySlug: 'jewel',
+    hasArmourDefense: false,
+    hasWeaponDamage: false,
+    hasSpirit: false,
+    hasSockets: false,
+    hasRequirements: false,
+    maxPrefixes: 2,
+    maxSuffixes: 2,
+    maxExplicitMods: 4,
+    hasBaseTypeTagFiltering: true,
+  },
+  {
+    id: 'jewel.timelost',
+    label: 'Time-Lost Jewel',
+    group: 'jewel',
+    hasDefenseSubtypes: false,
+    isWeapon: false,
+    defaultTags: ['jewel', 'radius_jewel', 'default'],
+    itemClass: 'Jewel',
+    tradeCategorySlug: 'jewel',
+    hasArmourDefense: false,
+    hasWeaponDamage: false,
+    hasSpirit: false,
+    hasSockets: false,
+    hasRequirements: false,
+    maxPrefixes: 2,
+    maxSuffixes: 2,
+    maxExplicitMods: 4,
+    hasBaseTypeTagFiltering: true,
+  },
   // Weapons
   {
     id: 'weapon.bow',
@@ -245,9 +284,99 @@ export const CATEGORY_GROUP_LABELS: Record<ItemCategoryMeta['group'], string> = 
   armour: 'Armour',
   offhand: 'Off-Hand',
   jewellery: 'Jewellery',
+  jewel: 'Jewels',
   weapon: 'Weapons',
   other: 'Other Equipment',
 };
+
+export interface CategoryAffixCaps {
+  maxPrefixes: number;
+  maxSuffixes: number;
+  maxExplicitMods: number;
+}
+
+export const DEFAULT_CATEGORY_AFFIX_CAPS: CategoryAffixCaps = {
+  maxPrefixes: 3,
+  maxSuffixes: 3,
+  maxExplicitMods: 6,
+};
+
+export function isJewelCategory(
+  categoryOrId: ItemCategoryMeta | string | undefined | null
+): boolean {
+  if (!categoryOrId) return false;
+  if (typeof categoryOrId === 'string') {
+    return (
+      categoryOrId === 'jewel.standard' ||
+      categoryOrId === 'jewel.timelost' ||
+      categoryOrId === 'other.jewel' ||
+      categoryOrId.startsWith('jewel.')
+    );
+  }
+  return (
+    categoryOrId.group === 'jewel' ||
+    categoryOrId.id === 'jewel.standard' ||
+    categoryOrId.id === 'jewel.timelost' ||
+    categoryOrId.id === 'other.jewel' ||
+    categoryOrId.id.startsWith('jewel.')
+  );
+}
+
+export function isTimeLostJewelCategory(
+  categoryOrId: ItemCategoryMeta | string | undefined | null
+): boolean {
+  if (!categoryOrId) return false;
+  const id = typeof categoryOrId === 'string' ? categoryOrId : categoryOrId.id;
+  return id === 'jewel.timelost';
+}
+
+export function getCategoryAffixCaps(
+  categoryOrId?: ItemCategoryMeta | string | null,
+  categories?: readonly ItemCategoryMeta[]
+): CategoryAffixCaps {
+  if (!categoryOrId) return DEFAULT_CATEGORY_AFFIX_CAPS;
+  const category =
+    typeof categoryOrId === 'string'
+      ? (categories?.find((c) => c.id === categoryOrId) ??
+          POE2_CATEGORIES.find((c) => c.id === categoryOrId))
+      : categoryOrId;
+  if (
+    category &&
+    (typeof category.maxPrefixes === 'number' ||
+      typeof category.maxSuffixes === 'number' ||
+      typeof category.maxExplicitMods === 'number')
+  ) {
+    const maxPrefixes = Math.max(1, Math.floor(category.maxPrefixes ?? 3));
+    const maxSuffixes = Math.max(1, Math.floor(category.maxSuffixes ?? 3));
+    const maxExplicitMods = Math.max(
+      1,
+      Math.floor(category.maxExplicitMods ?? maxPrefixes + maxSuffixes)
+    );
+    return { maxPrefixes, maxSuffixes, maxExplicitMods };
+  }
+  if (isJewelCategory(category ?? categoryOrId)) {
+    return { maxPrefixes: 2, maxSuffixes: 2, maxExplicitMods: 4 };
+  }
+  return DEFAULT_CATEGORY_AFFIX_CAPS;
+}
+
+export function hasCategoryRequirements(
+  category?: ItemCategoryMeta | null
+): boolean {
+  if (!category) return true;
+  if (typeof category.hasRequirements === 'boolean') return category.hasRequirements;
+  return !isJewelCategory(category);
+}
+
+export function hasBaseTypeTagFiltering(
+  category?: ItemCategoryMeta | null
+): boolean {
+  if (!category) return false;
+  if (typeof category.hasBaseTypeTagFiltering === 'boolean') {
+    return category.hasBaseTypeTagFiltering;
+  }
+  return isJewelCategory(category);
+}
 
 const ARMOUR_DEFENSE_CATEGORY_IDS = new Set([
   'armour.helmet',
@@ -361,6 +490,10 @@ const STATIC_CATEGORY_SLUG_ALIASES: Record<string, string> = {
   rings: 'accessory.ring',
   belt: 'accessory.belt',
   belts: 'accessory.belt',
+  jewel: 'jewel',
+  jewels: 'jewel',
+  'time lost jewel': 'jewel',
+  'time-lost jewel': 'jewel',
   bow: 'weapon.bow',
   bows: 'weapon.bow',
   crossbow: 'weapon.crossbow',

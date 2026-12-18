@@ -1,4 +1,4 @@
-import { POE2_CATEGORIES, getCategoryById } from '../data/categories';
+import { POE2_CATEGORIES, getCategoryAffixCaps, getCategoryById } from '../data/categories';
 import {
   CategorySlugOverrides,
   CustomEssenceMod,
@@ -350,11 +350,23 @@ function resolveRarePresetContext(
   const pseudoResistanceMultipliers = mappedWeightedEntries
     .filter((e) => e.mod.isPseudo && !e.mod.pseudoMeta?.isModifierCount)
     .map((e) => e.multiplier);
+  const affixCaps = getCategoryAffixCaps(category);
 
   const thresholdCalc = calculateWeightedSumThreshold(
     mappedWeightedEntries.map((e) => e.multiplier),
     preset.threshold,
-    { pseudoResistanceMultipliers }
+    {
+      pseudoResistanceMultipliers,
+      maxPrefixes: affixCaps.maxPrefixes,
+      maxSuffixes: affixCaps.maxSuffixes,
+      maxExplicitMods: affixCaps.maxExplicitMods,
+      weightedItems: mappedWeightedEntries.map((e) => ({
+        multiplier: e.multiplier,
+        affixType: e.mod.affixType,
+        isPseudo: e.mod.isPseudo,
+        isModifierCount: e.mod.pseudoMeta?.isModifierCount,
+      })),
+    }
   );
 
   return {

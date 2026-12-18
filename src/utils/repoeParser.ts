@@ -46,7 +46,7 @@ import {
 } from './statMatcher';
 import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 10;
+export const CURRENT_REPOE_SCHEMA_VERSION = 11;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -176,6 +176,8 @@ const ITEM_CLASS_TO_CATEGORY: Record<string, string> = {
   Rings: 'accessory.ring',
   Belt: 'accessory.belt',
   Belts: 'accessory.belt',
+  Jewel: 'jewel.standard',
+  Jewels: 'jewel.standard',
   Bow: 'weapon.bow',
   Bows: 'weapon.bow',
   Crossbow: 'weapon.crossbow',
@@ -238,6 +240,10 @@ const NORMALIZED_CLASS_TO_CATEGORY: Record<string, string> = {
   rings: 'accessory.ring',
   belt: 'accessory.belt',
   belts: 'accessory.belt',
+  jewel: 'jewel.standard',
+  jewels: 'jewel.standard',
+  'time lost jewel': 'jewel.timelost',
+  'time-lost jewel': 'jewel.timelost',
   bow: 'weapon.bow',
   bows: 'weapon.bow',
   crossbow: 'weapon.crossbow',
@@ -296,7 +302,7 @@ const NORMALIZED_CLASS_TO_CATEGORY: Record<string, string> = {
 
 const CATEGORY_ID_SET = new Set(POE2_CATEGORIES.map((c) => c.id));
 
-const VALID_DOMAINS = new Set(['item', 'desecrated', 'crafted', 'unveiled', 'abyss', 'corrupted', 'essence']);
+const VALID_DOMAINS = new Set(['item', 'jewel', 'misc', 'desecrated', 'crafted', 'unveiled', 'abyss', 'corrupted', 'essence']);
 
 /**
  * Safety-net descriptions for core PoE 2 local weapon/armour stats in case a custom RePoE mirror
@@ -329,10 +335,66 @@ const BUILTIN_STAT_FALLBACKS: Record<
  * (currency, maps, waystones, tablets, gems, runes, soul cores, omens, catalysts, quest items, etc.).
  */
 const NON_EQUIPPABLE_ITEM_CLASS_RE =
-  /^(?:stackable\s+currency|currency|socketable|rune|soul\s*core|idol|omen|catalyst|essence|fossil|resonator|oil|delirium|incubator|scarab|splinter|breachstone|emblem|fragment|map\s*fragments?|maps?|waystones?|tablets?|precursor\s*tablets?|quest\s*items?|gems?|active\s*skill\s*gems?|support\s*skill\s*gems?|meta\s*skill\s*gems?|spirit\s*gems?|skill\s*gems?|support\s*gems?|divination\s*cards?|microtransactions?|hideout\s*doodads?|expedition\s*logbooks?|logbooks?|inscribed\s*ultimatums?|ultimatum|trial\s*coins?|barya|djinn\s*barya|relics?|sanctum|vault\s*keys?|keys?|heist|contracts?|blueprints?|trinkets?|corpses?|tinctures?|grafts?|memories?|misc\s*map\s*items?|pinnacle\s*keys?|uncut\s*.*gems?|life\s*flasks?|mana\s*flasks?|hybrid\s*flasks?|utility\s*flasks?|flasks?|charms?|jewels?|abyss\s*jewels?|fishing\s*rods?|unarmed|hidden\s*items?|hiddenitem|dummy\s*items?|debug\s*items?|instance\s*local\s*items?|gold|coins?)$/i;
+  /^(?:stackable\s+currency|currency|socketable|rune|soul\s*core|idol|omen|catalyst|essence|fossil|resonator|oil|delirium|incubator|scarab|splinter|breachstone|emblem|fragment|map\s*fragments?|maps?|waystones?|tablets?|precursor\s*tablets?|quest\s*items?|gems?|active\s*skill\s*gems?|support\s*skill\s*gems?|meta\s*skill\s*gems?|spirit\s*gems?|skill\s*gems?|support\s*gems?|divination\s*cards?|microtransactions?|hideout\s*doodads?|expedition\s*logbooks?|logbooks?|inscribed\s*ultimatums?|ultimatum|trial\s*coins?|barya|djinn\s*barya|relics?|sanctum|vault\s*keys?|keys?|heist|contracts?|blueprints?|trinkets?|corpses?|tinctures?|grafts?|memories?|misc\s*map\s*items?|pinnacle\s*keys?|uncut\s*.*gems?|life\s*flasks?|mana\s*flasks?|hybrid\s*flasks?|utility\s*flasks?|flasks?|charms?|abyss\s*jewels?|fishing\s*rods?|unarmed|hidden\s*items?|hiddenitem|dummy\s*items?|debug\s*items?|instance\s*local\s*items?|gold|coins?)$/i;
 
 const NON_EQUIPPABLE_ITEM_CLASS_SUBSTRING_RE =
-  /(?:currency|quest|waystone|tablet|logbook|ultimatum|barya|gem|rune|soul\s*core|omen|catalyst|fragment|splinter|breachstone|scarab|divination|microtransaction|hideout|flask|charm|jewel|relic|pinnacle|vault\s*key|map\s*item|hidden\s*item|hiddenitem|dummy\s*item|debug\s*item|instance\s*local)/i;
+  /(?:currency|quest|waystone|tablet|logbook|ultimatum|barya|gem|rune|soul\s*core|omen|catalyst|fragment|splinter|breachstone|scarab|divination|microtransaction|hideout|flask|charm|abyss\s*jewel|relic|pinnacle|vault\s*key|map\s*item|hidden\s*item|hiddenitem|dummy\s*item|debug\s*item|instance\s*local)/i;
+
+const TIMELOST_JEWEL_TAG_SET = new Set([
+  'radius_jewel',
+  'time_lost_jewel',
+  'timelost_jewel',
+  'time_lost',
+]);
+
+/**
+ * Determines whether a RePoE Jewel base item belongs to `jewel.timelost` (`Time-Lost Ruby`,
+ * `Time-Lost Emerald`, `Time-Lost Sapphire`, etc.) rather than standard `jewel.standard`.
+ */
+export function isTimeLostJewelRepoeBase(
+  baseId: string,
+  item: Pick<RepoeBaseItem, 'name' | 'tags' | 'inherits_from'>
+): boolean {
+  const name = typeof item.name === 'string' ? item.name.trim() : '';
+  if (/^time[-\s]?lost\b/i.test(name)) return true;
+  if (Array.isArray(item.tags)) {
+    for (const tag of item.tags) {
+      const lower = tag.toLowerCase();
+      if (TIMELOST_JEWEL_TAG_SET.has(lower) || lower.includes('time_lost') || lower.includes('timelost')) {
+        return true;
+      }
+    }
+  }
+  if (typeof baseId === 'string' && /time_?lost/i.test(baseId)) return true;
+  if (typeof item.inherits_from === 'string' && /time_?lost/i.test(item.inherits_from)) return true;
+  return false;
+}
+
+/**
+ * Resolves a RePoE base item's exact ExileWeight category ID, cleanly splitting `item_class === "Jewel"`
+ * into `jewel.standard` vs `jewel.timelost`.
+ */
+export function resolveRepoeBaseCategoryId(
+  baseId: string,
+  item: RepoeBaseItem,
+  itemClassToCategoryId?: Map<string, string>,
+  normalizedClassToCategoryId?: Map<string, string>
+): string | undefined {
+  if (!item || typeof item.item_class !== 'string') return undefined;
+  const rawClass = item.item_class.trim();
+  if (!rawClass) return undefined;
+  const normalizedClass = rawClass.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const baseCat =
+    itemClassToCategoryId?.get(rawClass) ??
+    ITEM_CLASS_TO_CATEGORY[rawClass] ??
+    normalizedClassToCategoryId?.get(normalizedClass) ??
+    NORMALIZED_CLASS_TO_CATEGORY[normalizedClass];
+
+  if (baseCat === 'jewel.standard' || baseCat === 'jewel.timelost') {
+    return isTimeLostJewelRepoeBase(baseId, item) ? 'jewel.timelost' : 'jewel.standard';
+  }
+  return baseCat;
+}
 
 export function isExcludedNonEquippableItemClass(itemClass: string): boolean {
   const trimmed = itemClass.trim();
@@ -448,8 +510,12 @@ export function discoverCategoriesFromBaseItems(
       if (!droppable.ok) continue;
 
       const normalizedClass = rawClass.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-      let catId =
-        itemClassToCategoryId.get(rawClass) ?? normalizedClassToCategoryId.get(normalizedClass);
+      let catId = resolveRepoeBaseCategoryId(
+        baseId,
+        item,
+        itemClassToCategoryId,
+        normalizedClassToCategoryId
+      );
 
       if (!catId) {
         if (isExcludedNonEquippableItemClass(rawClass)) continue;
@@ -534,8 +600,8 @@ export function discoverCategoriesFromBaseItems(
           categoryById.set(catId, newCat);
           orderedIds.push(catId);
         }
-      } else {
-        // Also record exact raw item_class for fast O(1) lookup later
+      } else if (catId !== 'jewel.timelost') {
+        // Also record exact raw item_class for fast O(1) lookup later (keep Jewel -> jewel.standard as default)
         itemClassToCategoryId.set(rawClass, catId);
       }
 
@@ -936,6 +1002,8 @@ export interface CategoryBaseProfiles {
   baseItemTagSets: Set<string>[];
   /** Per-defense-subtype deduplicated per-base-item tag sets (for armour & shield categories) */
   byDefense: Map<DefenseSubtype, Set<string>[]>;
+  /** Exact per-base-name RePoE tag sets (used for Base-Type tag filtering on Jewels) */
+  byBaseName: Map<string, Set<string>>;
 }
 
 const PURE_AND_HYBRID_DEFENSE_SUBTYPES: DefenseSubtype[] = [
@@ -1016,6 +1084,7 @@ function buildCategoryBaseProfiles(
     profiles.set(cat.id, {
       baseItemTagSets: [],
       byDefense,
+      byBaseName: new Map<string, Set<string>>(),
     });
     seenKeysByCat.set(cat.id, new Set());
     seenKeysByDef.set(cat.id, defSeen);
@@ -1026,20 +1095,33 @@ function buildCategoryBaseProfiles(
     return profiles;
   }
 
-  for (const item of Object.values(baseItems)) {
+  for (const [baseId, item] of Object.entries(baseItems)) {
     if (!item || typeof item.item_class !== 'string' || !Array.isArray(item.tags)) continue;
     // Strictly require released base items (skip unreleased, unique_only, legacy, etc.)
     if (item.release_state && item.release_state !== 'released') continue;
-    // Only equippable item-domain bases
-    if (item.domain && item.domain !== 'item') continue;
-
-    // Rule A: Strict exact item_class lookup (never mix across classes)
-    const catId = itemClassToCategoryId?.get(item.item_class) ?? ITEM_CLASS_TO_CATEGORY[item.item_class];
+    // Rule A: Strict exact item_class lookup (splitting Jewel -> jewel.standard vs jewel.timelost)
+    const catId = resolveRepoeBaseCategoryId(baseId, item, itemClassToCategoryId);
     if (!catId) continue;
+
+    const isJewelCat = catId === 'jewel.standard' || catId === 'jewel.timelost';
+    // Only equippable item-domain bases (or misc/jewel-domain bases strictly for PoE 2 Jewels)
+    if (item.domain) {
+      if (isJewelCat) {
+        if (item.domain !== 'item' && item.domain !== 'jewel' && item.domain !== 'misc') continue;
+      } else if (item.domain !== 'item') {
+        continue;
+      }
+    }
 
     const profile = profiles.get(catId);
     const catMeta = categoryById.get(catId);
     if (!profile || !catMeta) continue;
+
+    // For base-tag-filtered categories (Jewels), strictly apply the droppability filter so
+    // unique-only bases (e.g. Diamond / Time-Lost Diamond / Prismatic / Timeless) never leak into base profiles
+    if (catMeta.hasBaseTypeTagFiltering && !checkNormalRareDroppableRepoeBase(baseId, item).ok) {
+      continue;
+    }
 
     // Build this individual base item's real tag set (+ "default")
     const baseTags = new Set<string>(item.tags);
@@ -1048,6 +1130,16 @@ function buildCategoryBaseProfiles(
     // Never let a base item tagged 'focus' into non-Focus armour/shield categories
     if (catMeta.hasDefenseSubtypes && baseTags.has('focus')) {
       continue;
+    }
+
+    const baseName = typeof item.name === 'string' ? item.name.trim() : '';
+    if (baseName) {
+      const existingBaseTags = profile.byBaseName.get(baseName);
+      if (!existingBaseTags) {
+        profile.byBaseName.set(baseName, baseTags);
+      } else {
+        for (const t of baseTags) existingBaseTags.add(t);
+      }
     }
 
     const dedupKey = Array.from(baseTags).sort().join('|');
@@ -1131,12 +1223,22 @@ export function checkNormalRareDroppableRepoeBase(
   if (item.release_state !== 'released') {
     return { ok: false, reason: `release_state=${item.release_state ?? 'unknown'}` };
   }
-  if (item.domain !== undefined && item.domain !== 'item') {
-    return { ok: false, reason: `domain=${item.domain}` };
+  const isJewelClass = /^jewels?$/i.test(item.item_class.trim());
+  if (item.domain !== undefined) {
+    if (isJewelClass) {
+      if (item.domain !== 'item' && item.domain !== 'jewel' && item.domain !== 'misc') {
+        return { ok: false, reason: `domain=${item.domain}` };
+      }
+    } else if (item.domain !== 'item') {
+      return { ok: false, reason: `domain=${item.domain}` };
+    }
   }
   const name = typeof item.name === 'string' ? item.name.trim() : '';
   if (!name) {
     return { ok: false, reason: 'empty_name' };
+  }
+  if (/^(?:diamond|time[-\s]?lost\s+diamond|prismatic\s+jewel|timeless\s+jewel|unique\s+jewel)$/i.test(name)) {
+    return { ok: false, reason: 'unique_only_jewel_base' };
   }
   if (NON_RARE_BASE_NAME_MARKER_RE.test(name)) {
     return { ok: false, reason: 'unused_marker' };
@@ -1147,6 +1249,8 @@ export function checkNormalRareDroppableRepoeBase(
   const tags = Array.isArray(item.tags) ? item.tags : [];
   for (const tag of tags) {
     const lower = tag.toLowerCase();
+    // PoE 2 marks craftable Time-Lost Ruby/Emerald/Sapphire bases with `not_for_sale` (non-vendorable)
+    if (isJewelClass && lower === 'not_for_sale') continue;
     if (EXCLUDED_BASE_ITEM_TAGS.has(lower) || EXCLUDED_BASE_TAG_SUBSTRING_RE.test(lower)) {
       return { ok: false, reason: `excluded_tag:${tag}` };
     }
@@ -1674,7 +1778,7 @@ export function extractCategoryBaseItems(
 
   for (const [baseId, item] of Object.entries(baseItems)) {
     if (!item || typeof item.item_class !== 'string') continue;
-    const catId = itemClassToCategoryId?.get(item.item_class) ?? ITEM_CLASS_TO_CATEGORY[item.item_class];
+    const catId = resolveRepoeBaseCategoryId(baseId, item, itemClassToCategoryId);
     if (!catId) continue;
 
     const droppableCheck = checkNormalRareDroppableRepoeBase(baseId, item);
@@ -1855,11 +1959,24 @@ export function extractCategoryBaseItems(
         if (implicitInfo.implicitHint) casterParts.push(implicitInfo.implicitHint);
         summary = casterParts.join(' · ');
       }
+    } else if (catMeta.group === 'jewel') {
+      const lowerTags = new Set(tags.map((t) => t.toLowerCase()));
+      const isStr = lowerTags.has('strjewel') || lowerTags.has('str_jewel') || /\bruby\b/i.test(name);
+      const isDex = lowerTags.has('dexjewel') || lowerTags.has('dex_jewel') || /\bemerald\b/i.test(name);
+      const isInt = lowerTags.has('intjewel') || lowerTags.has('int_jewel') || /\bsapphire\b/i.test(name);
+      const attrTag = isStr ? 'STR' : isDex ? 'DEX' : isInt ? 'INT' : '';
+      const baseKindLabel = catId === 'jewel.timelost' ? 'Time-Lost' : 'Jewel';
+      summary = attrTag ? `${attrTag} ${baseKindLabel}` : baseKindLabel;
     } else if (IMPLICIT_SUMMARY_CATEGORIES.has(catId)) {
       if (implicitInfo.implicitHint) {
         summary = `Lvl ${dropLevel} · ${implicitInfo.implicitHint}`;
       }
     }
+
+    const storedTags =
+      catMeta.hasBaseTypeTagFiltering && tags.length > 0
+        ? Array.from(new Set(tags))
+        : undefined;
 
     const entry: BaseItemEntry = {
       name,
@@ -1871,6 +1988,7 @@ export function extractCategoryBaseItems(
       ...(defences ? { defences } : {}),
       ...(weapon ? { weapon } : {}),
       ...(resolvedSpirit > 0 ? { spirit: resolvedSpirit } : {}),
+      ...(storedTags ? { tags: storedTags } : {}),
       ...(implicitInfo.implicitsFull.length > 0 ? { implicitsFull: implicitInfo.implicitsFull } : {}),
     };
 
@@ -2781,6 +2899,8 @@ interface ModFamilyBucket {
   isFallbackText: boolean;
   statIds: string[];
   defenseSet: Set<DefenseSubtype>;
+  eligibleBaseNamesSet: Set<string>;
+  spawnWeights?: RepoeSpawnWeight[];
   tiers: ModTier[];
   seenTierIds: Set<string>;
 }
@@ -2921,6 +3041,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     poolLabel?: string;
     essenceOrigin?: 'pob2' | 'repoe';
     eligibleDefenses?: DefenseSubtype[];
+    eligibleBaseNames?: string[];
     tierNameOverride?: string;
   }): { added: boolean; skipReason?: string } => {
     const {
@@ -2932,6 +3053,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       poolLabel,
       essenceOrigin,
       eligibleDefenses = [],
+      eligibleBaseNames = [],
       tierNameOverride,
     } = params;
     if (!mod.stats || mod.stats.length === 0) {
@@ -2998,6 +3120,11 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
         isFallbackText,
         statIds: [...statIds],
         defenseSet: new Set<DefenseSubtype>(),
+        eligibleBaseNamesSet: new Set<string>(),
+        spawnWeights:
+          cat.hasBaseTypeTagFiltering && Array.isArray(mod.spawn_weights) && mod.spawn_weights.length > 0
+            ? mod.spawn_weights.map((sw) => ({ tag: sw.tag, weight: sw.weight }))
+            : undefined,
         tiers: [],
         seenTierIds: new Set<string>(),
       };
@@ -3014,6 +3141,9 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
     for (const def of eligibleDefenses) {
       family.defenseSet.add(def);
+    }
+    for (const bn of eligibleBaseNames) {
+      family.eligibleBaseNamesSet.add(bn);
     }
 
     const tierDedupKey = pool === 'essence' && tierNameOverride ? `${modId}::${tierNameOverride}` : modId;
@@ -3070,11 +3200,17 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     }
 
     for (const cat of allCategories) {
+      const isJewelCategoryGroup = cat.group === 'jewel';
+      // Strictly isolate `misc`/`jewel` domain mods to Jewel categories, and keep `item`-domain mods off Jewels
+      if ((domain === 'misc' || domain === 'jewel') && !isJewelCategoryGroup) continue;
+      if (domain === 'item' && isJewelCategoryGroup) continue;
+
       const profile = baseProfiles.get(cat.id);
       if (!profile || profile.baseItemTagSets.length === 0) continue;
 
       let eligible = false;
       const eligibleDefenses: DefenseSubtype[] = [];
+      const eligibleBaseNames: string[] = [];
 
       if (cat.hasDefenseSubtypes) {
         let hasAnyTypedDefenseBase = false;
@@ -3090,6 +3226,13 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
         if (!hasAnyTypedDefenseBase) {
           eligible = canModSpawnOnAnyBase(mod.spawn_weights, profile.baseItemTagSets);
         }
+      } else if (cat.hasBaseTypeTagFiltering && profile.byBaseName.size > 0) {
+        for (const [baseName, baseTags] of profile.byBaseName.entries()) {
+          if (canModSpawnOnBaseItem(mod.spawn_weights, baseTags)) {
+            eligible = true;
+            eligibleBaseNames.push(baseName);
+          }
+        }
       } else {
         eligible = canModSpawnOnAnyBase(mod.spawn_weights, profile.baseItemTagSets);
       }
@@ -3104,6 +3247,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
         pool,
         poolLabel,
         eligibleDefenses,
+        eligibleBaseNames,
       });
     }
   }
@@ -3265,6 +3409,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
       const stableId = `${cat.id}::${familyKey}`;
       const defList = Array.from(family.defenseSet);
+      const eligibleBaseList = Array.from(family.eligibleBaseNamesSet).sort();
 
       const modDef: ModDefinition = {
         id: stableId,
@@ -3282,6 +3427,12 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
         isFallbackText: family.isFallbackText,
         defenseSubtypes:
           cat.hasDefenseSubtypes && defList.length > 0 && defList.length < 6 ? defList : undefined,
+        ...(cat.hasBaseTypeTagFiltering && eligibleBaseList.length > 0
+          ? { eligibleBaseNames: eligibleBaseList }
+          : {}),
+        ...(cat.hasBaseTypeTagFiltering && family.spawnWeights
+          ? { spawnWeights: family.spawnWeights }
+          : {}),
         tiers: numberedTiers,
         statIds: family.statIds,
       };
@@ -3289,7 +3440,10 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       const matched = matchModToTradeStat(modDef, statIndex, manualMappings);
       modDef.tradeStatId = matched.statId;
       modDef.tradeStatText = matched.statText;
-      if (modDef.isFallbackText && !modDef.isHybrid && matched.statText) {
+      if (matched.resolvedDisplayText) {
+        modDef.text = cleanPoe2Markup(matched.resolvedDisplayText);
+        modDef.isFallbackText = false;
+      } else if (modDef.isFallbackText && !modDef.isHybrid && matched.statText) {
         modDef.text = cleanPoe2Markup(matched.statText);
         modDef.isFallbackText = false;
       }
@@ -3298,6 +3452,30 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     }
 
     const dedupedList = mergeAndDeduplicateEssenceMods(list);
+
+    // For base-tag-filtered categories (Jewels), prune any base item that has ZERO craftable explicit mods
+    // (automatically excluding unique-only jewel bases such as Diamond/Prismatic if RePoE has no rollable mods for them).
+    if (cat.hasBaseTypeTagFiltering && Array.isArray(basesByCategory[cat.id]) && basesByCategory[cat.id].length > 0) {
+      const craftableBaseNames = new Set<string>();
+      for (const m of dedupedList) {
+        if (m.pool !== 'base' && m.pool !== 'desecrated' && m.pool !== 'essence') continue;
+        if (Array.isArray(m.eligibleBaseNames)) {
+          for (const bn of m.eligibleBaseNames) {
+            craftableBaseNames.add(bn);
+          }
+        }
+      }
+      if (craftableBaseNames.size > 0) {
+        basesByCategory[cat.id] = basesByCategory[cat.id].filter((b) =>
+          craftableBaseNames.has(b.name)
+        );
+        for (const m of dedupedList) {
+          if (Array.isArray(m.eligibleBaseNames)) {
+            m.eligibleBaseNames = m.eligibleBaseNames.filter((bn) => craftableBaseNames.has(bn));
+          }
+        }
+      }
+    }
 
     // Mark Essence mods whose stat does not appear in this category's Base Mods as `isExclusiveEssence`
     const baseStatSignatures = new Set<string>();

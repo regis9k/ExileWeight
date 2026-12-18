@@ -1,4 +1,11 @@
-import { DefenseSubtype, ModDefinition, ModTier, ThresholdSettings } from '../types/poe2';
+import {
+  AffixType,
+  BaseItemEntry,
+  DefenseSubtype,
+  ModDefinition,
+  ModTier,
+  ThresholdSettings,
+} from '../types/poe2';
 import { parseLocaleDecimal } from './numberInput';
 
 export interface ModRollSummary {
@@ -19,6 +26,97 @@ export function isModEligibleForDefense(mod: ModDefinition, defenseSubtype: Defe
   if (defenseSubtype === 'all') return true;
   if (!mod.defenseSubtypes || mod.defenseSubtypes.length === 0) return true;
   return mod.defenseSubtypes.includes(defenseSubtype);
+}
+
+/**
+ * Checks whether a mod can roll on the selected Base Type for base-tag-filtered categories
+ * (e.g. PoE 2 Jewels: `Ruby`, `Emerald`, `Sapphire`, `Time-Lost Ruby`, etc.).
+ * Strictly O(1) per mod.
+ */
+export function isModEligibleForBaseType(
+  mod: ModDefinition,
+  baseType: string,
+  categoryBases?: BaseItemEntry[]
+): boolean {
+  const cleanBase = (baseType ?? '').trim();
+  if (!cleanBase) return true;
+  if (mod.isPseudo || mod.isCustom) return true;
+
+  const lowerBase = cleanBase.toLowerCase();
+  if (Array.isArray(mod.eligibleBaseNames) && mod.eligibleBaseNames.length > 0) {
+    return mod.eligibleBaseNames.some((bn) => bn.trim().toLowerCase() === lowerBase);
+  }
+
+  if (Array.isArray(mod.spawnWeights) && mod.spawnWeights.length > 0 && Array.isArray(categoryBases)) {
+    const matchedBase = categoryBases.find((b) => b.name.trim().toLowerCase() === lowerBase);
+    if (matchedBase && Array.isArray(matchedBase.tags) && matchedBase.tags.length > 0) {
+      const tagSet = new Set<string>(matchedBase.tags);
+      tagSet.add('default');
+      for (const sw of mod.spawnWeights) {
+        if (tagSet.has(sw.tag)) {
+          return sw.weight > 0;
+        }
+      }
+      return false;
+    }
+  }
+
+  return true;
+}
+
+const JEWEL_AFFINITY_SORT_ORDER: Record<string, number> = {
+  ruby: 1,
+  emerald: 2,
+  sapphire: 3,
+  diamond: 4,
+};
+
+function shortenBaseAffinityLabel(baseName: string): string {
+  const trimmed = baseName.trim();
+  const withoutTimeLost = trimmed.replace(/^Time[-\s]?Lost\s+/i, '').trim();
+  return withoutTimeLost || trimmed;
+}
+
+/**
+ * Returns compact base-affinity micro-badge labels (e.g. `['Ruby']`, `['Ruby', 'Emerald']`)
+ * ONLY when a mod is exclusive to a strict proper subset of bases in its category.
+ * Returns `[]` for shared mods eligible on all bases.
+ */
+export function getModBaseAffinityBadges(
+  mod: ModDefinition,
+  categoryBases?: BaseItemEntry[]
+): string[] {
+  if (mod.isPseudo || mod.isCustom) return [];
+  if (!Array.isArray(categoryBases) || categoryBases.length <= 1) return [];
+
+  let eligibleNames: string[] = [];
+  if (Array.isArray(mod.eligibleBaseNames) && mod.eligibleBaseNames.length > 0) {
+    const validLower = new Set(categoryBases.map((b) => b.name.trim().toLowerCase()));
+    eligibleNames = mod.eligibleBaseNames.filter((bn) =>
+      validLower.has(bn.trim().toLowerCase())
+    );
+  } else if (Array.isArray(mod.spawnWeights) && mod.spawnWeights.length > 0) {
+    for (const base of categoryBases) {
+      if (isModEligibleForBaseType(mod, base.name, categoryBases)) {
+        eligibleNames.push(base.name);
+      }
+    }
+  } else {
+    return [];
+  }
+
+  if (eligibleNames.length === 0 || eligibleNames.length >= categoryBases.length) {
+    return [];
+  }
+
+  const uniqueShort = Array.from(new Set(eligibleNames.map(shortenBaseAffinityLabel)));
+  uniqueShort.sort((a, b) => {
+    const oa = JEWEL_AFFINITY_SORT_ORDER[a.toLowerCase()] ?? 99;
+    const ob = JEWEL_AFFINITY_SORT_ORDER[b.toLowerCase()] ?? 99;
+    if (oa !== ob) return oa - ob;
+    return a.localeCompare(b);
+  });
+  return uniqueShort;
 }
 
 /**
@@ -208,21 +306,40 @@ export interface ThresholdCalculationResult {
   isUncappedByPseudo?: boolean;
 }
 
+export interface WeightedThresholdItem {
+  multiplier: number;
+  affixType: AffixType;
+  isPseudo?: boolean;
+  isModifierCount?: boolean;
+}
+
 export interface ThresholdCalculationOptions {
   /**
    * Multipliers of any selected Pseudo Total Resistance mods.
-   * When non-empty, `N` is NOT capped to the raw checkbox count (up to 6),
+   * When non-empty, `N` is NOT capped to the raw checkbox count (up to `maxExplicitMods`),
    * because a single pseudo resistance checkbox can represent 2–3 resistance affixes + an implicit.
    */
   pseudoResistanceMultipliers?: number[];
+  /** Maximum explicit prefixes allowed on a Rare item in this category (default 3; 2 for Jewels) */
+  maxPrefixes?: number;
+  /** Maximum explicit suffixes allowed on a Rare item in this category (default 3; 2 for Jewels) */
+  maxSuffixes?: number;
+  /** Maximum total explicit mods allowed on a Rare item in this category (default 6; 4 for Jewels) */
+  maxExplicitMods?: number;
+  /**
+   * Optional per-mod affix-typed entries enabling physically accurate per-slot capping
+   * (e.g. `2 Pre + 2 Suf = 4` on PoE 2 Jewels so 4 checked prefixes cap at 200 pts, never 400 pts).
+   */
+  weightedItems?: WeightedThresholdItem[];
 }
 
 /**
  * Computes the Weighted Sum Min threshold:
- * 1. Effective N = clampedTarget if a Pseudo Total Resistance mod is selected, else min(clampedTarget, selectedMultipliers.length)
- * 2. Theoretical max score = sum of top N multipliers * 100 (padding extra resistance slots using the checked pseudo multiplier when N > raw count)
- * 3. Calculated min = maxScoreN * (targetPerfectionPct / 100)
- * 4. Respects manual override or explicit clear.
+ * 1. Respects dynamic category affix caps (`maxPrefixes`, `maxSuffixes`, `maxExplicitMods`).
+ * 2. Effective N = clampedTarget if a Pseudo Total Resistance mod is selected, else min(clampedTarget, cappedPool.length).
+ * 3. Theoretical max score = sum of top N eligible multipliers * 100 (at most `maxPrefixes` prefixes + `maxSuffixes` suffixes).
+ * 4. Calculated min = maxScoreN * (targetPerfectionPct / 100).
+ * 5. Respects manual override or explicit clear.
  */
 export function calculateWeightedSumThreshold(
   selectedMultipliers: number[],
@@ -241,27 +358,60 @@ export function calculateWeightedSumThreshold(
     };
   }
 
-  const clampedTarget = Math.max(1, Math.min(6, Math.floor(settings.targetMatchedMods || 1)));
+  const maxExplicit = Math.max(1, Math.floor(options?.maxExplicitMods ?? 6));
+  const maxPre = Math.max(1, Math.floor(options?.maxPrefixes ?? 3));
+  const maxSuf = Math.max(1, Math.floor(options?.maxSuffixes ?? 3));
+
+  const clampedTarget = Math.max(1, Math.min(maxExplicit, Math.floor(settings.targetMatchedMods || 1)));
   const pseudoMults = (options?.pseudoResistanceMultipliers ?? []).filter(
     (m) => Number.isFinite(m) && m > 0
   );
   const hasPseudoRes = pseudoMults.length > 0;
-  const effectiveN = hasPseudoRes ? clampedTarget : Math.min(clampedTarget, count);
-  const isUncappedByPseudo = hasPseudoRes && clampedTarget > count;
 
-  const normalizedMults = selectedMultipliers.map((m) => (Number.isFinite(m) && m > 0 ? m : 0));
+  let eligibleMults: number[];
+  if (Array.isArray(options?.weightedItems) && options.weightedItems.length > 0) {
+    const prefixMults: number[] = [];
+    const suffixMults: number[] = [];
+    const otherMults: number[] = [];
+    for (const item of options.weightedItems) {
+      const m = Number.isFinite(item.multiplier) && item.multiplier > 0 ? item.multiplier : 0;
+      if (m <= 0) continue;
+      if (item.isPseudo || item.affixType === 'implicit') {
+        otherMults.push(m);
+      } else if (item.affixType === 'prefix') {
+        prefixMults.push(m);
+      } else if (item.affixType === 'suffix') {
+        suffixMults.push(m);
+      } else {
+        otherMults.push(m);
+      }
+    }
+    prefixMults.sort((a, b) => b - a);
+    suffixMults.sort((a, b) => b - a);
+    otherMults.sort((a, b) => b - a);
+    eligibleMults = [
+      ...prefixMults.slice(0, maxPre),
+      ...suffixMults.slice(0, maxSuf),
+      ...otherMults,
+    ];
+  } else {
+    eligibleMults = selectedMultipliers.map((m) => (Number.isFinite(m) && m > 0 ? m : 0));
+  }
 
-  // If a Pseudo Resistance checkbox is selected and N exceeds raw checkbox count,
+  const effectiveN = hasPseudoRes ? clampedTarget : Math.min(clampedTarget, eligibleMults.length);
+  const isUncappedByPseudo = hasPseudoRes && clampedTarget > eligibleMults.length;
+
+  // If a Pseudo Resistance checkbox is selected and N exceeds raw slot count,
   // fill the additional virtual T1 resistance slots using the highest selected pseudo multiplier.
   if (isUncappedByPseudo) {
     const padMult = Math.max(...pseudoMults);
-    const extraSlots = effectiveN - normalizedMults.length;
+    const extraSlots = effectiveN - eligibleMults.length;
     for (let i = 0; i < extraSlots; i += 1) {
-      normalizedMults.push(padMult);
+      eligibleMults.push(padMult);
     }
   }
 
-  const sortedTop = normalizedMults
+  const sortedTop = eligibleMults
     .sort((a, b) => b - a)
     .slice(0, effectiveN);
 

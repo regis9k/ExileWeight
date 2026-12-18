@@ -53,10 +53,28 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'explicit.stat_1037193709', text: 'Adds # to # Cold Damage (Local)', type: 'explicit' },
   { id: 'explicit.stat_3336890334', text: 'Adds # to # Lightning Damage (Local)', type: 'explicit' },
   { id: 'explicit.stat_210067635', text: '#% increased Attack Speed (Local)', type: 'explicit' },
-  { id: 'explicit.stat_587431675', text: '+#% to Critical Hit Chance (Local)', type: 'explicit' },
+  { id: 'explicit.stat_2375316951', text: '+#% to Critical Hit Chance (Local)', type: 'explicit' },
+  { id: 'explicit.stat_587431675', text: '#% increased Critical Hit Chance', type: 'explicit' },
+  { id: 'explicit.stat_2866361420', text: '#% increased Armour', type: 'explicit' },
+  { id: 'explicit.stat_2106365538', text: '#% increased Evasion Rating', type: 'explicit' },
+  { id: 'explicit.stat_4015621042_global', text: '#% increased maximum Energy Shield', type: 'explicit' },
+  { id: 'explicit.stat_4147897060', text: '#% increased Block chance', type: 'explicit' },
+  { id: 'explicit.stat_2974417149', text: '#% increased Spell Damage', type: 'explicit' },
+  { id: 'explicit.stat_210067635_atk', text: '#% increased Attack Damage', type: 'explicit' },
+  { id: 'explicit.stat_1839076647', text: '#% increased Projectile Damage', type: 'explicit' },
   { id: 'explicit.stat_3556824919', text: '#% increased Critical Damage Bonus', type: 'explicit' },
   { id: 'explicit.stat_3885405204', text: '+# to Level of all Projectile Skills', type: 'explicit' },
   { id: 'explicit.stat_9187492', text: '+# to Level of all Melee Skills', type: 'explicit' },
+  // Time-Lost Jewel & Unique Jewel starter stats
+  { id: 'explicit.stat_timelost_notable_ar', text: 'Notable Passive Skills in Radius also grant #% increased Armour', type: 'explicit' },
+  { id: 'explicit.stat_timelost_notable_ev', text: 'Notable Passive Skills in Radius also grant #% increased Evasion Rating', type: 'explicit' },
+  { id: 'explicit.stat_timelost_notable_es', text: 'Notable Passive Skills in Radius also grant #% increased maximum Energy Shield', type: 'explicit' },
+  { id: 'explicit.stat_timelost_notable_crit', text: 'Notable Passive Skills in Radius also grant #% increased Critical Hit Chance', type: 'explicit' },
+  { id: 'explicit.stat_timelost_small_as', text: 'Small Passive Skills in Radius also grant #% increased Attack Speed', type: 'explicit' },
+  { id: 'explicit.stat_timelost_small_cs', text: 'Small Passive Skills in Radius also grant #% increased Cast Speed', type: 'explicit' },
+  { id: 'explicit.stat_timelost_small_eff', text: '#% increased Effect of Small Passive Skills in Radius', type: 'explicit' },
+  { id: 'explicit.stat_timelost_notable_res', text: 'Notable Passive Skills in Radius also grant +#% to all Elemental Resistances', type: 'explicit' },
+  { id: 'explicit.stat_adorned_magic_jewel', text: '#% increased Effect of Socketed Corrupted Magic Jewels', type: 'explicit' },
 
   // Explicit Suffixes — Speed, Attributes, Resistances, Utility
   { id: 'explicit.stat_681332047', text: '#% increased Attack Speed', type: 'explicit' },
@@ -647,7 +665,7 @@ const STARTER_BOW_MODS: ModDefinition[] = [
     pool: 'base',
     isRangeMod: false,
     isLocal: true,
-    tradeStatId: 'explicit.stat_587431675',
+    tradeStatId: 'explicit.stat_2375316951',
     tradeStatText: '+#% to Critical Hit Chance (Local)',
     tiers: [
       { id: 'BowCrit5', name: 'of Incision', tierNumber: 1, requiredLevel: 78, values: [{ min: 4.1, max: 5.0 }] },
@@ -947,6 +965,518 @@ const STARTER_BOOTS_MODS: ModDefinition[] = [
   },
 ];
 
+const STARTER_JEWEL_MODS: ModDefinition[] = [
+  // Prefixes (Base-Type RePoE tag filtered across Ruby / Emerald / Sapphire)
+  {
+    id: 'starter::jewel.standard::armour_pct',
+    group: 'JewelArmourPercent',
+    categoryId: 'jewel.standard',
+    text: '#% increased Armour',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['physical_damage_reduction_rating_+%'],
+    eligibleBaseNames: ['Ruby'],
+    spawnWeights: [
+      { tag: 'strjewel', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_2866361420',
+    tradeStatText: '#% increased Armour',
+    tiers: [
+      { id: 'JewelArmour1', name: 'Armoured', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 20 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::evasion_pct',
+    group: 'JewelEvasionPercent',
+    categoryId: 'jewel.standard',
+    text: '#% increased Evasion Rating',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['evasion_rating_+%'],
+    eligibleBaseNames: ['Emerald'],
+    spawnWeights: [
+      { tag: 'dexjewel', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_2106365538',
+    tradeStatText: '#% increased Evasion Rating',
+    tiers: [
+      { id: 'JewelEvasion1', name: 'Elusive', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 20 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::max_es_pct',
+    group: 'JewelMaxEnergyShieldPercent',
+    categoryId: 'jewel.standard',
+    text: '#% increased maximum Energy Shield',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['maximum_energy_shield_+%'],
+    eligibleBaseNames: ['Sapphire'],
+    spawnWeights: [
+      { tag: 'intjewel', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_4015621042_global',
+    tradeStatText: '#% increased maximum Energy Shield',
+    tiers: [
+      { id: 'JewelMaxES1', name: 'Shimmering', tierNumber: 1, requiredLevel: 1, values: [{ min: 8, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::attack_dmg',
+    group: 'JewelAttackDamage',
+    categoryId: 'jewel.standard',
+    text: '#% increased Attack Damage',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['attack_damage_+%'],
+    eligibleBaseNames: ['Emerald', 'Ruby'],
+    spawnWeights: [
+      { tag: 'strjewel', weight: 400 },
+      { tag: 'dexjewel', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_210067635_atk',
+    tradeStatText: '#% increased Attack Damage',
+    tiers: [
+      { id: 'JewelAtkDmg1', name: 'Fierce', tierNumber: 1, requiredLevel: 1, values: [{ min: 8, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::proj_dmg',
+    group: 'JewelProjectileDamage',
+    categoryId: 'jewel.standard',
+    text: '#% increased Projectile Damage',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['projectile_damage_+%'],
+    eligibleBaseNames: ['Emerald'],
+    spawnWeights: [
+      { tag: 'dexjewel', weight: 450 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_1839076647',
+    tradeStatText: '#% increased Projectile Damage',
+    tiers: [
+      { id: 'JewelProjDmg1', name: 'Piercing', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 18 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::spell_dmg',
+    group: 'JewelSpellDamage',
+    categoryId: 'jewel.standard',
+    text: '#% increased Spell Damage',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['spell_damage_+%'],
+    eligibleBaseNames: ['Sapphire'],
+    spawnWeights: [
+      { tag: 'intjewel', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_2974417149',
+    tradeStatText: '#% increased Spell Damage',
+    tiers: [
+      { id: 'JewelSpellDmg1', name: 'Arcane', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 18 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::block_chance',
+    group: 'JewelBlockChance',
+    categoryId: 'jewel.standard',
+    text: '#% increased Block chance',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['block_chance_+%'],
+    eligibleBaseNames: ['Ruby'],
+    spawnWeights: [
+      { tag: 'strjewel', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_4147897060',
+    tradeStatText: '#% increased Block chance',
+    tiers: [
+      { id: 'JewelBlock1', name: 'Warding', tierNumber: 1, requiredLevel: 1, values: [{ min: 6, max: 12 }] },
+    ],
+  },
+  // Suffixes
+  {
+    id: 'starter::jewel.standard::crit_chance',
+    group: 'JewelCriticalChance',
+    categoryId: 'jewel.standard',
+    text: '#% increased Critical Hit Chance',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['critical_strike_chance_+%'],
+    eligibleBaseNames: ['Emerald', 'Ruby', 'Sapphire'],
+    spawnWeights: [
+      { tag: 'jewel', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_587431675',
+    tradeStatText: '#% increased Critical Hit Chance',
+    tiers: [
+      { id: 'JewelCrit1', name: 'of Potency', tierNumber: 1, requiredLevel: 1, values: [{ min: 8, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::crit_dmg',
+    group: 'JewelCriticalDamage',
+    categoryId: 'jewel.standard',
+    text: '#% increased Critical Damage Bonus',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_critical_strike_multiplier_+'],
+    eligibleBaseNames: ['Emerald', 'Ruby', 'Sapphire'],
+    spawnWeights: [
+      { tag: 'jewel', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_3556824919',
+    tradeStatText: '#% increased Critical Damage Bonus',
+    tiers: [
+      { id: 'JewelCritDmg1', name: 'of Ruin', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 18 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::attack_speed',
+    group: 'JewelAttackSpeed',
+    categoryId: 'jewel.standard',
+    text: '#% increased Attack Speed',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['attack_speed_+%'],
+    eligibleBaseNames: ['Emerald', 'Ruby'],
+    spawnWeights: [
+      { tag: 'strjewel', weight: 350 },
+      { tag: 'dexjewel', weight: 450 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_681332047',
+    tradeStatText: '#% increased Attack Speed',
+    tiers: [
+      { id: 'JewelAS1', name: 'of Berserking', tierNumber: 1, requiredLevel: 1, values: [{ min: 3, max: 6 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::cast_speed',
+    group: 'JewelCastSpeed',
+    categoryId: 'jewel.standard',
+    text: '#% increased Cast Speed',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_cast_speed_+%'],
+    eligibleBaseNames: ['Sapphire'],
+    spawnWeights: [
+      { tag: 'intjewel', weight: 450 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_2891184298',
+    tradeStatText: '#% increased Cast Speed',
+    tiers: [
+      { id: 'JewelCS1', name: 'of Enchanting', tierNumber: 1, requiredLevel: 1, values: [{ min: 3, max: 6 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::all_res',
+    group: 'JewelAllElementalResistance',
+    categoryId: 'jewel.standard',
+    text: '+#% to all Elemental Resistances',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_resist_all_elements_%'],
+    eligibleBaseNames: ['Emerald', 'Ruby', 'Sapphire'],
+    spawnWeights: [
+      { tag: 'jewel', weight: 300 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_2901986750',
+    tradeStatText: '+#% to all Elemental Resistances',
+    tiers: [
+      { id: 'JewelAllRes1', name: 'of the Prism', tierNumber: 1, requiredLevel: 1, values: [{ min: 5, max: 10 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::fire_res',
+    group: 'JewelFireResistance',
+    categoryId: 'jewel.standard',
+    text: '+#% to Fire Resistance',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_fire_damage_resistance_%'],
+    eligibleBaseNames: ['Ruby'],
+    spawnWeights: [
+      { tag: 'strjewel', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_3372524247',
+    tradeStatText: '+#% to Fire Resistance',
+    tiers: [
+      { id: 'JewelFireRes1', name: 'of the Salamander', tierNumber: 1, requiredLevel: 1, values: [{ min: 8, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::lightning_res',
+    group: 'JewelLightningResistance',
+    categoryId: 'jewel.standard',
+    text: '+#% to Lightning Resistance',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_lightning_damage_resistance_%'],
+    eligibleBaseNames: ['Emerald'],
+    spawnWeights: [
+      { tag: 'dexjewel', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_1671376347',
+    tradeStatText: '+#% to Lightning Resistance',
+    tiers: [
+      { id: 'JewelLightRes1', name: 'of Grounding', tierNumber: 1, requiredLevel: 1, values: [{ min: 8, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::cold_res',
+    group: 'JewelColdResistance',
+    categoryId: 'jewel.standard',
+    text: '+#% to Cold Resistance',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_cold_damage_resistance_%'],
+    eligibleBaseNames: ['Sapphire'],
+    spawnWeights: [
+      { tag: 'intjewel', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_4220027924',
+    tradeStatText: '+#% to Cold Resistance',
+    tiers: [
+      { id: 'JewelColdRes1', name: 'of Insulation', tierNumber: 1, requiredLevel: 1, values: [{ min: 8, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.standard::corrupted_all_res',
+    group: 'JewelCorruptedAllRes',
+    categoryId: 'jewel.standard',
+    text: '+#% to all Elemental Resistances',
+    affixType: 'implicit',
+    pool: 'corrupted',
+    poolLabel: 'Vaal Implicit',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_resist_all_elements_%'],
+    eligibleBaseNames: ['Emerald', 'Ruby', 'Sapphire'],
+    tradeStatId: 'implicit.stat_2901986750',
+    tradeStatText: '+#% to all Elemental Resistances',
+    tiers: [
+      { id: 'JewelVaalAllRes1', name: 'Corrupted', tierNumber: 1, requiredLevel: 1, values: [{ min: 4, max: 8 }] },
+    ],
+  },
+];
+
+const STARTER_TIMELOST_JEWEL_MODS: ModDefinition[] = [
+  {
+    id: 'starter::jewel.timelost::notable_armour',
+    group: 'TimeLostNotableArmour',
+    categoryId: 'jewel.timelost',
+    text: 'Notable Passive Skills in Radius also grant #% increased Armour',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['timelost_notable_armour_+%'],
+    eligibleBaseNames: ['Time-Lost Ruby'],
+    spawnWeights: [
+      { tag: 'strjewel', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_timelost_notable_ar',
+    tradeStatText: 'Notable Passive Skills in Radius also grant #% increased Armour',
+    tiers: [
+      { id: 'TLNotableAr1', name: 'Time-Lost Fortification', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.timelost::notable_evasion',
+    group: 'TimeLostNotableEvasion',
+    categoryId: 'jewel.timelost',
+    text: 'Notable Passive Skills in Radius also grant #% increased Evasion Rating',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['timelost_notable_evasion_+%'],
+    eligibleBaseNames: ['Time-Lost Emerald'],
+    spawnWeights: [
+      { tag: 'dexjewel', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_timelost_notable_ev',
+    tradeStatText: 'Notable Passive Skills in Radius also grant #% increased Evasion Rating',
+    tiers: [
+      { id: 'TLNotableEv1', name: 'Time-Lost Reflexes', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.timelost::notable_es',
+    group: 'TimeLostNotableES',
+    categoryId: 'jewel.timelost',
+    text: 'Notable Passive Skills in Radius also grant #% increased maximum Energy Shield',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['timelost_notable_max_es_+%'],
+    eligibleBaseNames: ['Time-Lost Sapphire'],
+    spawnWeights: [
+      { tag: 'intjewel', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_timelost_notable_es',
+    tradeStatText: 'Notable Passive Skills in Radius also grant #% increased maximum Energy Shield',
+    tiers: [
+      { id: 'TLNotableES1', name: 'Time-Lost Aegis', tierNumber: 1, requiredLevel: 1, values: [{ min: 8, max: 12 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.timelost::notable_crit',
+    group: 'TimeLostNotableCrit',
+    categoryId: 'jewel.timelost',
+    text: 'Notable Passive Skills in Radius also grant #% increased Critical Hit Chance',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['timelost_notable_crit_chance_+%'],
+    eligibleBaseNames: ['Time-Lost Emerald', 'Time-Lost Ruby', 'Time-Lost Sapphire'],
+    spawnWeights: [
+      { tag: 'radius_jewel', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_timelost_notable_crit',
+    tradeStatText: 'Notable Passive Skills in Radius also grant #% increased Critical Hit Chance',
+    tiers: [
+      { id: 'TLNotableCrit1', name: 'Time-Lost Precision', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 15 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.timelost::small_as',
+    group: 'TimeLostSmallAttackSpeed',
+    categoryId: 'jewel.timelost',
+    text: 'Small Passive Skills in Radius also grant #% increased Attack Speed',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['timelost_small_attack_speed_+%'],
+    eligibleBaseNames: ['Time-Lost Emerald', 'Time-Lost Ruby'],
+    spawnWeights: [
+      { tag: 'strjewel', weight: 350 },
+      { tag: 'dexjewel', weight: 450 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_timelost_small_as',
+    tradeStatText: 'Small Passive Skills in Radius also grant #% increased Attack Speed',
+    tiers: [
+      { id: 'TLSmallAS1', name: 'of Time-Lost Haste', tierNumber: 1, requiredLevel: 1, values: [{ min: 2, max: 3 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.timelost::small_cs',
+    group: 'TimeLostSmallCastSpeed',
+    categoryId: 'jewel.timelost',
+    text: 'Small Passive Skills in Radius also grant #% increased Cast Speed',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['timelost_small_cast_speed_+%'],
+    eligibleBaseNames: ['Time-Lost Sapphire'],
+    spawnWeights: [
+      { tag: 'intjewel', weight: 450 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_timelost_small_cs',
+    tradeStatText: 'Small Passive Skills in Radius also grant #% increased Cast Speed',
+    tiers: [
+      { id: 'TLSmallCS1', name: 'of Time-Lost Casting', tierNumber: 1, requiredLevel: 1, values: [{ min: 2, max: 3 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.timelost::small_effect',
+    group: 'TimeLostSmallEffect',
+    categoryId: 'jewel.timelost',
+    text: '#% increased Effect of Small Passive Skills in Radius',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['timelost_small_passive_effect_+%'],
+    eligibleBaseNames: ['Time-Lost Emerald', 'Time-Lost Ruby', 'Time-Lost Sapphire'],
+    spawnWeights: [
+      { tag: 'radius_jewel', weight: 350 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_timelost_small_eff',
+    tradeStatText: '#% increased Effect of Small Passive Skills in Radius',
+    tiers: [
+      { id: 'TLSmallEff1', name: 'of Amplification', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 25 }] },
+    ],
+  },
+  {
+    id: 'starter::jewel.timelost::notable_all_res',
+    group: 'TimeLostNotableAllRes',
+    categoryId: 'jewel.timelost',
+    text: 'Notable Passive Skills in Radius also grant +#% to all Elemental Resistances',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['timelost_notable_all_res_%'],
+    eligibleBaseNames: ['Time-Lost Emerald', 'Time-Lost Ruby', 'Time-Lost Sapphire'],
+    spawnWeights: [
+      { tag: 'radius_jewel', weight: 350 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_timelost_notable_res',
+    tradeStatText: 'Notable Passive Skills in Radius also grant +#% to all Elemental Resistances',
+    tiers: [
+      { id: 'TLNotableRes1', name: 'of Equilibrium', tierNumber: 1, requiredLevel: 1, values: [{ min: 4, max: 8 }] },
+    ],
+  },
+];
+
 const STARTER_BASES_BY_CATEGORY: Record<string, BaseItemEntry[]> = {
   'armour.gloves': [
     { name: 'Stocky Mitts', dropLevel: 1, defenseSubtype: 'str', sortPower: 22, summary: 'Lvl 1 · 22 AR', requirements: { level: 1 }, defences: { armour: { min: 22, max: 22 } } },
@@ -990,6 +1520,16 @@ const STARTER_BASES_BY_CATEGORY: Record<string, BaseItemEntry[]> = {
     { name: 'Amethyst Ring', dropLevel: 20, sortPower: 0, summary: 'Lvl 20 · Chaos Res', requirements: { level: 20 }, implicitsFull: ['+(7-13)% to Chaos Resistance'] },
     { name: 'Prismatic Ring', dropLevel: 35, sortPower: 0, summary: 'Lvl 35 · All Ele Res', requirements: { level: 35 }, implicitsFull: ['+(7-10)% to all Elemental Resistances'] },
     { name: 'Breach Ring', dropLevel: 65, sortPower: 0, summary: 'Lvl 65 · Max 50% Qual', requirements: { level: 65 }, implicitsFull: ['Maximum Quality is 50%'] },
+  ],
+  'jewel.standard': [
+    { name: 'Emerald', dropLevel: 1, sortPower: 0, summary: 'DEX Jewel', tags: ['dexjewel', 'jewel', 'default'] },
+    { name: 'Ruby', dropLevel: 1, sortPower: 0, summary: 'STR Jewel', tags: ['strjewel', 'jewel', 'default'] },
+    { name: 'Sapphire', dropLevel: 1, sortPower: 0, summary: 'INT Jewel', tags: ['intjewel', 'jewel', 'default'] },
+  ],
+  'jewel.timelost': [
+    { name: 'Time-Lost Emerald', dropLevel: 1, sortPower: 0, summary: 'DEX Time-Lost', tags: ['dexjewel', 'radius_jewel', 'jewel', 'default'] },
+    { name: 'Time-Lost Ruby', dropLevel: 1, sortPower: 0, summary: 'STR Time-Lost', tags: ['strjewel', 'radius_jewel', 'jewel', 'default'] },
+    { name: 'Time-Lost Sapphire', dropLevel: 1, sortPower: 0, summary: 'INT Time-Lost', tags: ['intjewel', 'radius_jewel', 'jewel', 'default'] },
   ],
 };
 
@@ -1055,10 +1595,57 @@ Implicits: 0
 +(15-30) to all Attributes
 (10-20)% increased Attack Speed
 ]],
+[[
+The Adorned
+Diamond
+Limited to: 1
+Implicits: 0
+(0-100)% increased Effect of Socketed Corrupted Magic Jewels
+]],
+[[
+Against the Darkness
+Time-Lost Diamond
+Limited to: 1
+Radius: Large
+Implicits: 0
+Notable Passive Skills in Radius also grant +(4-8)% to all Elemental Resistances
+Notable Passive Skills in Radius also grant (10-15)% increased Critical Hit Chance
+]],
+[[
+Controlled Metamorphosis
+Diamond
+Limited to: 1
+Radius: Medium-Large Ring
+Implicits: 0
++(-20--5)% to all Elemental Resistances
++(-23--3)% to Chaos Resistance
+]],
+[[
+Heart of the Well
+Diamond
+Limited to: 1
+Implicits: 0
+(8-15)% increased Critical Hit Chance
+(10-18)% increased Critical Damage Bonus
+]],
+[[
+Grand Spectrum
+Ruby
+Limited to: 3
+Implicits: 0
++(4-6)% to all Elemental Resistances per Socketed Grand Spectrum
+]],
 `;
 
 export function createStarterDatabase(): ModDatabase {
-  const starterCategoryIds = new Set(['armour.gloves', 'armour.boots', 'weapon.bow', 'accessory.ring']);
+  const starterCategoryIds = new Set([
+    'armour.gloves',
+    'armour.boots',
+    'weapon.bow',
+    'accessory.ring',
+    'jewel.standard',
+    'jewel.timelost',
+  ]);
   const categories = POE2_CATEGORIES.filter((c) => starterCategoryIds.has(c.id));
   const starterUniques = parseAllPob2UniquesFiles(
     [{ fileName: 'special.lua', luaText: STARTER_UNIQUES_LUA }],
@@ -1075,6 +1662,8 @@ export function createStarterDatabase(): ModDatabase {
       'armour.boots': STARTER_BOOTS_MODS,
       'weapon.bow': STARTER_BOW_MODS,
       'accessory.ring': STARTER_RING_MODS,
+      'jewel.standard': STARTER_JEWEL_MODS,
+      'jewel.timelost': STARTER_TIMELOST_JEWEL_MODS,
     },
     basesByCategory: STARTER_BASES_BY_CATEGORY,
     uniques: starterUniques,

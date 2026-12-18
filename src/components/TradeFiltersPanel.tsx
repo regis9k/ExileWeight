@@ -9,6 +9,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getCategoryAffixCaps,
+  hasCategoryRequirements,
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
@@ -172,6 +174,9 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   onAddCustomLeague,
 }) => {
   const isUniqueMode = itemMode === 'unique';
+  const affixCaps = getCategoryAffixCaps(category);
+  const maxExplicitMods = affixCaps.maxExplicitMods;
+  const targetNOptions = Array.from({ length: maxExplicitMods }, (_, idx) => idx + 1);
   const [copiedJson, setCopiedJson] = useState(false);
   const [showJsonPreview, setShowJsonPreview] = useState(false);
   const [isAddingCustomLeague, setIsAddingCustomLeague] = useState(false);
@@ -485,25 +490,35 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </span>
         </div>
 
-        {/* Target Matched Mods (1-6) */}
+        {/* Target Matched Mods (1..maxExplicitMods — 1-4 for Jewels, 1-6 for Gear) */}
         <div>
           <div className="flex items-center justify-between text-[11px] mb-1">
             <span className="text-[#b7b4aa]">Target Matched Mods (N)</span>
             {totalSelectedCount > 0 && thresholdCalc.isUncappedByPseudo ? (
               <span
                 className="text-[10.5px] font-mono text-[#93c5fd]"
-                title="Normalized Pseudo Mods cover multiple affixes + implicits, so N is uncapped up to 6"
+                title={`Normalized Pseudo Mods cover multiple affixes + implicits, so N is uncapped up to ${maxExplicitMods}`}
               >
                 pseudo · uncapped
               </span>
             ) : totalSelectedCount > 0 && thresholdCalc.effectiveN < thresholdSettings.targetMatchedMods ? (
-              <span className="text-[10.5px] font-mono text-[#c89b3c]">
+              <span
+                className="text-[10.5px] font-mono text-[#c89b3c]"
+                title={
+                  maxExplicitMods < 6
+                    ? `Capped at ${thresholdCalc.effectiveN} (${affixCaps.maxPrefixes} Pre + ${affixCaps.maxSuffixes} Suf max for ${category.label})`
+                    : `Capped at ${thresholdCalc.effectiveN} based on selected weighted mods & prefix/suffix limits`
+                }
+              >
                 capped at {thresholdCalc.effectiveN}
               </span>
             ) : null}
           </div>
-          <div className="grid grid-cols-6 gap-1 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]">
-            {[1, 2, 3, 4, 5, 6].map((n) => {
+          <div
+            data-testid="target-matched-mods-grid"
+            className={`grid ${maxExplicitMods <= 4 ? 'grid-cols-4' : 'grid-cols-6'} gap-1 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]`}
+          >
+            {targetNOptions.map((n) => {
               const active = thresholdSettings.targetMatchedMods === n;
               return (
                 <button
@@ -1054,7 +1069,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </div>
         )}
 
-        {/* Requirements (Max) — Compact single 4-column row */}
+        {/* Requirements (Max) — Compact single 4-column row (hidden for requirement-free categories such as Jewels) */}
+        {hasCategoryRequirements(category) && (
         <div className="pt-1.5 border-t border-[#22222c] space-y-1">
           <span className="block text-[11.5px] font-medium text-[#e5d8b8]">
             Requirements (Max)
@@ -1136,6 +1152,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             </p>
           )}
         </div>
+        )}
 
         {/* Weapon DPS Filters (automatically rendered ONLY for Attack Weapons; hidden for Wands, Staves, Sceptres) */}
         {isAttackWeaponCategory(category) && (

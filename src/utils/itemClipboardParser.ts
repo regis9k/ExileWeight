@@ -1,4 +1,9 @@
-import { POE2_CATEGORIES } from '../data/categories';
+import {
+  POE2_CATEGORIES,
+  getCategoryAffixCaps,
+  getCategoryById,
+  hasBaseTypeTagFiltering,
+} from '../data/categories';
 import {
   BaseItemEntry,
   CountGroupMins,
@@ -51,6 +56,7 @@ import {
   calculateWeightedSumThreshold,
   computeModRollSummary,
   formatNumberCompact,
+  isModEligibleForBaseType,
   isModEligibleForDefense,
 } from './weightCalculator';
 
@@ -298,6 +304,10 @@ const EXTRA_ITEM_CLASS_ALIASES: Record<string, string> = {
   quarterstaff: 'weapon.warstaff',
   staves: 'weapon.staff',
   staff: 'weapon.staff',
+  jewels: 'jewel.standard',
+  jewel: 'jewel.standard',
+  'time-lost jewel': 'jewel.timelost',
+  'time-lost jewels': 'jewel.timelost',
 };
 
 const HEADER_METADATA_PREFIXES = [
@@ -334,6 +344,8 @@ const HEADER_METADATA_PREFIXES = [
   'requires:',
   'requires ',
   'charm slots:',
+  'radius:',
+  'limited to:',
   'note:',
   'area level:',
 ];
@@ -994,6 +1006,18 @@ export function parsePoe2ItemText(
   const activeCategories = database.categories.length > 0 ? database.categories : POE2_CATEGORIES;
   let categoryId = itemClassRaw ? resolvePoe2ItemClass(itemClassRaw, activeCategories) : null;
 
+  // Split PoE 2 `Item Class: Jewels` cleanly into `jewel.timelost` vs `jewel.standard`
+  // using either a `Time-Lost ...` base header line or a `Radius:` property line.
+  if (categoryId === 'jewel.standard') {
+    const hasTimeLostHeader = headerLines.some((l) => /\btime[-\s]?lost\b/i.test(l));
+    const hasRadiusSectionLine = rawSections
+      .slice(1)
+      .some((sec) => sec.some((l) => /^Radius:\s*/i.test(l)));
+    if (hasTimeLostHeader || hasRadiusSectionLine) {
+      categoryId = 'jewel.timelost';
+    }
+  }
+
   let categoryBases = categoryId
     ? (database.basesByCategory?.[categoryId] ?? []).filter((b) => isNormalRareDroppableBase(b))
     : [];
@@ -1152,7 +1176,11 @@ export function parsePoe2ItemText(
         continue;
       }
 
-      if (isRequirementsSection || isHeaderMetadataLine(cleanedNoAug)) {
+      if (
+        isRequirementsSection ||
+        isHeaderMetadataLine(cleanedNoAug) ||
+        /^Place into an allocated Jewel Socket/i.test(cleanedNoAug)
+      ) {
         continue;
       }
 
@@ -1399,16 +1427,20 @@ export function parsePoe2ItemText(
     if (matched.mod.affixType === 'prefix') matchedPrefixCount += 1;
     else if (matched.mod.affixType === 'suffix') matchedSuffixCount += 1;
   }
-  const prefixCount = Math.min(3, matchedPrefixCount);
-  const suffixCount = Math.min(3, matchedSuffixCount);
-  const explicitCount = Math.min(6, Math.max(prefixCount + suffixCount, explicitLineCount));
+  const affixCaps = getCategoryAffixCaps(categoryMeta);
+  const prefixCount = Math.min(affixCaps.maxPrefixes, matchedPrefixCount);
+  const suffixCount = Math.min(affixCaps.maxSuffixes, matchedSuffixCount);
+  const explicitCount = Math.min(
+    affixCaps.maxExplicitMods,
+    Math.max(prefixCount + suffixCount, explicitLineCount)
+  );
   pseudoTotals.implicitCount = implicitLineCount;
   pseudoTotals.prefixCount = prefixCount;
   pseudoTotals.suffixCount = suffixCount;
   pseudoTotals.explicitCount = explicitCount;
-  pseudoTotals.emptyPrefixCount = Math.max(0, 3 - prefixCount);
-  pseudoTotals.emptySuffixCount = Math.max(0, 3 - suffixCount);
-  pseudoTotals.emptyModCount = Math.max(0, 6 - explicitCount);
+  pseudoTotals.emptyPrefixCount = Math.max(0, affixCaps.maxPrefixes - prefixCount);
+  pseudoTotals.emptySuffixCount = Math.max(0, affixCaps.maxSuffixes - suffixCount);
+  pseudoTotals.emptyModCount = Math.max(0, affixCaps.maxExplicitMods - explicitCount);
 
   // 5. Compute Holistic Defence & Weapon DPS normalized to 20% Quality (0 Runes by default, or keeping socketed runes if toggled)
   const holisticStats = computeNormalizedItemHolisticStats({
@@ -2540,30 +2572,38 @@ export function evaluateItemInPreset(params: {
 
   let effectiveCalc = thresholdCalc;
   if (hasLocalTweaks) {
-    const checkedMultipliers = rows
-      .filter((r) => r.checked && r.mode !== 'not' && !r.isCoveredByPseudo && r.multiplier > 0)
-      .map((r) => r.multiplier);
-    const checkedPseudoMultipliers = rows
-      .filter(
-        (r) =>
-          r.checked &&
-          r.mode !== 'not' &&
-          !r.isCoveredByPseudo &&
-          r.isPseudo &&
-          !r.mod.pseudoMeta?.isModifierCount &&
-          r.multiplier > 0
-      )
+    const activeCatMeta = getCategoryById(
+      activeCategoryId,
+      database.categories.length > 0 ? database.categories : POE2_CATEGORIES
+    );
+    const activeAffixCaps = getCategoryAffixCaps(activeCatMeta);
+    const checkedWeightedRows = rows.filter(
+      (r) => r.checked && r.mode !== 'not' && !r.isCoveredByPseudo && r.multiplier > 0
+    );
+    const checkedMultipliers = checkedWeightedRows.map((r) => r.multiplier);
+    const checkedPseudoMultipliers = checkedWeightedRows
+      .filter((r) => r.isPseudo && !r.mod.pseudoMeta?.isModifierCount)
       .map((r) => r.multiplier);
     const settingsToUse: ThresholdSettings = thresholdSettings ?? {
       targetMatchedMods: thresholdCalc.effectiveN,
       targetPerfectionPct: 85,
-      manualMinOverride: thresholdCalc.isManualOverride && thresholdCalc.effectiveMin !== undefined
-        ? String(thresholdCalc.effectiveMin)
-        : '',
+      manualMinOverride:
+        thresholdCalc.isManualOverride && thresholdCalc.effectiveMin !== undefined
+          ? String(thresholdCalc.effectiveMin)
+          : '',
       isMinCleared: thresholdCalc.effectiveMin === undefined,
     };
     effectiveCalc = calculateWeightedSumThreshold(checkedMultipliers, settingsToUse, {
       pseudoResistanceMultipliers: checkedPseudoMultipliers,
+      maxPrefixes: activeAffixCaps.maxPrefixes,
+      maxSuffixes: activeAffixCaps.maxSuffixes,
+      maxExplicitMods: activeAffixCaps.maxExplicitMods,
+      weightedItems: checkedWeightedRows.map((r) => ({
+        multiplier: r.multiplier,
+        affixType: r.mod.affixType,
+        isPseudo: r.isPseudo,
+        isModifierCount: r.mod.pseudoMeta?.isModifierCount,
+      })),
     });
   }
 
@@ -2665,14 +2705,23 @@ export function buildItemLoadPlan(params: {
     ? parsed.defenseSubtype ?? (parsed.categoryId === fallbackCategoryId ? fallbackDefenseSubtype : 'all')
     : 'all';
 
-  const rawDbMods = database.modsByCategory[targetCategoryId] ?? [];
-  const filteredDbMods = targetCategoryMeta.hasDefenseSubtypes
-    ? rawDbMods.filter((m) => isModEligibleForDefense(m, targetDefenseSubtype))
-    : rawDbMods;
-
   const targetCategoryBases = (database.basesByCategory?.[targetCategoryId] ?? []).filter((b) =>
     isNormalRareDroppableBase(b)
   );
+  const rawDbMods = database.modsByCategory[targetCategoryId] ?? [];
+  const defenseFilteredMods = targetCategoryMeta.hasDefenseSubtypes
+    ? rawDbMods.filter((m) => isModEligibleForDefense(m, targetDefenseSubtype))
+    : rawDbMods;
+  const targetBaseForFilter =
+    options.setBaseType && parsed.baseType && isNormalRareDroppableBase({ name: parsed.baseType })
+      ? parsed.baseType
+      : '';
+  const filteredDbMods =
+    hasBaseTypeTagFiltering(targetCategoryMeta) && targetBaseForFilter
+      ? defenseFilteredMods.filter((m) =>
+          isModEligibleForBaseType(m, targetBaseForFilter, targetCategoryBases)
+        )
+      : defenseFilteredMods;
 
   // Detect Holistic mode support for Defence & Attack Weapon categories
   const detectedHolisticMode = autoDetectHolisticModeForItem({
@@ -2842,12 +2891,13 @@ export function buildItemLoadPlan(params: {
     .filter((r) => r.isPseudo && r.multiplier > 0)
     .map((r) => r.multiplier);
   const nonPseudoCount = checkedRows.filter((r) => !r.isPseudo).length;
+  const targetAffixCaps = getCategoryAffixCaps(targetCategoryMeta);
   const resSlotsRepresented =
     shouldGroupRes && pseudoChecked
       ? Math.max(
           1,
           Math.min(
-            3,
+            targetAffixCaps.maxSuffixes,
             groupedEleResLineCount + (parsed.resistances.implicitEleRes > 0 ? 1 : 0)
           )
         )
@@ -2855,11 +2905,10 @@ export function buildItemLoadPlan(params: {
   const targetN =
     checkedCount === 0
       ? 1
-      : Math.max(1, Math.min(6, nonPseudoCount + resSlotsRepresented));
+      : Math.max(1, Math.min(targetAffixCaps.maxExplicitMods, nonPseudoCount + resSlotsRepresented));
 
-  const activeWeightedMultipliers = checkedRows
-    .filter((r) => r.multiplier > 0)
-    .map((r) => r.multiplier);
+  const activeWeightedRows = checkedRows.filter((r) => r.multiplier > 0);
+  const activeWeightedMultipliers = activeWeightedRows.map((r) => r.multiplier);
 
   const autoCalc = calculateWeightedSumThreshold(
     activeWeightedMultipliers,
@@ -2869,7 +2918,18 @@ export function buildItemLoadPlan(params: {
       manualMinOverride: '',
       isMinCleared: false,
     },
-    { pseudoResistanceMultipliers: pseudoMultipliers }
+    {
+      pseudoResistanceMultipliers: pseudoMultipliers,
+      maxPrefixes: targetAffixCaps.maxPrefixes,
+      maxSuffixes: targetAffixCaps.maxSuffixes,
+      maxExplicitMods: targetAffixCaps.maxExplicitMods,
+      weightedItems: activeWeightedRows.map((r) => ({
+        multiplier: r.multiplier,
+        affixType: r.mod.affixType,
+        isPseudo: r.isPseudo,
+        isModifierCount: r.mod.pseudoMeta?.isModifierCount,
+      })),
+    }
   );
 
   const topNMax = autoCalc.maxScoreN;
