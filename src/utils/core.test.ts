@@ -211,10 +211,16 @@ import {
   TradeOverlayContext,
   appendTradeOverlayHash,
   buildRareTradeOverlayContext,
+  buildTradeOverlayContext,
   buildUniqueTradeOverlayContext,
   decodeTradeOverlayContext,
   encodeTradeOverlayContext,
 } from './tradeOverlayContext';
+import {
+  OVERLAY_ELEMENT_STAT_REGEXES,
+  buildTradeOverlayUserscript,
+  parseOverlayStatsFromText,
+} from './tradeOverlayUserscript';
 import {
   MODIFIER_COUNT_PSEUDO_KINDS,
   buildAllPseudoMods,
@@ -4250,8 +4256,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.037 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.037');
+  // 3. APP_VERSION bumped to 1.038 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.038');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -15349,6 +15355,240 @@ test('v1.037 Trade Overlay Context (#ew=): UTF-8 Base64URL, Rare/Dual/Pareto/Uni
   });
   assert.ok(upgradeResult.url.includes('#ew='), '+10% Upgrade Trade URL must include #ew= fragment');
   assert.deepEqual(decodeTradeOverlayContext(upgradeResult.url.split('#')[1]), decodedA);
+});
+
+test('v1.038 Holistic overlay emission across ALL modes (single/dual defence & weapon DPS) + bundled Tampermonkey userscript & CSS ::after colon-optional parsing', () => {
+  const starterDb = createStarterDatabase();
+  const glovesMods = starterDb.modsByCategory['armour.gloves'] ?? [];
+  const glovesModMap = new Map(glovesMods.map((m) => [m.id, m]));
+  const glovesBases = starterDb.basesByCategory?.['armour.gloves'] ?? [];
+
+  // 1a. Real calculateHolisticTarget -> Gloves + DEX + Evasion
+  const glovesDexEv = calculateHolisticTarget({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'dex',
+    selectedBaseType: '',
+    maxIlvl: 82,
+    maxReqLvl: '',
+    state: { ...DEFAULT_HOLISTIC_TARGET, mode: 'ev' },
+    categoryBases: glovesBases,
+    categoryMods: glovesMods,
+    selectedMods: [],
+    modMap: glovesModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 6,
+  });
+  const ctxGlovesEv = buildTradeOverlayContext({
+    mode: 'rare',
+    label: 'Gloves',
+    weightedMax: 800,
+    holisticResult: glovesDexEv,
+  });
+  assert.ok(ctxGlovesEv);
+  assert.equal(ctxGlovesEv.hm, 'ev');
+  assert.ok((ctxGlovesEv.hMax ?? 0) > 0);
+  assert.equal(ctxGlovesEv.wMax, 800);
+  assert.equal(ctxGlovesEv.hw, 50);
+
+  // 1b. Real calculateHolisticTarget -> Gloves + DEX/INT + Both (ev_es)
+  const glovesDexIntBoth = calculateHolisticTarget({
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'dex_int',
+    selectedBaseType: '',
+    maxIlvl: 82,
+    maxReqLvl: '',
+    state: { ...DEFAULT_HOLISTIC_TARGET, mode: 'both' },
+    categoryBases: glovesBases,
+    categoryMods: glovesMods,
+    selectedMods: [],
+    modMap: glovesModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 6,
+  });
+  const ctxGlovesEvEs = buildTradeOverlayContext({
+    mode: 'rare',
+    label: 'Gloves',
+    weightedMax: 800,
+    holisticResult: glovesDexIntBoth,
+  });
+  assert.ok(ctxGlovesEvEs);
+  assert.equal(ctxGlovesEvEs.hm, 'ev_es');
+  assert.ok((ctxGlovesEvEs.hMax ?? 0) > 0);
+  assert.ok((ctxGlovesEvEs.hMax2 ?? 0) > 0);
+  assert.equal(ctxGlovesEvEs.wMax, 800);
+  assert.equal(ctxGlovesEvEs.hw, 50);
+
+  // 1c. All other single & dual defence modes (AR, ES, STR/DEX -> ar_ev, STR/INT -> ar_es)
+  const glovesBasesWithHybrids = [
+    ...glovesBases,
+    {
+      name: 'Expert Gauze Wraps',
+      defenseSubtype: 'dex_int' as const,
+      dropLevel: 72,
+      summary: '90 EV / 32 ES',
+      sortPower: 122,
+      defences: { evasion: { min: 85, max: 95 }, energyShield: { min: 28, max: 34 } },
+    },
+    {
+      name: 'Expert Burnished Gauntlets',
+      defenseSubtype: 'str_int' as const,
+      dropLevel: 72,
+      summary: '95 AR / 32 ES',
+      sortPower: 127,
+      defences: { armour: { min: 88, max: 98 }, energyShield: { min: 28, max: 34 } },
+    },
+  ];
+
+  const defenceCases: Array<{
+    subtype: 'str' | 'int' | 'str_dex' | 'str_int' | 'dex_int';
+    mode: 'ar' | 'es' | 'both';
+    expectedHm: 'ar' | 'es' | 'ar_ev' | 'ar_es' | 'ev_es';
+    dual: boolean;
+  }> = [
+    { subtype: 'str', mode: 'ar', expectedHm: 'ar', dual: false },
+    { subtype: 'int', mode: 'es', expectedHm: 'es', dual: false },
+    { subtype: 'str_dex', mode: 'both', expectedHm: 'ar_ev', dual: true },
+    { subtype: 'str_int', mode: 'both', expectedHm: 'ar_es', dual: true },
+    { subtype: 'dex_int', mode: 'both', expectedHm: 'ev_es', dual: true },
+  ];
+  for (const dc of defenceCases) {
+    const hol = calculateHolisticTarget({
+      categoryId: 'armour.gloves',
+      defenseSubtype: dc.subtype,
+      selectedBaseType: '',
+      maxIlvl: 82,
+      maxReqLvl: '',
+      state: { ...DEFAULT_HOLISTIC_TARGET, mode: dc.mode },
+      categoryBases: glovesBasesWithHybrids,
+      categoryMods: glovesMods,
+      selectedMods: [],
+      modMap: glovesModMap,
+      countGroupMins: {},
+      openPrefix: false,
+      openSuffix: false,
+      targetMatchedMods: 6,
+    });
+    const ctx = buildTradeOverlayContext({
+      mode: 'rare',
+      label: 'Gloves',
+      weightedMax: 500,
+      holisticResult: hol,
+    });
+    assert.ok(ctx, `Expected overlay context for ${dc.expectedHm}`);
+    assert.equal(ctx.hm, dc.expectedHm);
+    assert.ok((ctx.hMax ?? 0) > 0);
+    if (dc.dual) {
+      assert.ok((ctx.hMax2 ?? 0) > 0, `Expected hMax2 > 0 for ${dc.expectedHm}`);
+    } else {
+      assert.equal(ctx.hMax2, undefined);
+    }
+  }
+
+  // 1d. Weapon DPS modes: pDPS, eDPS, Total DPS
+  const bowMods = starterDb.modsByCategory['weapon.bow'] ?? [];
+  const bowModMap = new Map(bowMods.map((m) => [m.id, m]));
+  const bowBases = starterDb.basesByCategory?.['weapon.bow'] ?? [];
+  for (const wMode of ['pdps', 'edps', 'dps'] as const) {
+    const hol = calculateHolisticTarget({
+      categoryId: 'weapon.bow',
+      defenseSubtype: 'all',
+      selectedBaseType: '',
+      maxIlvl: 82,
+      maxReqLvl: '',
+      state: { ...DEFAULT_HOLISTIC_TARGET, mode: wMode },
+      categoryBases: bowBases,
+      categoryMods: bowMods,
+      selectedMods: [],
+      modMap: bowModMap,
+      countGroupMins: {},
+      openPrefix: false,
+      openSuffix: false,
+      targetMatchedMods: 6,
+    });
+    const ctx = buildTradeOverlayContext({
+      mode: 'rare',
+      label: 'Bow',
+      weightedMax: 450,
+      holisticResult: hol,
+    });
+    assert.ok(ctx, `Expected overlay context for weapon ${wMode}`);
+    assert.equal(ctx.hm, wMode);
+    assert.ok((ctx.hMax ?? 0) > 0);
+    assert.equal(ctx.hw, 50);
+  }
+
+  // 1e. Saved Preset Open Trade URL emits exact hm/hMax/hMax2 for Gloves DEX/INT Both
+  const savedGlovesDualPreset = {
+    ...createExampleBootsPreset('Standard'),
+    id: 'preset-gloves-ev-es',
+    name: 'Gloves EV/ES',
+    categoryId: 'armour.gloves',
+    defenseSubtype: 'dex_int' as const,
+    selectedMods: [],
+    holisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'both' as const },
+    tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%7D',
+  };
+  const resolvedGlovesUrl = resolveSavedPresetTradeUrl(
+    savedGlovesDualPreset,
+    'Forbidden Rites',
+    starterDb
+  );
+  const decodedSavedGloves = decodeTradeOverlayContext(resolvedGlovesUrl.split('#')[1] ?? '');
+  assert.ok(decodedSavedGloves);
+  assert.equal(decodedSavedGloves.hm, 'ev_es');
+  assert.ok((decodedSavedGloves.hMax ?? 0) > 0);
+  assert.ok((decodedSavedGloves.hMax2 ?? 0) > 0);
+  assert.equal(decodedSavedGloves.hw, 50);
+
+  // 2. Bundled Tampermonkey Userscript generator validation + JS syntax check
+  const script = buildTradeOverlayUserscript(APP_VERSION);
+  assert.ok(script.includes('// ==UserScript=='));
+  assert.ok(script.includes('// @name         ExileWeight Trade Overlay'));
+  assert.ok(script.includes(`// @version      ${APP_VERSION}`));
+  assert.ok(script.includes('// @match        https://www.pathofexile.com/trade2*'));
+  assert.ok(script.includes('// @match        https://pathofexile.com/trade2*'));
+  assert.ok(script.includes('// @run-at       document-start'));
+  assert.ok(script.includes('// @grant        none'));
+  assert.ok(script.includes('sessionStorage'));
+  assert.ok(script.includes('MutationObserver'));
+  assert.ok(script.includes('stat not found'));
+  // Validate the generated userscript parses cleanly as valid JS with zero syntax errors
+  assert.doesNotThrow(() => new Function(script));
+
+  // 3. Colon-present AND CSS ::after colon-stripped stat extraction verification
+  assert.equal(OVERLAY_ELEMENT_STAT_REGEXES.ev.exec('Evasion: 271')?.[1], '271');
+  assert.equal(OVERLAY_ELEMENT_STAT_REGEXES.ev.exec('Evasion271')?.[1], '271');
+  assert.equal(OVERLAY_ELEMENT_STAT_REGEXES.ev.exec('Evasion Rating226')?.[1], '226');
+  assert.equal(OVERLAY_ELEMENT_STAT_REGEXES.es.exec('Energy Shield60')?.[1], '60');
+  assert.equal(OVERLAY_ELEMENT_STAT_REGEXES.pdps.exec('Physical DPS: 458.54')?.[1], '458.54');
+  assert.equal(OVERLAY_ELEMENT_STAT_REGEXES.pdps.exec('Physical DPS458.54')?.[1], '458.54');
+
+  const parsedDualNoColon = parseOverlayStatsFromText(['Evasion271', 'Energy Shield60']);
+  assert.deepEqual(parsedDualNoColon, { ev: 271, es: 60 });
+
+  const parsedPropertyNoColon = parseOverlayStatsFromText([
+    'Evasion Rating226',
+    'Armour: 1,240',
+    'Energy Shield: 84',
+  ]);
+  assert.deepEqual(parsedPropertyNoColon, { ev: 226, ar: 1240, es: 84 });
+
+  // Weapon container fallback strips Physical/Elemental DPS before standalone DPS
+  const parsedWeaponNoTotal = parseOverlayStatsFromText(
+    'Physical DPS458.54 Elemental DPS33.33'
+  );
+  assert.equal(parsedWeaponNoTotal.pdps, 458.54);
+  assert.equal(parsedWeaponNoTotal.edps, 33.33);
+  assert.equal(parsedWeaponNoTotal.dps, undefined);
+
+  const parsedWeaponWithTotal = parseOverlayStatsFromText(
+    'Physical DPS: 458.54 Elemental DPS: 33.33 DPS491.87'
+  );
+  assert.deepEqual(parsedWeaponWithTotal, { pdps: 458.54, edps: 33.33, dps: 491.87 });
 });
 
 

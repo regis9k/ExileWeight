@@ -9,6 +9,7 @@ import {
   Database,
   ExternalLink,
   HelpCircle,
+  Layers,
   PanelLeft,
   RefreshCw,
   Search,
@@ -277,6 +278,7 @@ import { TradeFiltersPanel } from './components/TradeFiltersPanel';
 import { UniqueSelectorDropdown } from './components/UniqueSelectorDropdown';
 import { UniqueWorkspace } from './components/UniqueWorkspace';
 import { UpdateDatabaseModal } from './components/UpdateDatabaseModal';
+import { TradeOverlayModal } from './components/TradeOverlayModal';
 import { WelcomeGuideModal } from './components/WelcomeGuideModal';
 
 function formatUpdatedTimestamp(iso: string | null): string {
@@ -486,6 +488,7 @@ export default function App() {
     () => !isWelcomeGuideDismissed()
   );
   const [welcomeOpenedManually, setWelcomeOpenedManually] = useState(false);
+  const [tradeOverlayModalOpen, setTradeOverlayModalOpen] = useState(false);
 
   // Refs for fresh values inside async auto-fetch / hydration callbacks
   const databaseRef = useRef(database);
@@ -2244,7 +2247,8 @@ export default function App() {
     resistTunerModalOpen ||
     Boolean(mappingMod) ||
     Boolean(pendingImportBackup) ||
-    welcomeModalOpen;
+    welcomeModalOpen ||
+    tradeOverlayModalOpen;
 
   const globalEnterStateRef = useRef({
     anyModalOpen,
@@ -4604,6 +4608,21 @@ export default function App() {
 
               <button
                 type="button"
+                data-testid="header-trade-overlay-btn"
+                onClick={() => setTradeOverlayModalOpen(true)}
+                aria-label="Open PoE 2 Trade Overlay Tampermonkey script"
+                title="PoE 2 Trade Overlay — Copy bundled Tampermonkey userscript"
+                className="h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#e5d8b8] hover:border-[#c89b3c]/60 hover:bg-[#242430] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Layers className="w-3.5 h-3.5 text-[#e0b455] shrink-0" />
+                <span className="hidden xl:inline">Trade Overlay</span>
+                <span className="px-1 py-0.2 rounded bg-[#c89b3c]/20 border border-[#c89b3c]/45 text-[9.5px] font-mono font-semibold text-[#f5d07a] leading-tight">
+                  TM
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setWelcomeOpenedManually(true);
                   setWelcomeModalOpen(true);
@@ -5347,6 +5366,11 @@ export default function App() {
         isOpen={welcomeModalOpen}
         defaultDontShowAgain={welcomeOpenedManually ? isWelcomeGuideDismissed() : true}
         onClose={handleCloseWelcomeModal}
+      />
+
+      <TradeOverlayModal
+        isOpen={tradeOverlayModalOpen}
+        onClose={() => setTradeOverlayModalOpen(false)}
       />
 
       <ImportBackupModal

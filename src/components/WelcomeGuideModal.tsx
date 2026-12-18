@@ -137,7 +137,10 @@ const GUIDE_TABS: GuideTabConfig[] = [
             Holistic bar to slice DPS or Defence into disjoint bands traded off against Weighted
             Sum (with an adjustable <span className="font-mono text-[#ecebe6]">Balance</span>{' '}
             slider). Press <span className="font-mono text-[#ecebe6]">Enter ↵</span> anywhere
-            outside inputs or modals to launch Trade or step through each Pareto band one by one.
+            outside inputs or modals to launch Trade or step through bands, and grab the bundled{' '}
+            <span className="font-mono text-[#e0b455]">Trade Overlay (TM)</span> userscript from
+            the top bar to see live <span className="font-mono text-[#ecebe6]">Mods · Holistic · Hyb %</span>{' '}
+            directly on Trade listings.
           </>
         ),
       },

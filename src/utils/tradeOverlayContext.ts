@@ -257,9 +257,24 @@ export function appendTradeOverlayHash(
   return `${baseUrl}#ew=${encodeTradeOverlayContext(clean)}`;
 }
 
+type SingleHolisticStatKey = 'ar' | 'ev' | 'es' | 'pdps' | 'edps' | 'dps';
+
+function normalizeOverlayStatKey(raw: string | undefined | null): SingleHolisticStatKey | null {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (key === 'ar' || key === 'armour' || key === 'armor') return 'ar';
+  if (key === 'ev' || key === 'evasion' || key === 'evasionrating') return 'ev';
+  if (key === 'es' || key === 'energyshield') return 'es';
+  if (key === 'pdps' || key === 'physicaldps' || key === 'physdps') return 'pdps';
+  if (key === 'edps' || key === 'elementaldps' || key === 'eledps') return 'edps';
+  if (key === 'dps' || key === 'totaldps') return 'dps';
+  return null;
+}
+
 /**
  * Maps an active HolisticCalculationResult into `{ hm, hMax, hMax2 }` in canonical order
  * (`ar_ev`, `ar_es`, `ev_es` for dual-defence `both`; single key otherwise).
+ * Handles all internal mode / stat-key naming variations cleanly so Holistic ceilings are never dropped.
  */
 export function resolveOverlayHolisticFromResult(
   holisticResult: HolisticCalculationResult | null | undefined,
@@ -273,8 +288,22 @@ export function resolveOverlayHolisticFromResult(
     return {};
   }
 
-  if (holisticResult.mode === 'both' && holisticResult.stats.length >= 2) {
-    const byKey = new Map(holisticResult.stats.map((s) => [s.key, s.maxCeiling]));
+  const normalizedStats: Array<{ key: SingleHolisticStatKey; maxCeiling: number }> = [];
+  for (const s of holisticResult.stats) {
+    const k = normalizeOverlayStatKey(s.key) ?? normalizeOverlayStatKey(s.shortLabel);
+    if (!k || !Number.isFinite(s.maxCeiling) || s.maxCeiling <= 0) continue;
+    normalizedStats.push({ key: k, maxCeiling: s.maxCeiling });
+  }
+  if (normalizedStats.length === 0) {
+    return {};
+  }
+
+  // Dual-axis Holistic Defence (`both` or 2 distinct defence stats present)
+  if (holisticResult.mode === 'both' || normalizedStats.length >= 2) {
+    const byKey = new Map<SingleHolisticStatKey, number>();
+    for (const s of normalizedStats) {
+      byKey.set(s.key, s.maxCeiling);
+    }
     const ar = byKey.get('ar');
     const ev = byKey.get('ev');
     const es = byKey.get('es');
@@ -290,13 +319,12 @@ export function resolveOverlayHolisticFromResult(
     }
   }
 
-  const primary = holisticResult.stats[0];
-  if (!primary || !Number.isFinite(primary.maxCeiling) || primary.maxCeiling <= 0) {
-    return {};
-  }
+  const modeKey = normalizeOverlayStatKey(holisticResult.mode);
+  const matched =
+    (modeKey ? normalizedStats.find((s) => s.key === modeKey) : undefined) ?? normalizedStats[0];
   return {
-    hm: primary.key,
-    hMax: round1(primary.maxCeiling),
+    hm: matched.key,
+    hMax: round1(matched.maxCeiling),
   };
 }
 
@@ -349,6 +377,34 @@ export function buildRareTradeOverlayContext(params: {
   };
 
   return ctx;
+}
+
+export type BuildTradeOverlayContextInput =
+  | {
+      mode: 'rare';
+      label?: string | null;
+      weightedMax: number;
+      holisticResult: HolisticCalculationResult | null | undefined;
+      paretoSweep?: ParetoSweepState | null;
+    }
+  | {
+      mode: 'unique';
+      label?: string | null;
+      uMin: number;
+      uMax: number;
+      weightedStatCount?: number;
+    };
+
+/**
+ * Unified builder for both Rare/Craft and Unique `#ew=...` Trade overlay contexts.
+ */
+export function buildTradeOverlayContext(
+  input: BuildTradeOverlayContextInput
+): TradeOverlayContext | null {
+  if (input.mode === 'unique') {
+    return buildUniqueTradeOverlayContext(input);
+  }
+  return buildRareTradeOverlayContext(input);
 }
 
 /**
