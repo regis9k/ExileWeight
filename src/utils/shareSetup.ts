@@ -13,6 +13,8 @@ import {
   MetaPresetSection,
   ModConstraintMode,
   ModDefinition,
+  ParetoStepPct,
+  ParetoSweepState,
   QuickTradeFilters,
   SavedMetaPresetConfig,
   SavedUniqueConfig,
@@ -31,6 +33,7 @@ import {
 } from './presetsStorage';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import { parseBoundedInt } from './numberInput';
+import { normalizeParetoSweepState } from './paretoSweepEngine';
 import { isRemovedPseudoModId } from './pseudoResistances';
 import {
   getPrimaryRepoeStatKey,
@@ -76,6 +79,7 @@ export interface SharedSetupState {
   threshold: ThresholdSettings;
   filters: Partial<QuickTradeFilters>;
   holisticTarget: HolisticTargetState;
+  paretoSweep?: ParetoSweepState;
 }
 
 type CompactModModeToken = 0 | 1 | 'n' | 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6';
@@ -120,6 +124,8 @@ interface CompactSharedPayloadV1 {
   f: Partial<QuickTradeFilters>;
   // Optional Holistic Target tuple: [mode, perfectionPct, prefixOverride, asOverride, excludeInflatingRunes(0|1)?]
   h?: [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride, (0 | 1)?];
+  // Optional Pareto Sweep tuple: [enabled(0|1), hybridTargetPct, holisticWeightPct, stepPct, floorPct]
+  ps?: [0 | 1, number, number, ParetoStepPct, number];
 }
 
 function toBase64Url(input: string): string {
@@ -207,10 +213,12 @@ export function encodeSharedSetupToHash(input: {
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
   holisticTarget?: HolisticTargetState;
+  paretoSweep?: ParetoSweepState;
 }): string {
   const cleanBaseType = (input.baseType ?? '').trim();
   const cleanCountMins = normalizeCountGroupMins(input.countGroupMins);
   const cleanHolistic = normalizeHolisticTarget(input.holisticTarget);
+  const cleanPareto = input.paretoSweep ? normalizeParetoSweepState(input.paretoSweep) : undefined;
   const isMeta = input.itemMode === 'meta' && Boolean(input.metaConfig);
   const isUnique = !isMeta && input.itemMode === 'unique' && Boolean(input.uniqueConfig);
   const uCfg = isUnique ? input.uniqueConfig! : undefined;
@@ -317,6 +325,17 @@ export function encodeSharedSetupToHash(input: {
                 cleanHolistic.prefixOverride,
                 cleanHolistic.asOverride,
               ]) as [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride, (0 | 1)?],
+        }
+      : {}),
+    ...(!isMeta && !isUnique && cleanPareto?.enabled
+      ? {
+          ps: [
+            1,
+            cleanPareto.hybridTargetPct,
+            cleanPareto.holisticWeightPct,
+            cleanPareto.stepPct,
+            cleanPareto.floorPct,
+          ] as [0 | 1, number, number, ParetoStepPct, number],
         }
       : {}),
   };
@@ -473,6 +492,17 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
           excludeInflatingRunes: rawH[4] === 1,
         })
       : normalizeHolisticTarget(null);
+    const rawPs = Array.isArray(parsed.ps) ? parsed.ps : null;
+    const paretoSweep =
+      rawPs && rawPs[0] === 1
+        ? normalizeParetoSweepState({
+            enabled: true,
+            hybridTargetPct: typeof rawPs[1] === 'number' ? rawPs[1] : undefined,
+            holisticWeightPct: typeof rawPs[2] === 'number' ? rawPs[2] : undefined,
+            stepPct: rawPs[3] as ParetoStepPct,
+            floorPct: typeof rawPs[4] === 'number' ? rawPs[4] : undefined,
+          })
+        : undefined;
 
     let uniqueConfig: SavedUniqueConfig | undefined;
     if (
@@ -571,6 +601,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       threshold,
       filters,
       holisticTarget,
+      ...(paretoSweep ? { paretoSweep } : {}),
     };
   } catch {
     return null;

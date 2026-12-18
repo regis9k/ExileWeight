@@ -40,6 +40,7 @@ import {
   MetaAutoHolisticWeapon,
   ModDatabase,
   ModDefinition,
+  ParetoSweepState,
   PresetFolder,
   QuickTradeFilters,
   ResistTunerProfile,
@@ -127,6 +128,14 @@ import {
   subscribeStorageWarnings,
 } from './utils/presetsStorage';
 import { parseLocaleDecimal } from './utils/numberInput';
+import {
+  DEFAULT_PARETO_SWEEP_STATE,
+  ParetoBand,
+  ParetoEquipField,
+  generateParetoBands,
+  normalizeParetoSweepState,
+  shouldTriggerGlobalEnterSearch,
+} from './utils/paretoSweepEngine';
 import {
   getActiveCountGroups,
   getNextModConstraintState,
@@ -371,6 +380,12 @@ export default function App() {
   );
   const [holisticTarget, setHolisticTarget] = useState<HolisticTargetState>(
     DEFAULT_HOLISTIC_TARGET
+  );
+  const [paretoSweep, setParetoSweep] = useState<ParetoSweepState>(
+    DEFAULT_PARETO_SWEEP_STATE
+  );
+  const [paretoOpenedIndices, setParetoOpenedIndices] = useState<Set<number>>(
+    () => new Set()
   );
   const [quickFilters, setQuickFilters] = useState<QuickTradeFilters>(() => ({
     ...DEFAULT_QUICK_FILTERS,
@@ -849,6 +864,8 @@ export default function App() {
         database.categories
       ),
     });
+    setParetoSweep(normalizeParetoSweepState(pendingSharedSetup.paretoSweep));
+    setParetoOpenedIndices(new Set());
     setQuickFilters((prev) => {
       const merged = normalizeQuickTradeFilters({
         ...prev,
@@ -1895,6 +1912,104 @@ export default function App() {
     return set;
   }, [database.tradeStats]);
 
+  // Pareto Sweep (v1.036): disjoint Holistic vs Weighted Sum bands inside the Holistic bar
+  const isParetoSweepActive =
+    itemMode === 'rare' && holisticResult.isActive && paretoSweep.enabled;
+
+  const paretoBands = useMemo(() => {
+    if (!isParetoSweepActive) return [];
+    const isDualBoth = holisticResult.mode === 'both' && holisticResult.stats.length >= 2;
+    const isWeaponDps = holisticResult.kind === 'weapon';
+    const primaryStat = holisticResult.stats[0];
+    const secondaryStat = holisticResult.stats[1];
+    const holisticMax = isDualBoth
+      ? {
+          primaryMax: primaryStat?.maxCeiling ?? 0,
+          secondaryMax: secondaryStat?.maxCeiling ?? 0,
+          primaryField: primaryStat?.key as 'ar' | 'ev' | 'es' | undefined,
+          secondaryField: secondaryStat?.key as 'ar' | 'ev' | 'es' | undefined,
+        }
+      : primaryStat?.maxCeiling ?? 0;
+
+    return generateParetoBands({
+      hybridTargetPct: paretoSweep.hybridTargetPct,
+      holisticWeightPct: paretoSweep.holisticWeightPct,
+      stepPct: paretoSweep.stepPct,
+      floorPct: paretoSweep.floorPct,
+      holisticMax,
+      weightedMax: thresholdCalc.maxScoreN,
+      isDualDefenceBoth: isDualBoth,
+      isWeaponDps,
+      equipField: primaryStat?.key as ParetoEquipField | undefined,
+      secondaryEquipField: isDualBoth
+        ? (secondaryStat?.key as ParetoEquipField | undefined)
+        : undefined,
+    });
+  }, [
+    isParetoSweepActive,
+    holisticResult.mode,
+    holisticResult.kind,
+    holisticResult.stats,
+    paretoSweep.hybridTargetPct,
+    paretoSweep.holisticWeightPct,
+    paretoSweep.stepPct,
+    paretoSweep.floorPct,
+    thresholdCalc.maxScoreN,
+  ]);
+
+  const paretoResetKey = useMemo(() => {
+    if (!isParetoSweepActive) return '';
+    const modSig = deduplicatedTradeFilters
+      .map((f) => `${f.statId}:${f.weight}`)
+      .join(',');
+    return [
+      activeCategory.id,
+      defenseSubtype,
+      baseType,
+      maxIlvl,
+      holisticTarget.mode,
+      holisticTarget.prefixOverride,
+      holisticTarget.asOverride,
+      holisticTarget.excludeInflatingRunes ? '1' : '0',
+      paretoSweep.hybridTargetPct,
+      paretoSweep.holisticWeightPct,
+      paretoSweep.stepPct,
+      paretoSweep.floorPct,
+      thresholdCalc.maxScoreN,
+      modSig,
+    ].join('|');
+  }, [
+    isParetoSweepActive,
+    activeCategory.id,
+    defenseSubtype,
+    baseType,
+    maxIlvl,
+    holisticTarget.mode,
+    holisticTarget.prefixOverride,
+    holisticTarget.asOverride,
+    holisticTarget.excludeInflatingRunes,
+    paretoSweep.hybridTargetPct,
+    paretoSweep.holisticWeightPct,
+    paretoSweep.stepPct,
+    paretoSweep.floorPct,
+    thresholdCalc.maxScoreN,
+    deduplicatedTradeFilters,
+  ]);
+
+  useEffect(() => {
+    setParetoOpenedIndices((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [paretoResetKey]);
+
+  const paretoNextBand = useMemo(() => {
+    if (!isParetoSweepActive || paretoBands.length === 0) return null;
+    return paretoBands.find((b) => !paretoOpenedIndices.has(b.index)) ?? null;
+  }, [isParetoSweepActive, paretoBands, paretoOpenedIndices]);
+
+  const paretoPreviewBand = useMemo(() => {
+    if (!isParetoSweepActive || paretoBands.length === 0) return undefined;
+    return paretoNextBand ?? paretoBands[paretoBands.length - 1];
+  }, [isParetoSweepActive, paretoBands, paretoNextBand]);
+
   // PoE 2 Trade Payload & Direct URL (Rare / Craft vs Unique)
   const rareTradePayload = useMemo(() => {
     return buildTradePayload({
@@ -1913,6 +2028,7 @@ export default function App() {
       tradeCategories: database.tradeCategories,
       categorySlugOverrides,
       validRuneStatIds,
+      paretoBandOverride: paretoPreviewBand,
     });
   }, [
     activeCategory,
@@ -1930,6 +2046,7 @@ export default function App() {
     database.tradeCategories,
     categorySlugOverrides,
     validRuneStatIds,
+    paretoPreviewBand,
   ]);
 
   const uniqueTradePayload = useMemo(() => {
@@ -1974,6 +2091,166 @@ export default function App() {
   const tradeUrl = useMemo(() => {
     return buildTradeUrl(activeLeagueName, tradePayload);
   }, [activeLeagueName, tradePayload]);
+
+  const showFloatingToast = useCallback((message: string, durationMs = 3200) => {
+    setShareToastMessage(message);
+    window.setTimeout(() => {
+      setShareToastMessage((curr) => (curr === message ? null : curr));
+    }, durationMs);
+  }, []);
+
+  const paretoNeedsWeightedMods =
+    isParetoSweepActive && paretoSweep.holisticWeightPct < 100 && thresholdCalc.maxScoreN <= 0;
+
+  const handleOpenParetoBand = useCallback(
+    (band: ParetoBand) => {
+      if (paretoNeedsWeightedMods) {
+        showFloatingToast('Select ≥1 weighted mod or set Balance to 100% Holistic');
+        return;
+      }
+      const payload = buildTradePayload({
+        category: activeCategory,
+        baseType,
+        weightedFilters: deduplicatedTradeFilters,
+        requiredFilters: constraintGroupData.requiredFilters,
+        extraStatGroups: constraintGroupData.extraStatGroups,
+        notFilters: effectiveNotFilters,
+        countGroups: constraintGroupData.countGroups,
+        minWeightSum: thresholdCalc.effectiveMin,
+        filters: effectiveQuickFilters,
+        emptyPrefixStatId: database.emptyPrefixStatId,
+        emptySuffixStatId: database.emptySuffixStatId,
+        modifiersStatId,
+        tradeCategories: database.tradeCategories,
+        categorySlugOverrides,
+        validRuneStatIds,
+        paretoBandOverride: band,
+      });
+      const url = buildTradeUrl(activeLeagueName, payload);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      setParetoOpenedIndices((prev) => {
+        if (prev.has(band.index)) return prev;
+        const next = new Set(prev);
+        next.add(band.index);
+        return next;
+      });
+    },
+    [
+      paretoNeedsWeightedMods,
+      showFloatingToast,
+      activeCategory,
+      baseType,
+      deduplicatedTradeFilters,
+      constraintGroupData.requiredFilters,
+      constraintGroupData.extraStatGroups,
+      constraintGroupData.countGroups,
+      effectiveNotFilters,
+      thresholdCalc.effectiveMin,
+      effectiveQuickFilters,
+      database.emptyPrefixStatId,
+      database.emptySuffixStatId,
+      modifiersStatId,
+      database.tradeCategories,
+      categorySlugOverrides,
+      validRuneStatIds,
+      activeLeagueName,
+    ]
+  );
+
+  const handleOpenNextParetoBand = useCallback(() => {
+    if (paretoNeedsWeightedMods) {
+      showFloatingToast('Select ≥1 weighted mod or set Balance to 100% Holistic');
+      return;
+    }
+    if (!paretoNextBand) {
+      if (paretoBands.length > 0) {
+        showFloatingToast(
+          `All ${paretoBands.length} Pareto bands opened — press Reset to sweep again`
+        );
+      }
+      return;
+    }
+    handleOpenParetoBand(paretoNextBand);
+  }, [
+    paretoNeedsWeightedMods,
+    paretoNextBand,
+    paretoBands.length,
+    handleOpenParetoBand,
+    showFloatingToast,
+  ]);
+
+  const anyModalOpen =
+    updateModalOpen ||
+    Boolean(presetModalState) ||
+    addCustomModModalOpen ||
+    bulkPasteModalOpen ||
+    pasteItemModalOpen ||
+    equippedOverviewOpen ||
+    metaTextModalOpen ||
+    resistTunerModalOpen ||
+    Boolean(mappingMod) ||
+    Boolean(pendingImportBackup) ||
+    welcomeModalOpen;
+
+  const globalEnterStateRef = useRef({
+    anyModalOpen,
+    itemMode,
+    isParetoSweepActive,
+    tradeUrl,
+    handleOpenNextParetoBand,
+  });
+  globalEnterStateRef.current = {
+    anyModalOpen,
+    itemMode,
+    isParetoSweepActive,
+    tradeUrl,
+    handleOpenNextParetoBand,
+  };
+
+  useEffect(() => {
+    const handleGlobalEnter = (e: KeyboardEvent) => {
+      const current = globalEnterStateRef.current;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const targetEl = e.target as HTMLElement | null;
+      let isFocusVisibleInteractive = false;
+      if (activeEl && (activeEl.tagName === 'BUTTON' || activeEl.tagName === 'A')) {
+        try {
+          isFocusVisibleInteractive = activeEl.matches(':focus-visible');
+        } catch {
+          isFocusVisibleInteractive = false;
+        }
+      }
+      const hasDomDialog = Boolean(document.querySelector('[role="dialog"]'));
+      if (
+        !shouldTriggerGlobalEnterSearch({
+          key: e.key,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          repeat: e.repeat,
+          defaultPrevented: e.defaultPrevented,
+          hasOpenModal: current.anyModalOpen || hasDomDialog,
+          itemMode: current.itemMode,
+          activeTagName: activeEl?.tagName ?? null,
+          activeIsContentEditable: Boolean(activeEl?.isContentEditable),
+          activeIsFocusVisibleInteractive: isFocusVisibleInteractive,
+          targetTagName: targetEl?.tagName ?? null,
+          targetIsContentEditable: Boolean(targetEl?.isContentEditable),
+        })
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (current.isParetoSweepActive) {
+        current.handleOpenNextParetoBand();
+      } else {
+        window.open(current.tradeUrl, '_blank', 'noopener,noreferrer');
+      }
+    };
+    window.addEventListener('keydown', handleGlobalEnter);
+    return () => window.removeEventListener('keydown', handleGlobalEnter);
+  }, []);
 
   // Pre-evaluate pinned items on saved presets ONLY when presets/DB/mappings change (ZERO impact on affix click latency!)
   const pinnedEvaluationsByPresetId = useMemo(() => {
@@ -3259,6 +3536,7 @@ export default function App() {
             threshold: { ...thresholdSettings },
             filters: { ...quickFilters },
             ...(holisticTarget.mode !== 'off' ? { holisticTarget: { ...holisticTarget } } : {}),
+            ...(paretoSweep.enabled ? { paretoSweep: { ...paretoSweep } } : {}),
             tradeUrl,
           };
     if (isSavingMeta) {
@@ -3398,6 +3676,8 @@ export default function App() {
         database.categories
       ),
     });
+    setParetoSweep(normalizeParetoSweepState(preset.paretoSweep));
+    setParetoOpenedIndices(new Set());
     setQuickFilters({
       ...normalizedFilters,
       sort: adaptSortOptionForContext(
@@ -3493,6 +3773,7 @@ export default function App() {
                 threshold: { ...DEFAULT_THRESHOLD_SETTINGS },
                 filters: { ...quickFilters },
                 holisticTarget: undefined,
+                paretoSweep: undefined,
                 pinnedItem: undefined,
                 tradeUrl: '',
               }
@@ -3527,6 +3808,7 @@ export default function App() {
                     modifiersMax: '',
                   },
                   holisticTarget: undefined,
+                  paretoSweep: undefined,
                   tradeUrl,
                 }
               : {
@@ -3547,6 +3829,7 @@ export default function App() {
                   threshold: { ...thresholdSettings },
                   filters: { ...quickFilters },
                   holisticTarget: holisticTarget.mode !== 'off' ? { ...holisticTarget } : undefined,
+                  paretoSweep: paretoSweep.enabled ? { ...paretoSweep } : undefined,
                   tradeUrl,
                 }
           : p
@@ -3708,6 +3991,7 @@ export default function App() {
         threshold: thresholdSettings,
         filters: quickFilters,
         holisticTarget,
+        ...(paretoSweep.enabled ? { paretoSweep } : {}),
       });
     }
     const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
@@ -4125,20 +4409,70 @@ export default function App() {
 
             {/* Right: Trade & Preset Action Cluster + Divider + Help & Update DB */}
             <div className="flex items-center gap-1.5 shrink-0">
-              <a
-                href={tradeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="header-open-trade-btn"
-                className={`h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  activeMappedCount > 0
-                    ? 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c]'
-                    : 'bg-[#2a2720] text-[#b4a075] border border-[#4a3d24] hover:bg-[#332e24] hover:text-[#e5d8b8]'
-                }`}
-              >
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                <span>Open in PoE 2 Trade</span>
-              </a>
+              {isParetoSweepActive ? (
+                <button
+                  type="button"
+                  data-testid="header-open-trade-btn"
+                  disabled={paretoNeedsWeightedMods}
+                  onClick={(e) => {
+                    if (e.detail > 0) e.currentTarget.blur();
+                    if (paretoBands.length > 0 && !paretoNextBand) {
+                      setParetoOpenedIndices(new Set());
+                    } else {
+                      handleOpenNextParetoBand();
+                    }
+                  }}
+                  title={
+                    paretoNeedsWeightedMods
+                      ? 'Select at least 1 weighted mod or set Balance to 100% Holistic'
+                      : paretoBands.length > 0 && !paretoNextBand
+                        ? 'All Pareto bands opened — click to reset queue'
+                        : 'Open next unopened Pareto band on PoE 2 Trade (Shortcut: Enter)'
+                  }
+                  className={`h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    paretoNeedsWeightedMods
+                      ? 'bg-[#2a2720] text-[#8d8267] border border-[#4a3d24] cursor-not-allowed'
+                      : paretoBands.length > 0 && !paretoNextBand
+                        ? 'bg-[#34d399]/20 text-[#6ee7b7] border border-[#34d399]/50 hover:bg-[#34d399]/30 cursor-pointer'
+                        : 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c] cursor-pointer'
+                  }`}
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {paretoBands.length > 0 && !paretoNextBand
+                      ? `All ${paretoBands.length} Opened · Reset`
+                      : `Open Next Band (${paretoNextBand?.index ?? 1}/${paretoBands.length}) ↵`}
+                  </span>
+                </button>
+              ) : (
+                <a
+                  href={tradeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="header-open-trade-btn"
+                  title={
+                    itemMode === 'meta'
+                      ? 'Open in PoE 2 Trade'
+                      : 'Open in PoE 2 Trade (Shortcut: Enter)'
+                  }
+                  className={`h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    activeMappedCount > 0
+                      ? 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c]'
+                      : 'bg-[#2a2720] text-[#b4a075] border border-[#4a3d24] hover:bg-[#332e24] hover:text-[#e5d8b8]'
+                  }`}
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>Open in PoE 2 Trade</span>
+                  {itemMode !== 'meta' && (
+                    <span
+                      aria-hidden="true"
+                      className="text-[10px] font-mono opacity-65 hidden sm:inline"
+                    >
+                      ↵
+                    </span>
+                  )}
+                </a>
+              )}
 
               <button
                 type="button"
@@ -4705,6 +5039,17 @@ export default function App() {
                       const toRemove = new Set(modIds);
                       setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
                     }}
+                    paretoState={paretoSweep}
+                    paretoBands={paretoBands}
+                    paretoOpenedIndices={paretoOpenedIndices}
+                    paretoNextBand={paretoNextBand}
+                    weightedMax={thresholdCalc.maxScoreN}
+                    onParetoChange={(patch) =>
+                      setParetoSweep((prev) => normalizeParetoSweepState({ ...prev, ...patch }))
+                    }
+                    onOpenParetoBand={handleOpenParetoBand}
+                    onOpenNextParetoBand={handleOpenNextParetoBand}
+                    onResetParetoOpened={() => setParetoOpenedIndices(new Set())}
                   />
 
                   {/* Compact Selected Mods Strip */}

@@ -18,6 +18,7 @@ import {
   resolveSafeModifiersRange,
   resolveSafeSocketRange,
 } from './numberInput';
+import type { ParetoBand, ParetoEquipField } from './paretoSweepEngine';
 import type { StatLookupIndex } from './statMatcher';
 
 /**
@@ -79,6 +80,7 @@ export interface BuildTradePayloadInput {
   tradeCategories?: TradeCategoryOption[];
   categorySlugOverrides?: CategorySlugOverrides;
   validRuneStatIds?: ReadonlySet<string>;
+  paretoBandOverride?: ParetoBand;
 }
 
 /**
@@ -145,6 +147,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     tradeCategories,
     categorySlugOverrides,
     validRuneStatIds,
+    paretoBandOverride,
   } = input;
 
   const resolvedModifiersStatId =
@@ -152,6 +155,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
 
   const cleanUniqueName = (uniqueName ?? '').trim();
   const isUniqueQuery = cleanUniqueName.length > 0;
+  const activeParetoBand = !isUniqueQuery ? paretoBandOverride : undefined;
 
   // Deduplicate by stat_id so the same Trade stat is never sent twice in Weighted Sum
   const deduplicatedFilters = new Map<string, number>();
@@ -179,13 +183,20 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   const stats: TradeStatGroup[] = [];
 
   if (hasWeightedFilters) {
+    const resolvedMinWeightSum = activeParetoBand
+      ? activeParetoBand.isHolisticOnly
+        ? undefined
+        : activeParetoBand.weightedThreshold !== null && activeParetoBand.weightedThreshold > 0
+          ? activeParetoBand.weightedThreshold
+          : undefined
+      : minWeightSum;
     const emitMin =
-      minWeightSum !== undefined &&
-      Number.isFinite(minWeightSum) &&
-      (allowSignedWeights ? true : minWeightSum > 0);
+      resolvedMinWeightSum !== undefined &&
+      Number.isFinite(resolvedMinWeightSum) &&
+      (allowSignedWeights ? true : resolvedMinWeightSum > 0);
     const weightGroup: TradeStatGroup = {
       type: 'weight',
-      ...(emitMin ? { value: { min: minWeightSum } } : {}),
+      ...(emitMin ? { value: { min: resolvedMinWeightSum } } : {}),
       filters: Array.from(deduplicatedFilters.entries()).map(([statId, weight]) => ({
         id: statId,
         value: {
@@ -389,6 +400,66 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     if (es !== null) equipFilters.es = { min: es };
   }
 
+  // Apply Pareto Sweep band bounds on the active Holistic equipment field(s)
+  const isEquipFieldValid = (field?: ParetoEquipField): field is ParetoEquipField => {
+    if (!field) return false;
+    if (field === 'dps' || field === 'pdps' || field === 'edps') {
+      return isAttackWeaponCategory(category);
+    }
+    return isArmourDefenseCategory(category);
+  };
+
+  if (activeParetoBand) {
+    const primaryField = isEquipFieldValid(activeParetoBand.equipField)
+      ? activeParetoBand.equipField
+      : undefined;
+    const secondaryField = isEquipFieldValid(activeParetoBand.secondaryEquipField)
+      ? activeParetoBand.secondaryEquipField
+      : undefined;
+
+    if (activeParetoBand.isModsOnly) {
+      if (primaryField) delete equipFilters[primaryField];
+      if (secondaryField) delete equipFilters[secondaryField];
+    } else {
+      if (primaryField) {
+        const bandMin =
+          activeParetoBand.holisticValMin !== null &&
+          Number.isFinite(activeParetoBand.holisticValMin) &&
+          activeParetoBand.holisticValMin > 0
+            ? activeParetoBand.holisticValMin
+            : undefined;
+        const bandMax =
+          !activeParetoBand.overlapPossible &&
+          activeParetoBand.holisticValMax !== null &&
+          Number.isFinite(activeParetoBand.holisticValMax) &&
+          activeParetoBand.holisticValMax > 0
+            ? activeParetoBand.holisticValMax
+            : undefined;
+        if (bandMin !== undefined || bandMax !== undefined) {
+          equipFilters[primaryField] = {
+            ...(bandMin !== undefined ? { min: bandMin } : {}),
+            ...(bandMax !== undefined ? { max: bandMax } : {}),
+          };
+        } else {
+          delete equipFilters[primaryField];
+        }
+      }
+      if (secondaryField) {
+        const secMin =
+          activeParetoBand.secondaryHolisticValMin !== null &&
+          Number.isFinite(activeParetoBand.secondaryHolisticValMin) &&
+          activeParetoBand.secondaryHolisticValMin > 0
+            ? activeParetoBand.secondaryHolisticValMin
+            : undefined;
+        if (secMin !== undefined) {
+          equipFilters[secondaryField] = { min: secMin };
+        } else {
+          delete equipFilters[secondaryField];
+        }
+      }
+    }
+  }
+
   if (hasEquipmentSpiritFilter(category)) {
     const spirit = parsePositiveLocaleDecimal(filters.minSpirit);
     if (spirit !== null) {
@@ -441,7 +512,13 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   // Resolve PoE 2 Trade API sort order (equipment sorts work even without weighted filters;
   // statgroup.0 requires a Weighted Sum group at stats[0], otherwise falls back to price)
   let sort: Poe2TradePayload['sort'];
-  if (filters.sort === 'price_asc') {
+  if (activeParetoBand) {
+    if (activeParetoBand.isHolisticOnly && isEquipFieldValid(activeParetoBand.equipField)) {
+      sort = { [activeParetoBand.equipField]: 'desc' } as Poe2TradePayload['sort'];
+    } else {
+      sort = hasWeightedFilters ? { 'statgroup.0': 'desc' } : { price: 'asc' };
+    }
+  } else if (filters.sort === 'price_asc') {
     sort = { price: 'asc' };
   } else if (filters.sort === 'ar_desc' && isArmourDefenseCategory(category)) {
     sort = { ar: 'desc' };
@@ -653,12 +730,30 @@ export function sanitizeTradePayload(
   const rawEquip = rawFilters.equipment_filters?.filters;
   if (rawEquip && typeof rawEquip === 'object') {
     const cleanEquip: NonNullable<Poe2TradePayload['query']['filters']['equipment_filters']>['filters'] = {};
-    const numericMinKeys = ['dps', 'pdps', 'edps', 'ar', 'ev', 'es', 'spirit'] as const;
-    for (const key of numericMinKeys) {
-      const val = rawEquip[key]?.min;
-      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-        cleanEquip[key] = { min: val };
+    const numericRangeKeys = ['dps', 'pdps', 'edps', 'ar', 'ev', 'es'] as const;
+    for (const key of numericRangeKeys) {
+      const entry = rawEquip[key];
+      if (!entry || typeof entry !== 'object') continue;
+      const minVal =
+        typeof entry.min === 'number' && Number.isFinite(entry.min) && entry.min > 0
+          ? entry.min
+          : undefined;
+      const maxVal =
+        typeof entry.max === 'number' && Number.isFinite(entry.max) && entry.max > 0
+          ? entry.max
+          : undefined;
+      const safeMax =
+        minVal !== undefined && maxVal !== undefined && minVal > maxVal ? undefined : maxVal;
+      if (minVal !== undefined || safeMax !== undefined) {
+        cleanEquip[key] = {
+          ...(minVal !== undefined ? { min: minVal } : {}),
+          ...(safeMax !== undefined ? { max: safeMax } : {}),
+        };
       }
+    }
+    const spiritMin = rawEquip.spirit?.min;
+    if (typeof spiritMin === 'number' && Number.isFinite(spiritMin) && spiritMin > 0) {
+      cleanEquip.spirit = { min: spiritMin };
     }
     const rs = rawEquip.rune_sockets;
     if (rs && typeof rs === 'object') {

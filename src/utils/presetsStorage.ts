@@ -32,6 +32,7 @@ import {
 import { POE2_CATEGORIES } from '../data/categories';
 import { normalizeHolisticTarget } from './holisticEngine';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
+import { normalizeParetoSweepState } from './paretoSweepEngine';
 import { isRemovedMetaPseudoPoolKey, isRemovedPseudoModId } from './pseudoResistances';
 import { loadResistTunerProfile, normalizeResistTunerProfile } from './resistTuner';
 import { buildTradePayload, buildTradeUrl } from './tradeUrlBuilder';
@@ -451,12 +452,14 @@ function normalizePinnedItem(
 function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number): SavedPreset {
   const cleanCountMins = normalizeCountGroupMins(preset.countGroupMins);
   const cleanHolistic = normalizeHolisticTarget(preset.holisticTarget);
+  const cleanPareto = preset.paretoSweep ? normalizeParetoSweepState(preset.paretoSweep) : undefined;
   const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
   const cleanMeta = normalizeSavedMetaConfig(preset.metaConfig);
 
   const isMeta = (preset.presetType === 'meta' || preset.itemMode === 'meta') && Boolean(cleanMeta);
   const isUnique = !isMeta && preset.itemMode === 'unique' && Boolean(cleanUnique);
   const cleanPinned = isMeta ? undefined : normalizePinnedItem(preset.pinnedItem);
+  const keepPareto = !isMeta && !isUnique && cleanPareto?.enabled ? cleanPareto : undefined;
 
   const modeFields: Pick<SavedPreset, 'presetType' | 'itemMode' | 'uniqueConfig' | 'metaConfig'> =
     isMeta
@@ -480,7 +483,11 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
             metaConfig: undefined,
           };
 
-  const { pinnedItem: _discardRawPinned, ...presetWithoutPinned } = preset;
+  const {
+    pinnedItem: _discardRawPinned,
+    paretoSweep: _discardRawPareto,
+    ...presetWithoutPinned
+  } = preset;
 
   return {
     ...presetWithoutPinned,
@@ -493,6 +500,7 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
     selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
     ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
     ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
+    ...(keepPareto ? { paretoSweep: keepPareto } : {}),
     ...modeFields,
     ...(cleanPinned ? { pinnedItem: cleanPinned } : {}),
     filters: normalizeQuickTradeFilters(preset.filters),

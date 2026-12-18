@@ -143,6 +143,12 @@ import {
   resolveSafeModifiersRange,
   resolveSafeSocketRange,
 } from './numberInput';
+import {
+  DEFAULT_PARETO_SWEEP_STATE,
+  generateParetoBands,
+  normalizeParetoSweepState,
+  shouldTriggerGlobalEnterSearch,
+} from './paretoSweepEngine';
 import { isValidModDatabaseShape } from './indexedDb';
 import {
   ALL_CONCRETE_DEFENSE_BASES,
@@ -4233,8 +4239,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.035 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.035');
+  // 3. APP_VERSION bumped to 1.036 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.036');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -14604,6 +14610,430 @@ test('v1.035 Modifiers (Min/Max) Quick Trade Filter: O(1) stat lookup, Trade pay
     'Upgrade +10% Trade URL must preserve Modifiers Min/Max'
   );
 });
+
+test('v1.036 Pareto Sweep Engine: exact 5 disjoint bands, 49% H / 80% W catch, integer vs DPS disjoint max, Dual-Defence Both, slider extremes, 60/40 & 70/30 weights', () => {
+  // 1. Canonical Sanity Check: T=50%, 50/50, step=10%, floor=30% on 1000 AR / 500 W.Sum
+  const arBands = generateParetoBands({
+    hybridTargetPct: 50,
+    holisticWeightPct: 50,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1000,
+    weightedMax: 500,
+    isDualDefenceBoth: false,
+    isWeaponDps: false,
+    equipField: 'ar',
+  });
+  assert.equal(arBands.length, 5);
+  assert.deepEqual(
+    arBands.map((b) => ({
+      i: b.index,
+      hMin: b.holisticPctMin,
+      hMax: b.holisticPctMax,
+      wMin: b.weightedPctMin,
+      vMin: b.holisticValMin,
+      vMax: b.holisticValMax,
+      wT: b.weightedThreshold,
+    })),
+    [
+      { i: 1, hMin: 70, hMax: null, wMin: 30, vMin: 700, vMax: null, wT: 150 },
+      { i: 2, hMin: 60, hMax: 70, wMin: 40, vMin: 600, vMax: 699, wT: 200 },
+      { i: 3, hMin: 50, hMax: 60, wMin: 50, vMin: 500, vMax: 599, wT: 250 },
+      { i: 4, hMin: 40, hMax: 50, wMin: 60, vMin: 400, vMax: 499, wT: 300 },
+      { i: 5, hMin: 30, hMax: 40, wMin: 70, vMin: 300, vMax: 399, wT: 350 },
+    ]
+  );
+
+  // Verify 49% Holistic (490 AR) / 80% Mods (400 W.Sum) falls strictly inside Band 4 with zero overlap against Band 3
+  const itemAr = 490;
+  const itemW = 400;
+  const matchingBands = arBands.filter((b) => {
+    const arOk =
+      (b.holisticValMin === null || itemAr >= b.holisticValMin) &&
+      (b.holisticValMax === null || itemAr <= b.holisticValMax);
+    const wOk = b.weightedThreshold === null || itemW >= b.weightedThreshold;
+    return arOk && wOk;
+  });
+  assert.equal(matchingBands.length, 1);
+  assert.equal(matchingBands[0].index, 4);
+  assert.equal(arBands.every((b) => b.overlapPossible === false), true);
+
+  // 2. Weapon DPS strictly disjoint decimal max = prevMin - 0.1
+  const dpsBands = generateParetoBands({
+    hybridTargetPct: 50,
+    holisticWeightPct: 50,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1240,
+    weightedMax: 470,
+    isDualDefenceBoth: false,
+    isWeaponDps: true,
+    equipField: 'pdps',
+  });
+  assert.equal(dpsBands.length, 5);
+  assert.equal(dpsBands[0].holisticValMin, 868);
+  assert.equal(dpsBands[0].holisticValMax, null);
+  assert.equal(dpsBands[1].holisticValMin, 744);
+  assert.equal(dpsBands[1].holisticValMax, 867.9);
+  assert.equal(dpsBands[2].holisticValMin, 620);
+  assert.equal(dpsBands[2].holisticValMax, 743.9);
+  assert.equal(dpsBands[3].holisticValMax, 619.9);
+  assert.equal(dpsBands[4].holisticValMax, 495.9);
+
+  // 3. Dual-Defence `Both` omits upper max & sets overlapPossible = true
+  const bothBands = generateParetoBands({
+    hybridTargetPct: 50,
+    holisticWeightPct: 50,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: { primaryMax: 1000, secondaryMax: 600, primaryField: 'ar', secondaryField: 'ev' },
+    weightedMax: 400,
+    isDualDefenceBoth: true,
+    isWeaponDps: false,
+  });
+  assert.equal(bothBands.length, 5);
+  for (const b of bothBands) {
+    assert.equal(b.holisticValMax, null);
+    assert.equal(b.overlapPossible, true);
+    assert.equal(b.equipField, 'ar');
+    assert.equal(b.secondaryEquipField, 'ev');
+    assert.ok(b.secondaryHolisticValMin !== null && b.secondaryHolisticValMin > 0);
+  }
+  assert.equal(bothBands[0].holisticValMin, 700);
+  assert.equal(bothBands[0].secondaryHolisticValMin, 420);
+
+  // 4. Slider Extreme 1 (w_H === 100): collapses to 1 Holistic-only band (W.Sum unconstrained)
+  const holisticOnly = generateParetoBands({
+    hybridTargetPct: 65,
+    holisticWeightPct: 100,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1200,
+    weightedMax: 500,
+    isDualDefenceBoth: false,
+    isWeaponDps: true,
+    equipField: 'pdps',
+  });
+  assert.equal(holisticOnly.length, 1);
+  assert.equal(holisticOnly[0].isHolisticOnly, true);
+  assert.equal(holisticOnly[0].isModsOnly, false);
+  assert.equal(holisticOnly[0].holisticPctMin, 65);
+  assert.equal(holisticOnly[0].holisticValMin, 780);
+  assert.equal(holisticOnly[0].holisticValMax, null);
+  assert.equal(holisticOnly[0].weightedPctMin, null);
+  assert.equal(holisticOnly[0].weightedThreshold, null);
+
+  // 5. Slider Extreme 2 (w_H === 0): collapses to 1 Mods-only band (Holistic unconstrained)
+  const modsOnly = generateParetoBands({
+    hybridTargetPct: 65,
+    holisticWeightPct: 0,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1200,
+    weightedMax: 500,
+    isDualDefenceBoth: false,
+    isWeaponDps: true,
+    equipField: 'pdps',
+  });
+  assert.equal(modsOnly.length, 1);
+  assert.equal(modsOnly[0].isModsOnly, true);
+  assert.equal(modsOnly[0].isHolisticOnly, false);
+  assert.equal(modsOnly[0].holisticPctMin, null);
+  assert.equal(modsOnly[0].holisticValMin, null);
+  assert.equal(modsOnly[0].weightedPctMin, 65);
+  assert.equal(modsOnly[0].weightedThreshold, 325);
+
+  // 6. Weighted balance 60/40 and 70/30 shift hMax & W% thresholds accurately
+  const bands6040 = generateParetoBands({
+    hybridTargetPct: 50,
+    holisticWeightPct: 60,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1000,
+    weightedMax: 500,
+    isDualDefenceBoth: false,
+    isWeaponDps: false,
+    equipField: 'ar',
+  });
+  // hMax = floor((50 - 0.4 * 30) / 0.6) = floor(63.333) = 63; hMin = max(30, ceil((50 - 40)/0.6)) = 30
+  assert.equal(bands6040[0].holisticPctMin, 63);
+  assert.equal(bands6040[bands6040.length - 1].holisticPctMin, 30);
+  // At h=30: W% = (50 - 0.6 * 30) / 0.4 = 32 / 0.4 = 80%
+  assert.equal(bands6040[bands6040.length - 1].weightedPctMin, 80);
+
+  const bands7030 = generateParetoBands({
+    hybridTargetPct: 50,
+    holisticWeightPct: 70,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1000,
+    weightedMax: 500,
+    isDualDefenceBoth: false,
+    isWeaponDps: false,
+    equipField: 'ar',
+  });
+  // hMax = floor((50 - 0.3 * 30) / 0.7) = floor(58.57) = 58; at h=30: W% = (50 - 21)/0.3 = 96.7%
+  assert.equal(bands7030[0].holisticPctMin, 58);
+  assert.equal(bands7030[bands7030.length - 1].holisticPctMin, 30);
+  assert.equal(bands7030[bands7030.length - 1].weightedPctMin, 96.7);
+
+  // 7. Edge case: floorPct > hybridTargetPct clamps effectiveFloor = hybridTargetPct so bands are never empty
+  const highFloorBands = generateParetoBands({
+    hybridTargetPct: 25,
+    holisticWeightPct: 50,
+    stepPct: 10,
+    floorPct: 60,
+    holisticMax: 1000,
+    weightedMax: 500,
+    isDualDefenceBoth: false,
+    isWeaponDps: false,
+    equipField: 'ar',
+  });
+  assert.equal(highFloorBands.length, 1);
+  assert.equal(highFloorBands[0].holisticPctMin, 25);
+  assert.equal(highFloorBands[0].weightedPctMin, 25);
+});
+
+test('v1.036 Trade payload Pareto override (min + max + sort), global Enter shortcut guards, and preset/JSON/Share persistence', () => {
+  const starterDb = createStarterDatabase();
+  const bowCategory = POE2_CATEGORIES.find((c) => c.id === 'weapon.bow')!;
+  const chestCategory = POE2_CATEGORIES.find((c) => c.id === 'armour.chest')!;
+
+  const dpsBands = generateParetoBands({
+    hybridTargetPct: 50,
+    holisticWeightPct: 50,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1240,
+    weightedMax: 470,
+    isDualDefenceBoth: false,
+    isWeaponDps: true,
+    equipField: 'pdps',
+  });
+
+  // 1. Non-top Pareto band emits both `min` and disjoint `max` on `pdps`, band `weightedThreshold`, and `statgroup.0: desc` sort
+  const band2Payload = buildTradePayload({
+    category: bowCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    minWeightSum: 399, // overridden by band2.weightedThreshold (188)
+    filters: { ...DEFAULT_QUICK_FILTERS, minPdps: '900', sort: 'price_asc' },
+    paretoBandOverride: dpsBands[1],
+  });
+  assert.deepEqual(band2Payload.query.filters.equipment_filters?.filters.pdps, {
+    min: 744,
+    max: 867.9,
+  });
+  assert.equal(band2Payload.query.stats[0].value?.min, 188);
+  assert.deepEqual(band2Payload.sort, { 'statgroup.0': 'desc' });
+
+  // 2. Holistic-only band (w_H === 100) omits weight.value.min and sorts by active Holistic metric (`pdps: desc`)
+  const holisticOnlyBand = generateParetoBands({
+    hybridTargetPct: 70,
+    holisticWeightPct: 100,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1240,
+    weightedMax: 470,
+    isDualDefenceBoth: false,
+    isWeaponDps: true,
+    equipField: 'pdps',
+  })[0];
+  const holisticOnlyPayload = buildTradePayload({
+    category: bowCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    minWeightSum: 399,
+    filters: { ...DEFAULT_QUICK_FILTERS, sort: 'weight_desc' },
+    paretoBandOverride: holisticOnlyBand,
+  });
+  assert.deepEqual(holisticOnlyPayload.query.filters.equipment_filters?.filters.pdps, {
+    min: 868,
+  });
+  assert.equal(holisticOnlyPayload.query.stats[0].value, undefined);
+  assert.deepEqual(holisticOnlyPayload.sort, { pdps: 'desc' });
+
+  // 3. Mods-only band (w_H === 0) clears Holistic equipment filter and sorts by Weighted Sum Desc
+  const modsOnlyBand = generateParetoBands({
+    hybridTargetPct: 60,
+    holisticWeightPct: 0,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: 1240,
+    weightedMax: 500,
+    isDualDefenceBoth: false,
+    isWeaponDps: true,
+    equipField: 'pdps',
+  })[0];
+  const modsOnlyPayload = buildTradePayload({
+    category: bowCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    minWeightSum: 100,
+    filters: { ...DEFAULT_QUICK_FILTERS, minPdps: '800', sort: 'pdps_desc' },
+    paretoBandOverride: modsOnlyBand,
+  });
+  assert.equal(modsOnlyPayload.query.filters.equipment_filters?.filters.pdps, undefined);
+  assert.equal(modsOnlyPayload.query.stats[0].value?.min, 300);
+  assert.deepEqual(modsOnlyPayload.sort, { 'statgroup.0': 'desc' });
+
+  // 4. Dual-Defence `Both` emits `ar` + `ev` mins with NO upper max
+  const bothBand = generateParetoBands({
+    hybridTargetPct: 50,
+    holisticWeightPct: 50,
+    stepPct: 10,
+    floorPct: 30,
+    holisticMax: { primaryMax: 1000, secondaryMax: 600, primaryField: 'ar', secondaryField: 'ev' },
+    weightedMax: 400,
+    isDualDefenceBoth: true,
+    isWeaponDps: false,
+  })[2];
+  const bothPayload = buildTradePayload({
+    category: chestCategory,
+    weightedFilters: [{ statId: 'explicit.stat_3299347043', weight: 1.5 }],
+    minWeightSum: 100,
+    filters: { ...DEFAULT_QUICK_FILTERS },
+    paretoBandOverride: bothBand,
+  });
+  assert.deepEqual(bothPayload.query.filters.equipment_filters?.filters.ar, { min: 500 });
+  assert.deepEqual(bothPayload.query.filters.equipment_filters?.filters.ev, { min: 300 });
+  assert.equal(bothPayload.query.stats[0].value?.min, 200);
+
+  // 5. sanitizeTradePayload drops impossible equipment min > max
+  const corruptedEquip = sanitizeTradePayload({
+    ...band2Payload,
+    query: {
+      ...band2Payload.query,
+      filters: {
+        ...band2Payload.query.filters,
+        equipment_filters: { filters: { pdps: { min: 900, max: 500 } } },
+      },
+    },
+  });
+  assert.deepEqual(corruptedEquip.query.filters.equipment_filters?.filters.pdps, { min: 900 });
+
+  // 6. Global Enter shortcut safety guards
+  const baseEnter = {
+    key: 'Enter',
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    repeat: false,
+    hasOpenModal: false,
+    itemMode: 'rare' as const,
+    activeTagName: 'BODY',
+    activeIsContentEditable: false,
+    activeIsFocusVisibleInteractive: false,
+  };
+  assert.equal(shouldTriggerGlobalEnterSearch(baseEnter), true);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, itemMode: 'unique' }), true);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, itemMode: 'meta' }), false);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, hasOpenModal: true }), false);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, repeat: true }), false);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, ctrlKey: true }), false);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, shiftKey: true }), false);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, activeTagName: 'INPUT' }), false);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, activeTagName: 'TEXTAREA' }), false);
+  assert.equal(shouldTriggerGlobalEnterSearch({ ...baseEnter, activeTagName: 'SELECT' }), false);
+  assert.equal(
+    shouldTriggerGlobalEnterSearch({ ...baseEnter, activeIsContentEditable: true }),
+    false
+  );
+  // Keyboard-focused button (:focus-visible) is ignored; mouse-clicked non-focus-visible button allows Enter
+  assert.equal(
+    shouldTriggerGlobalEnterSearch({
+      ...baseEnter,
+      activeTagName: 'BUTTON',
+      activeIsFocusVisibleInteractive: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldTriggerGlobalEnterSearch({
+      ...baseEnter,
+      activeTagName: 'BUTTON',
+      activeIsFocusVisibleInteractive: false,
+    }),
+    true
+  );
+  // Input that blurred synchronously inside React onKeyDown before bubbling to window
+  assert.equal(
+    shouldTriggerGlobalEnterSearch({
+      ...baseEnter,
+      activeTagName: 'BODY',
+      targetTagName: 'INPUT',
+    }),
+    false
+  );
+  assert.equal(
+    shouldTriggerGlobalEnterSearch({
+      ...baseEnter,
+      defaultPrevented: true,
+    }),
+    false
+  );
+
+  // 7. Preset persistence, JSON backup round-trip, legacy default, and Share Setup (#s=...) round-trip
+  assert.deepEqual(normalizeParetoSweepState(undefined), DEFAULT_PARETO_SWEEP_STATE);
+  const presetWithPareto = {
+    ...createExampleBootsPreset(),
+    id: 'preset-v1036-pareto',
+    holisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'es' as const },
+    paretoSweep: {
+      enabled: true,
+      hybridTargetPct: 55,
+      holisticWeightPct: 60,
+      stepPct: 5 as const,
+      floorPct: 25,
+    },
+  };
+  const backup = createBackupPayload([], [presetWithPareto], {});
+  const parsedBackup = parseBackupJson(JSON.stringify(backup));
+  assert.deepEqual(parsedBackup.presets[0].paretoSweep, {
+    enabled: true,
+    hybridTargetPct: 55,
+    holisticWeightPct: 60,
+    stepPct: 5,
+    floorPct: 25,
+  });
+
+  // Legacy preset without paretoSweep stays clean & defaults to enabled: false on load
+  const legacyPreset = createExampleBootsPreset();
+  const parsedLegacyBackup = parseBackupJson(JSON.stringify(createBackupPayload([], [legacyPreset], {})));
+  assert.equal(parsedLegacyBackup.presets[0].paretoSweep, undefined);
+  assert.equal(normalizeParetoSweepState(parsedLegacyBackup.presets[0].paretoSweep).enabled, false);
+
+  // Share Setup round-trip for paretoSweep
+  const chestMods = starterDb.modsByCategory['armour.chest'] ?? [];
+  const encodedShare = encodeSharedSetupToHash({
+    itemMode: 'rare',
+    categoryId: 'armour.chest',
+    defenseSubtype: 'str',
+    baseType: '',
+    maxIlvl: 82,
+    selectedMods: [],
+    categoryModById: new Map(chestMods.map((m) => [m.id, m])),
+    manualMappings: {},
+    threshold: DEFAULT_THRESHOLD_SETTINGS,
+    filters: DEFAULT_QUICK_FILTERS,
+    holisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'ar' },
+    paretoSweep: {
+      enabled: true,
+      hybridTargetPct: 55,
+      holisticWeightPct: 65,
+      stepPct: 15,
+      floorPct: 20,
+    },
+  });
+  const decodedShare = decodeSharedSetupFromHash(encodedShare);
+  assert.ok(decodedShare);
+  assert.deepEqual(decodedShare.paretoSweep, {
+    enabled: true,
+    hybridTargetPct: 55,
+    holisticWeightPct: 65,
+    stepPct: 15,
+    floorPct: 20,
+  });
+});
+
 
 
 

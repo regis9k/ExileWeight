@@ -463,6 +463,16 @@ export interface HolisticTargetState {
   excludeInflatingRunes?: boolean; // default false: opt-in to exclude inflating rune.stat_* via Trade NOT
 }
 
+export type ParetoStepPct = 5 | 10 | 15;
+
+export interface ParetoSweepState {
+  enabled: boolean;
+  hybridTargetPct: number; // 10..95, default 50
+  holisticWeightPct: number; // 0..100 (step 5), default 50
+  stepPct: ParetoStepPct; // 5 | 10 | 15, default 10
+  floorPct: number; // 0..70, default 30
+}
+
 export interface QuickTradeFilters {
   league: string;
   status: ListingStatusOption;
@@ -565,6 +575,7 @@ export interface SavedPreset {
   threshold: ThresholdSettings;
   filters: QuickTradeFilters;
   holisticTarget?: HolisticTargetState;
+  paretoSweep?: ParetoSweepState;
   presetType?: 'rare' | 'unique' | 'meta';
   itemMode?: AppItemMode;
   uniqueConfig?: SavedUniqueConfig;
@@ -683,12 +694,12 @@ export interface Poe2TradePayload {
       };
       equipment_filters?: {
         filters: {
-          dps?: { min: number };
-          pdps?: { min: number };
-          edps?: { min: number };
-          ar?: { min: number };
-          ev?: { min: number };
-          es?: { min: number };
+          dps?: { min?: number; max?: number };
+          pdps?: { min?: number; max?: number };
+          edps?: { min?: number; max?: number };
+          ar?: { min?: number; max?: number };
+          ev?: { min?: number; max?: number };
+          es?: { min?: number; max?: number };
           spirit?: { min: number };
           rune_sockets?: { min?: number; max?: number };
         };

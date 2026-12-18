@@ -130,15 +130,14 @@ const GUIDE_TABS: GuideTabConfig[] = [
       {
         id: 'pareto-sort',
         icon: <ArrowUpDown className="w-4 h-4 text-[#e0b455]" />,
-        title: 'Dual-Track Pareto Sorting',
+        title: 'Pareto Sweep & Global Enter (↵) Shortcut',
         body: (
           <>
-            Pair a Holistic equipment floor with Weighted Sum affixes and switch{' '}
-            <span className="font-mono text-[#ecebe6]">Sort Order</span> between{' '}
-            <span className="font-mono text-[#e0b455]">W.Sum</span>,{' '}
-            <span className="font-mono text-[#ecebe6]">Price</span>, or{' '}
-            <span className="font-mono text-[#6ee7b7]">pDPS / eDPS / DPS / AR / EV / ES</span> to
-            surface the best hybrid items first.
+            Toggle <span className="font-mono text-[#e0b455]">Pareto Sweep</span> inside the
+            Holistic bar to slice DPS or Defence into disjoint bands traded off against Weighted
+            Sum (with an adjustable <span className="font-mono text-[#ecebe6]">Balance</span>{' '}
+            slider). Press <span className="font-mono text-[#ecebe6]">Enter ↵</span> anywhere
+            outside inputs or modals to launch Trade or step through each Pareto band one by one.
           </>
         ),
       },
