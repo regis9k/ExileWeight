@@ -181,6 +181,11 @@ import {
   isNormalRareDroppableBase,
 } from './utils/repoeParser';
 import {
+  appendTradeOverlayHash,
+  buildRareTradeOverlayContext,
+  buildUniqueTradeOverlayContext,
+} from './utils/tradeOverlayContext';
+import {
   CountFilterEntry,
   CountStatGroupInput,
   NotFilterEntry,
@@ -249,6 +254,7 @@ import {
   PinnedItemEvaluation,
   evaluatePinnedItemAgainstPreset,
   isPresetPinnable,
+  resolveSavedPresetTradeUrl,
 } from './utils/equippedEvaluator';
 import { HolisticTargetBar } from './components/HolisticTargetBar';
 import { ImportBackupModal } from './components/ImportBackupModal';
@@ -2088,9 +2094,53 @@ export default function App() {
   const activeLeagueName =
     itemMode === 'unique' ? uniqueQuickFilters.league : effectiveQuickFilters.league;
 
+  const activeEditorOverlayContext = useMemo(() => {
+    if (itemMode === 'unique') {
+      return buildUniqueTradeOverlayContext({
+        label: selectedUnique?.name || uniqueActiveCategory.label,
+        uMin: uniqueDeltaCalc.sMin,
+        uMax: uniqueDeltaCalc.sMax,
+        weightedStatCount: uniqueDeltaCalc.weightedStatCount,
+      });
+    }
+    const activeLoadedPreset = activePresetId
+      ? presets.find((p) => p.id === activePresetId) ?? null
+      : null;
+    const label =
+      activeLoadedPreset &&
+      activeLoadedPreset.presetType !== 'meta' &&
+      activeLoadedPreset.presetType !== 'unique' &&
+      activeLoadedPreset.categoryId === activeCategory.id
+        ? activeLoadedPreset.name
+        : activeCategory.label;
+    return buildRareTradeOverlayContext({
+      label,
+      weightedMax: thresholdCalc.maxScoreN,
+      holisticResult,
+      paretoSweep,
+    });
+  }, [
+    itemMode,
+    selectedUnique,
+    uniqueActiveCategory.label,
+    uniqueDeltaCalc.sMin,
+    uniqueDeltaCalc.sMax,
+    uniqueDeltaCalc.weightedStatCount,
+    activePresetId,
+    presets,
+    activeCategory.id,
+    activeCategory.label,
+    thresholdCalc.maxScoreN,
+    holisticResult,
+    paretoSweep,
+  ]);
+
   const tradeUrl = useMemo(() => {
-    return buildTradeUrl(activeLeagueName, tradePayload);
-  }, [activeLeagueName, tradePayload]);
+    return appendTradeOverlayHash(
+      buildTradeUrl(activeLeagueName, tradePayload),
+      activeEditorOverlayContext
+    );
+  }, [activeLeagueName, tradePayload, activeEditorOverlayContext]);
 
   const showFloatingToast = useCallback((message: string, durationMs = 3200) => {
     setShareToastMessage(message);
@@ -2126,7 +2176,10 @@ export default function App() {
         validRuneStatIds,
         paretoBandOverride: band,
       });
-      const url = buildTradeUrl(activeLeagueName, payload);
+      const url = appendTradeOverlayHash(
+        buildTradeUrl(activeLeagueName, payload),
+        activeEditorOverlayContext
+      );
       window.open(url, '_blank', 'noopener,noreferrer');
       setParetoOpenedIndices((prev) => {
         if (prev.has(band.index)) return prev;
@@ -2154,6 +2207,7 @@ export default function App() {
       categorySlugOverrides,
       validRuneStatIds,
       activeLeagueName,
+      activeEditorOverlayContext,
     ]
   );
 
@@ -2270,6 +2324,33 @@ export default function App() {
     }
     return map;
   }, [presets, database, customMods, manualMappings, vmaxOverrides, uniqueNameIndex]);
+
+  // Pre-resolve saved preset Trade URLs with each preset's own fresh `#ew=...` overlay hash
+  // ONLY when presets/league/DB/mappings change (ZERO impact on live affix click latency!)
+  const savedPresetTradeUrlsById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const preset of presets) {
+      if (!isPresetPinnable(preset)) continue;
+      map.set(
+        preset.id,
+        resolveSavedPresetTradeUrl(preset, activeLeagueName, database, {
+          customMods,
+          manualMappings,
+          vmaxOverrides,
+          uniqueNameIndex,
+        })
+      );
+    }
+    return map;
+  }, [
+    presets,
+    activeLeagueName,
+    database,
+    customMods,
+    manualMappings,
+    vmaxOverrides,
+    uniqueNameIndex,
+  ]);
 
   const activeMappedCount =
     itemMode === 'unique'
@@ -4332,6 +4413,7 @@ export default function App() {
           activeRareCategoryLabel={activeCategory.label}
           activePresetId={activePresetId}
           pinnedEvaluationsByPresetId={pinnedEvaluationsByPresetId}
+          presetTradeUrlById={savedPresetTradeUrlsById}
           backupStatus={backupStatus}
           onCloseMobile={() => setSidebarOpen(false)}
           onCollapseDesktop={() => setSidebarOpen(false)}
@@ -5447,6 +5529,7 @@ export default function App() {
           categorySlugOverrides={categorySlugOverrides}
           uniqueNameIndex={uniqueNameIndex}
           basePinnedEvaluations={pinnedEvaluationsByPresetId}
+          presetTradeUrlById={savedPresetTradeUrlsById}
           onClose={() => setEquippedOverviewOpen(false)}
           onLoadPreset={handleLoadPreset}
           onInspectPinnedItem={(preset) => {

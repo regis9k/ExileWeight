@@ -35,6 +35,7 @@ import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstrai
 import { normalizeParetoSweepState } from './paretoSweepEngine';
 import { isRemovedMetaPseudoPoolKey, isRemovedPseudoModId } from './pseudoResistances';
 import { loadResistTunerProfile, normalizeResistTunerProfile } from './resistTuner';
+import { appendTradeOverlayHash } from './tradeOverlayContext';
 import { buildTradePayload, buildTradeUrl } from './tradeUrlBuilder';
 
 const FOLDERS_KEY = 'exileweight_folders_v1';
@@ -635,7 +636,13 @@ export function createExampleBootsPreset(
       isMinCleared: false,
     },
     filters,
-    tradeUrl: buildTradeUrl(league, payload),
+    tradeUrl: appendTradeOverlayHash(buildTradeUrl(league, payload), {
+      v: 1,
+      m: 'r',
+      n: 'Example: Endgame Boots',
+      wMax: 300,
+      hw: 50,
+    }),
   };
 }
 

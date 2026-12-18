@@ -199,12 +199,22 @@ import {
   simulateItemWithRunes,
 } from './itemRuneSimulator';
 import {
+  buildSavedPresetTradeOverlayContext,
   buildUpgradePlus10TradeUrl,
   compareCandidateAgainstEquipped,
   evaluatePinnedItemAgainstPreset,
   isPresetPinnable,
+  resolveSavedPresetTradeUrl,
   sortEquippedOverviewRows,
 } from './equippedEvaluator';
+import {
+  TradeOverlayContext,
+  appendTradeOverlayHash,
+  buildRareTradeOverlayContext,
+  buildUniqueTradeOverlayContext,
+  decodeTradeOverlayContext,
+  encodeTradeOverlayContext,
+} from './tradeOverlayContext';
 import {
   MODIFIER_COUNT_PSEUDO_KINDS,
   buildAllPseudoMods,
@@ -247,6 +257,7 @@ import {
   adaptSortOptionForContext,
   applyHolisticEquipmentOverrides,
   calculateHolisticTarget,
+  HolisticCalculationResult,
   computeLocalSlotBudget,
   getAvailableHolisticModes,
   getAvailableSortOptions,
@@ -4239,8 +4250,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.036 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.036');
+  // 3. APP_VERSION bumped to 1.037 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.037');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -15033,6 +15044,313 @@ test('v1.036 Trade payload Pareto override (min + max + sort), global Enter shor
     floorPct: 20,
   });
 });
+
+test('v1.037 Trade Overlay Context (#ew=): UTF-8 Base64URL, Rare/Dual/Pareto/Unique builders, appendTradeOverlayHash & Saved Preset isolation', () => {
+  // 1. UTF-8 Base64URL round-trip with Polish diacritics & middle dots
+  const polishLabel = 'Body Armour · 1367+ EV · łóś';
+  const polishCtx: TradeOverlayContext = {
+    v: 1,
+    m: 'r',
+    n: polishLabel,
+    wMax: 470.44,
+    hm: 'ev',
+    hMax: 1367.26,
+    hw: 50,
+  };
+  const encodedPolish = encodeTradeOverlayContext(polishCtx);
+  assert.ok(/^[A-Za-z0-9_-]+$/.test(encodedPolish), 'must use strict Base64URL alphabet without padding');
+  assert.equal(encodedPolish.includes('='), false);
+  assert.equal(encodedPolish.includes('+'), false);
+  assert.equal(encodedPolish.includes('/'), false);
+  const decodedPolish = decodeTradeOverlayContext(encodedPolish);
+  assert.deepEqual(decodedPolish, {
+    v: 1,
+    m: 'r',
+    n: polishLabel,
+    wMax: 470.4,
+    hm: 'ev',
+    hMax: 1367.3,
+    hw: 50,
+  });
+  // Also supports decoding with leading #ew= or ew=
+  assert.deepEqual(decodeTradeOverlayContext(`#ew=${encodedPolish}`), decodedPolish);
+  assert.equal(decodeTradeOverlayContext('not valid base64!!'), null);
+
+  // Label trimming to max 36 chars
+  const longLabelCtx = decodeTradeOverlayContext(
+    encodeTradeOverlayContext({
+      v: 1,
+      m: 'r',
+      n: '1234567890123456789012345678901234567890-EXTRA',
+      wMax: 200,
+      hw: 50,
+    })
+  );
+  assert.equal(longLabelCtx?.n?.length, 36);
+
+  // 2. Rare / Craft single Holistic (ev, pdps), Dual Holistic Both (ev_es, ar_ev, ar_es), Pareto extremes & Holistic Off
+  const mkHolistic = (
+    mode: HolisticCalculationResult['mode'],
+    stats: Array<{ key: 'ar' | 'ev' | 'es' | 'pdps' | 'edps' | 'dps'; maxCeiling: number }>
+  ): HolisticCalculationResult => ({
+    isSupported: true,
+    kind: mode === 'pdps' || mode === 'edps' || mode === 'dps' ? 'weapon' : 'defence',
+    isActive: mode !== 'off',
+    mode,
+    availableModes: [],
+    referenceBaseName: 'Test Base',
+    isExplicitBase: false,
+    budget: {
+      hardPre: 0,
+      softPre: 0,
+      autoPrefixBudget: 3,
+      effectivePrefixBudget: 3,
+      hardSuf: 0,
+      autoAsBudget: 1,
+      effectiveAsBudget: 1,
+    },
+    stats: stats.map((s) => ({
+      key: s.key,
+      shortLabel: s.key.toUpperCase(),
+      filterField: 'minArmour',
+      maxCeiling: s.maxCeiling,
+      targetFloor: Math.round(s.maxCeiling * 0.7),
+    })),
+    rollQualityLabel: '≈ T2',
+    rollQualityPct: 70,
+    localModIds: new Set<string>(),
+    overlappingSelectedModIds: [],
+    equipmentOverrides: {},
+  });
+
+  // 2a. Single EV (normal mode -> hw = 50)
+  const rareEv = buildRareTradeOverlayContext({
+    label: 'Endgame Gloves',
+    weightedMax: 300,
+    holisticResult: mkHolistic('ev', [{ key: 'ev', maxCeiling: 841.4 }]),
+    paretoSweep: { ...DEFAULT_PARETO_SWEEP_STATE, enabled: false, holisticWeightPct: 70 },
+  });
+  assert.deepEqual(rareEv, {
+    v: 1,
+    m: 'r',
+    n: 'Endgame Gloves',
+    wMax: 300,
+    hm: 'ev',
+    hMax: 841.4,
+    hw: 50,
+  });
+
+  // 2b. Single pDPS (normal mode -> hw = 50)
+  const rarePdps = buildRareTradeOverlayContext({
+    label: 'Voltaic Trap',
+    weightedMax: 420.55,
+    holisticResult: mkHolistic('pdps', [{ key: 'pdps', maxCeiling: 712.84 }]),
+  });
+  assert.deepEqual(rarePdps, {
+    v: 1,
+    m: 'r',
+    n: 'Voltaic Trap',
+    wMax: 420.6,
+    hm: 'pdps',
+    hMax: 712.8,
+    hw: 50,
+  });
+
+  // 2c. Dual Holistic Both (`ev_es` with exact order hMax = EV, hMax2 = ES even if stats array order differs)
+  const rareDualEvEs = buildRareTradeOverlayContext({
+    label: 'Hybrid Chest',
+    weightedMax: 350,
+    holisticResult: mkHolistic('both', [
+      { key: 'es', maxCeiling: 410.2 },
+      { key: 'ev', maxCeiling: 1280.6 },
+    ]),
+  });
+  assert.deepEqual(rareDualEvEs, {
+    v: 1,
+    m: 'r',
+    n: 'Hybrid Chest',
+    wMax: 350,
+    hm: 'ev_es',
+    hMax: 1280.6,
+    hMax2: 410.2,
+    hw: 50,
+  });
+
+  // 2d. Pareto Sweep: hw = 60, hw = 100 (omits wMax), hw = 0 (omits hm/hMax/hMax2)
+  const pareto60 = buildRareTradeOverlayContext({
+    label: 'Chest Pareto',
+    weightedMax: 470,
+    holisticResult: mkHolistic('ev', [{ key: 'ev', maxCeiling: 1950 }]),
+    paretoSweep: { ...DEFAULT_PARETO_SWEEP_STATE, enabled: true, holisticWeightPct: 60 },
+  });
+  assert.deepEqual(pareto60, {
+    v: 1,
+    m: 'r',
+    n: 'Chest Pareto',
+    wMax: 470,
+    hm: 'ev',
+    hMax: 1950,
+    hw: 60,
+  });
+
+  const pareto100 = buildRareTradeOverlayContext({
+    label: 'Chest 100H',
+    weightedMax: 470,
+    holisticResult: mkHolistic('ev', [{ key: 'ev', maxCeiling: 1950 }]),
+    paretoSweep: { ...DEFAULT_PARETO_SWEEP_STATE, enabled: true, holisticWeightPct: 100 },
+  });
+  assert.deepEqual(pareto100, {
+    v: 1,
+    m: 'r',
+    n: 'Chest 100H',
+    hm: 'ev',
+    hMax: 1950,
+    hw: 100,
+  });
+  assert.equal('wMax' in (pareto100 ?? {}), false);
+
+  const pareto0 = buildRareTradeOverlayContext({
+    label: 'Chest 0H',
+    weightedMax: 470,
+    holisticResult: mkHolistic('ev', [{ key: 'ev', maxCeiling: 1950 }]),
+    paretoSweep: { ...DEFAULT_PARETO_SWEEP_STATE, enabled: true, holisticWeightPct: 0 },
+  });
+  assert.deepEqual(pareto0, {
+    v: 1,
+    m: 'r',
+    n: 'Chest 0H',
+    wMax: 470,
+    hw: 0,
+  });
+  assert.equal('hm' in (pareto0 ?? {}), false);
+  assert.equal('hMax' in (pareto0 ?? {}), false);
+
+  // 2e. Holistic Off -> hw = 50, hm omitted
+  const holisticOff = buildRareTradeOverlayContext({
+    label: 'Ring',
+    weightedMax: 520,
+    holisticResult: null,
+    paretoSweep: { ...DEFAULT_PARETO_SWEEP_STATE, enabled: true, holisticWeightPct: 80 },
+  });
+  assert.deepEqual(holisticOff, {
+    v: 1,
+    m: 'r',
+    n: 'Ring',
+    wMax: 520,
+    hw: 50,
+  });
+
+  // 2f. Neither wMax nor Holistic -> null
+  assert.equal(
+    buildRareTradeOverlayContext({ label: 'Empty', weightedMax: 0, holisticResult: null }),
+    null
+  );
+
+  // 3. Unique mode (`m: "u"`, `uMin`, `uMax`)
+  const uniqueCtx = buildUniqueTradeOverlayContext({
+    label: 'Ingenuity',
+    uMin: 400,
+    uMax: 800,
+    weightedStatCount: 2,
+  });
+  assert.deepEqual(uniqueCtx, {
+    v: 1,
+    m: 'u',
+    n: 'Ingenuity',
+    uMin: 400,
+    uMax: 800,
+    hw: 50,
+  });
+  assert.equal(
+    buildUniqueTradeOverlayContext({ label: 'Empty Unique', uMin: 0, uMax: 0, weightedStatCount: 0 }),
+    null
+  );
+
+  // 4. appendTradeOverlayHash keeps ?q=... untouched, strips prior #..., and skips empty contexts
+  const baseTradeUrl =
+    'https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites?q=%7B%22query%22%3A%7B%7D%7D';
+  const withHash = appendTradeOverlayHash(baseTradeUrl, rareEv);
+  assert.ok(withHash.startsWith(`${baseTradeUrl}#ew=`));
+  const [urlBeforeHash, hashFragment] = withHash.split('#');
+  assert.equal(urlBeforeHash, baseTradeUrl);
+  assert.deepEqual(decodeTradeOverlayContext(hashFragment), rareEv);
+
+  // Replaces existing fragment cleanly
+  const replacedHash = appendTradeOverlayHash(`${baseTradeUrl}#old=123`, uniqueCtx);
+  assert.equal(replacedHash.split('#').length, 2);
+  assert.deepEqual(decodeTradeOverlayContext(replacedHash.split('#')[1]), uniqueCtx);
+
+  // Empty/invalid context returns tradeUrl unchanged
+  assert.equal(appendTradeOverlayHash(baseTradeUrl, null), baseTradeUrl);
+  assert.equal(appendTradeOverlayHash(baseTradeUrl, { v: 1, m: 'r', hw: 50 }), baseTradeUrl);
+  assert.equal(
+    appendTradeOverlayHash(baseTradeUrl, { v: 1, m: 'u', uMin: 0, uMax: 0, hw: 50 }),
+    baseTradeUrl
+  );
+
+  // replaceTradeUrlLeague preserves #ew=... intact
+  const swappedLeagueUrl = replaceTradeUrlLeague(withHash, 'Standard');
+  assert.ok(swappedLeagueUrl.includes('/poe2/Standard?q='));
+  assert.deepEqual(decodeTradeOverlayContext(swappedLeagueUrl.split('#')[1]), rareEv);
+
+  // 5. Saved preset resolution & +10% Upgrade compute each preset's own `#ew=...` cleanly
+  const starterDb = createStarterDatabase();
+  const starterBoots = createExampleBootsPreset('Standard');
+  assert.ok(starterBoots.tradeUrl.includes('#ew='), 'Starter preset should include #ew= fragment');
+
+  const presetA = {
+    ...starterBoots,
+    id: 'preset-a-pareto',
+    name: 'Preset A · Boots łóś',
+    paretoSweep: {
+      enabled: true,
+      hybridTargetPct: 50,
+      holisticWeightPct: 65,
+      stepPct: 10 as const,
+      floorPct: 30,
+    },
+    holisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'ar' as const },
+    defenseSubtype: 'str' as const,
+    tradeUrl: baseTradeUrl, // simulate legacy saved preset without #ew=
+  };
+  const resolvedAUrl = resolveSavedPresetTradeUrl(presetA, 'Forbidden Rites', starterDb);
+  assert.ok(resolvedAUrl.includes('/poe2/Forbidden%20Rites?q='));
+  assert.ok(resolvedAUrl.includes('#ew='));
+  const decodedA = decodeTradeOverlayContext(resolvedAUrl.split('#')[1]);
+  assert.ok(decodedA);
+  assert.equal(decodedA.m, 'r');
+  assert.equal(decodedA.n, 'Preset A · Boots łóś');
+  assert.equal(decodedA.hw, 65);
+  assert.equal(decodedA.hm, 'ar');
+  assert.ok((decodedA.hMax ?? 0) > 0);
+  assert.ok((decodedA.wMax ?? 0) > 0);
+
+  // Also verify buildSavedPresetTradeOverlayContext & buildUpgradePlus10TradeUrl attach #ew=
+  const directCtxA = buildSavedPresetTradeOverlayContext(presetA, starterDb);
+  assert.deepEqual(directCtxA, decodedA);
+
+  const samplePinnedText = [
+    'Item Class: Boots',
+    'Rarity: Rare',
+    'Storm Greaves',
+    'Expert Iron Greaves',
+    '--------',
+    'Armour: 240',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '30% increased Movement Speed',
+    '+90 to maximum Life',
+    '+30% to Fire Resistance',
+  ].join('\n');
+  const pinnedEval = evaluatePinnedItemAgainstPreset(samplePinnedText, presetA, starterDb);
+  const upgradeResult = buildUpgradePlus10TradeUrl(presetA, pinnedEval, starterDb, {
+    league: 'Forbidden Rites',
+  });
+  assert.ok(upgradeResult.url.includes('#ew='), '+10% Upgrade Trade URL must include #ew= fragment');
+  assert.deepEqual(decodeTradeOverlayContext(upgradeResult.url.split('#')[1]), decodedA);
+});
+
 
 
 

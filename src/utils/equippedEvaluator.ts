@@ -42,6 +42,13 @@ import {
   getOrBuildStatLookupIndex,
   resolveModTradeStat,
 } from './statMatcher';
+import { normalizeParetoSweepState } from './paretoSweepEngine';
+import {
+  TradeOverlayContext,
+  appendTradeOverlayHash,
+  buildRareTradeOverlayContext,
+  buildUniqueTradeOverlayContext,
+} from './tradeOverlayContext';
 import {
   CountStatGroupInput,
   NotFilterEntry,
@@ -49,6 +56,7 @@ import {
   WeightedFilterEntry,
   buildTradePayload,
   buildTradeUrl,
+  replaceTradeUrlLeague,
 } from './tradeUrlBuilder';
 import {
   ParsedPastedUniqueItem,
@@ -887,8 +895,15 @@ export function buildUpgradePlus10TradeUrl(
       validRuneStatIds,
     });
 
+    const overlayCtx = buildUniqueTradeOverlayContext({
+      label: savedUnique?.name ?? preset.uniqueConfig.uniqueName ?? preset.name,
+      uMin: deltaCalc.sMin,
+      uMax: deltaCalc.sMax,
+      weightedStatCount: deltaCalc.weightedStatCount,
+    });
+
     return {
-      url: buildTradeUrl(league, payload),
+      url: appendTradeOverlayHash(buildTradeUrl(league, payload), overlayCtx),
       payload,
       upgradedWeightedMin,
       upgradedHolisticMins: {},
@@ -1112,12 +1127,128 @@ export function buildUpgradePlus10TradeUrl(
     validRuneStatIds,
   });
 
+  const overlayCtx = buildRareTradeOverlayContext({
+    label: preset.name || ctx.category.label,
+    weightedMax: ctx.thresholdCalc.maxScoreN,
+    holisticResult: ctx.holisticResult,
+    paretoSweep: normalizeParetoSweepState(preset.paretoSweep),
+  });
+
   return {
-    url: buildTradeUrl(league, payload),
+    url: appendTradeOverlayHash(buildTradeUrl(league, payload), overlayCtx),
     payload,
     upgradedWeightedMin,
     upgradedHolisticMins,
   };
+}
+
+/**
+ * Computes the exact `#ew=...` TradeOverlayContext from a saved preset's own weights,
+ * Holistic settings, and Pareto balance (never leaking unrelated active-editor ceilings).
+ */
+export function buildSavedPresetTradeOverlayContext(
+  preset: SavedPreset,
+  database: ModDatabase,
+  options: Omit<UpgradePlus10TradeOptions, 'league' | 'categorySlugOverrides'> = {}
+): TradeOverlayContext | null {
+  if (!isPresetPinnable(preset)) return null;
+  const customMods = options.customMods ?? [];
+  const manualMappings = options.manualMappings ?? {};
+  const vmaxOverrides = options.vmaxOverrides ?? {};
+
+  if (isUniqueSavedPreset(preset) && preset.uniqueConfig) {
+    const uniqueNameIndex =
+      options.uniqueNameIndex ?? buildUniqueNameIndex(database.uniques ?? []);
+    const statIndex = getOrBuildStatLookupIndex(database.tradeStats);
+    const savedUnique =
+      database.uniques?.find((u) => u.id === preset.uniqueConfig!.uniqueId) ??
+      uniqueNameIndex.get(normalizeUniqueNameKey(preset.uniqueConfig.uniqueName)) ??
+      null;
+
+    const categories =
+      database.categories && database.categories.length > 0 ? database.categories : POE2_CATEGORIES;
+    const category =
+      getCategoryById(savedUnique?.categoryId ?? preset.categoryId, categories) ??
+      categories[0] ??
+      POE2_CATEGORIES[0];
+
+    const variant = preset.uniqueConfig.variant || savedUnique?.defaultVariant || 1;
+    const activeLines = savedUnique
+      ? getActiveUniqueLines(savedUnique, variant)
+      : { rollableImplicits: [], rollableExplicits: [], fixedLines: [] };
+    const rollableStats = [...activeLines.rollableImplicits, ...activeLines.rollableExplicits];
+
+    const categoryMods = database.modsByCategory[category.id] ?? [];
+    const categoryBaseModLookup = buildCategoryBaseModLookup(categoryMods);
+    const resolvedStatByLineId = new Map<string, ResolvedUniqueStatTradeResult>();
+    for (const st of rollableStats) {
+      resolvedStatByLineId.set(
+        st.id,
+        resolveUniqueStatTradeId(st, category.id, categoryBaseModLookup, statIndex, manualMappings)
+      );
+    }
+
+    const selectedStatMap = new Map<string, SelectedUniqueStatConfig>(
+      preset.uniqueConfig.selectedStats.map((s) => [s.statLineId, s])
+    );
+    const vaalMods = categoryMods.filter((m) => m.pool === 'corrupted');
+    const vaalStatIdByModId = new Map<string, string | undefined>();
+    for (const vm of vaalMods) {
+      vaalStatIdByModId.set(vm.id, resolveModTradeStat(vm, statIndex, manualMappings).statId);
+    }
+
+    const deltaCalc = calculateUniqueDeltaWeights({
+      rollableStats,
+      selectedStatMap,
+      resolvedStatByLineId,
+      vaalMods,
+      selectedVaalMods: preset.uniqueConfig.vaalMods ?? [],
+      vaalCountGroupMins: preset.uniqueConfig.vaalCountGroupMins ?? {},
+      vaalStatIdByModId,
+      maxIlvl: preset.maxIlvl,
+      vmaxOverrides,
+      perfectionPct: preset.uniqueConfig.perfectionPct,
+      manualMinOverride: preset.uniqueConfig.manualMinOverride ?? '',
+      isMinCleared: Boolean(preset.uniqueConfig.isMinCleared),
+    });
+
+    return buildUniqueTradeOverlayContext({
+      label: savedUnique?.name ?? preset.uniqueConfig.uniqueName ?? preset.name,
+      uMin: deltaCalc.sMin,
+      uMax: deltaCalc.sMax,
+      weightedStatCount: deltaCalc.weightedStatCount,
+    });
+  }
+
+  const ctx = resolveRarePresetContext(
+    preset,
+    database,
+    customMods,
+    manualMappings,
+    vmaxOverrides
+  );
+
+  return buildRareTradeOverlayContext({
+    label: preset.name || ctx.category.label,
+    weightedMax: ctx.thresholdCalc.maxScoreN,
+    holisticResult: ctx.holisticResult,
+    paretoSweep: normalizeParetoSweepState(preset.paretoSweep),
+  });
+}
+
+/**
+ * Resolves a saved preset's live PoE 2 Trade URL with the active league substituted and
+ * its own fresh `#ew=...` overlay fragment attached.
+ */
+export function resolveSavedPresetTradeUrl(
+  preset: SavedPreset,
+  activeLeague: string,
+  database: ModDatabase,
+  options: Omit<UpgradePlus10TradeOptions, 'league' | 'categorySlugOverrides'> = {}
+): string {
+  const baseUrl = replaceTradeUrlLeague(preset.tradeUrl, activeLeague);
+  const overlayCtx = buildSavedPresetTradeOverlayContext(preset, database, options);
+  return appendTradeOverlayHash(baseUrl, overlayCtx);
 }
 
 /**

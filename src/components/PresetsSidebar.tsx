@@ -73,6 +73,7 @@ interface PresetsSidebarProps {
   activeRareCategoryLabel?: string;
   activePresetId?: string | null;
   pinnedEvaluationsByPresetId?: Map<string, PinnedItemEvaluation>;
+  presetTradeUrlById?: Map<string, string>;
   backupStatus: { type: 'success' | 'error'; message: string } | null;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
@@ -113,6 +114,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   activeRareCategoryLabel,
   activePresetId = null,
   pinnedEvaluationsByPresetId,
+  presetTradeUrlById,
   backupStatus,
   onCloseMobile,
   onCollapseDesktop,
@@ -764,7 +766,10 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             </button>
 
             <a
-              href={replaceTradeUrlLeague(preset.tradeUrl, activeLeague)}
+              href={
+                presetTradeUrlById?.get(preset.id) ??
+                replaceTradeUrlLeague(preset.tradeUrl, activeLeague)
+              }
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Open Trade for preset ${preset.name}`}

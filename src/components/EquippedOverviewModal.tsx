@@ -52,6 +52,7 @@ interface EquippedOverviewModalProps {
   categorySlugOverrides?: CategorySlugOverrides;
   uniqueNameIndex?: Map<string, UniqueItemRecord>;
   basePinnedEvaluations: Map<string, PinnedItemEvaluation>;
+  presetTradeUrlById?: Map<string, string>;
   onClose: () => void;
   onLoadPreset: (preset: SavedPreset) => void;
   onInspectPinnedItem: (preset: SavedPreset) => void;
@@ -107,6 +108,7 @@ export const EquippedOverviewModal: React.FC<EquippedOverviewModalProps> = ({
   categorySlugOverrides = {},
   uniqueNameIndex,
   basePinnedEvaluations,
+  presetTradeUrlById,
   onClose,
   onLoadPreset,
   onInspectPinnedItem,
@@ -565,9 +567,11 @@ export const EquippedOverviewModal: React.FC<EquippedOverviewModalProps> = ({
                       !isUnique && preset.defenseSubtype && preset.defenseSubtype !== 'all'
                         ? getDefenseSubtypeShortLabel(preset.defenseSubtype)
                         : null;
-                    const liveTradeUrl = preset.tradeUrl
-                      ? replaceTradeUrlLeague(preset.tradeUrl, activeLeague)
-                      : null;
+                    const liveTradeUrl =
+                      presetTradeUrlById?.get(preset.id) ??
+                      (preset.tradeUrl
+                        ? replaceTradeUrlLeague(preset.tradeUrl, activeLeague)
+                        : null);
                     const upgrade10Url = upgradePlus10UrlByPresetId.get(preset.id) ?? null;
 
                     return (
