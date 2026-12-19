@@ -23,6 +23,8 @@ import {
   POE2_CATEGORIES,
   getCategoryAffixCaps,
   hasBaseTypeTagFiltering,
+  hasCategoryPseudoMods,
+  isCategoryEligibleForMetaPreset,
   isTimeLostJewelCategory,
 } from './data/categories';
 import { createStarterDatabase } from './data/starterDataset';
@@ -2464,11 +2466,16 @@ export default function App() {
     setCountGroupMins({});
     setSearchQuery('');
     setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
-    setThresholdSettings((prev) =>
-      prev.targetMatchedMods > nextCaps.maxExplicitMods
+    setThresholdSettings((prev) => {
+      if (nextCaps.maxExplicitMods <= 2) {
+        return prev.targetMatchedMods === nextCaps.maxExplicitMods
+          ? prev
+          : { ...prev, targetMatchedMods: nextCaps.maxExplicitMods };
+      }
+      return prev.targetMatchedMods > nextCaps.maxExplicitMods
         ? { ...prev, targetMatchedMods: nextCaps.maxExplicitMods }
-        : prev
-    );
+        : prev;
+    });
     setQuickFilters((prev) => ({
       ...prev,
       sort: adaptSortOptionForContext(prev.sort, newCategoryId, defenseSubtype),
@@ -4337,13 +4344,30 @@ export default function App() {
     setWelcomeOpenedManually(false);
   };
 
-  // Group categories for clean <optgroup> selector (includes dynamic Patch 1.0 'other' group)
+  const metaEligibleCategories = useMemo(
+    () => database.categories.filter((c) => isCategoryEligibleForMetaPreset(c)),
+    [database.categories]
+  );
+
+  const metaApplyTargetCategory = useMemo(() => {
+    if (isCategoryEligibleForMetaPreset(activeCategory)) return activeCategory;
+    const firstScopedId = metaGearScopeCategories[0];
+    if (firstScopedId) {
+      const found = database.categories.find((c) => c.id === firstScopedId);
+      if (found && isCategoryEligibleForMetaPreset(found)) return found;
+    }
+    return metaEligibleCategories[0] ?? activeCategory;
+  }, [activeCategory, metaGearScopeCategories, database.categories, metaEligibleCategories]);
+
+  // Group categories for clean <optgroup> selector (includes Flasks & Charms, Endgame / Farming, and dynamic Patch 1.0 'other' group)
   const groupedCategories = useMemo(() => {
     const groups: Array<{ group: ItemCategoryMeta['group']; label: string; items: ItemCategoryMeta[] }> = [
       { group: 'armour', label: CATEGORY_GROUP_LABELS.armour, items: [] },
       { group: 'offhand', label: CATEGORY_GROUP_LABELS.offhand, items: [] },
       { group: 'jewellery', label: CATEGORY_GROUP_LABELS.jewellery, items: [] },
       { group: 'jewel', label: CATEGORY_GROUP_LABELS.jewel, items: [] },
+      { group: 'flask', label: CATEGORY_GROUP_LABELS.flask, items: [] },
+      { group: 'endgame', label: CATEGORY_GROUP_LABELS.endgame, items: [] },
       { group: 'weapon', label: CATEGORY_GROUP_LABELS.weapon, items: [] },
       { group: 'other', label: CATEGORY_GROUP_LABELS.other, items: [] },
     ];
@@ -5139,7 +5163,7 @@ export default function App() {
                 {/* Meta-Preset Mode Rows 2 & 3: Build Gear Scope + Auto-Holistic on Apply */}
                 {itemMode === 'meta' && (
                   <MetaTopSubRows
-                    categories={database.categories}
+                    categories={metaEligibleCategories}
                     gearScopeCategories={metaGearScopeCategories}
                     autoHolisticArmour={metaAutoHolisticArmour}
                     autoHolisticWeapon={metaAutoHolisticWeapon}
@@ -5148,7 +5172,7 @@ export default function App() {
                       setMetaGearScopeCategories([...DEFAULT_META_CORE_CATEGORIES])
                     }
                     onSelectAllCategories={() =>
-                      setMetaGearScopeCategories(database.categories.map((c) => c.id))
+                      setMetaGearScopeCategories(metaEligibleCategories.map((c) => c.id))
                     }
                     onClearCategories={() => setMetaGearScopeCategories([])}
                     onAutoHolisticArmourChange={setMetaAutoHolisticArmour}
@@ -5276,7 +5300,11 @@ export default function App() {
                           ? resistTunerProfile.manualWithoutSlot[el]
                           : resistTunerProfile.sheetResists[el]) < resistTunerProfile.caps[el]
                     )}
-                    onOpenResistTuner={() => setResistTunerModalOpen(true)}
+                    onOpenResistTuner={
+                      hasCategoryPseudoMods(activeCategory)
+                        ? () => setResistTunerModalOpen(true)
+                        : undefined
+                    }
                     onUncheckPseudoCoveredMods={() => {
                       const toRemove = new Set(activePseudoCoverage.redundantCheckedWeightedModIds);
                       setSelectedMods((prev) => prev.filter((m) => !toRemove.has(m.modId)));
@@ -5309,8 +5337,8 @@ export default function App() {
         >
           {itemMode === 'meta' ? (
             <MetaPresetSidebar
-              activeRareCategoryLabel={activeCategory.label}
-              activeRareCategoryId={activeCategory.id}
+              activeRareCategoryLabel={metaApplyTargetCategory.label}
+              activeRareCategoryId={metaApplyTargetCategory.id}
               activeMetaPresetName={activeMetaPresetName}
               weightedCount={metaCounts.weightedCount}
               notCount={metaCounts.notCount}

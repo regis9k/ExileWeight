@@ -192,13 +192,21 @@ const ITEM_CLASS_TO_CATEGORY_ID: Record<string, string> = {
   spears: 'weapon.spear',
   trap: 'weapon.trap',
   traps: 'weapon.trap',
-  charms: 'other.charm',
-  charm: 'other.charm',
+  charms: 'flask.charm',
+  charm: 'flask.charm',
   jewels: 'jewel.standard',
   jewel: 'jewel.standard',
-  'life flasks': 'other.flask',
-  'mana flasks': 'other.flask',
-  flasks: 'other.flask',
+  'life flasks': 'flask.life',
+  'life flask': 'flask.life',
+  'mana flasks': 'flask.mana',
+  'mana flask': 'flask.mana',
+  flasks: 'flask.life',
+  tablets: 'map.tablet',
+  tablet: 'map.tablet',
+  'precursor tablets': 'map.tablet',
+  'precursor tablet': 'map.tablet',
+  relics: 'sanctum.relic',
+  relic: 'sanctum.relic',
   talismans: 'other.talisman',
 };
 
@@ -214,13 +222,13 @@ const CATEGORY_LABELS_LOWER = new Set<string>([
 ]);
 
 const TRADE_NOISE_PREFIX_RE =
-  /^(?:Item\s+Class|Rarity|Quality|Item\s+Level|Sockets|Requires|Requirements|Level|Str|Dex|Int|Strength|Dexterity|Intelligence|Armour|Evasion\s+Rating|Evasion|Energy\s+Shield|Ward|Block\s+chance|Physical\s+Damage|Elemental\s+Damage|Chaos\s+Damage|Fire\s+Damage|Cold\s+Damage|Lightning\s+Damage|Critical\s+Hit\s+Chance|Critical\s+Strike\s+Chance|Attacks\s+per\s+Second|Weapon\s+Range|Spirit|Reload\s+Time|Limited\s+to|Radius|Charges|Lasts|Recovers|Note|Unique\s+ID|Charm\s+Slots|Stack\s+Size)\s*:/i;
+  /^(?:Item\s+Class|Rarity|Quality|Item\s+Level|Sockets|Requires|Requirements|Level|Str|Dex|Int|Strength|Dexterity|Intelligence|Armour|Evasion\s+Rating|Evasion|Energy\s+Shield|Ward|Block\s+chance|Physical\s+Damage|Elemental\s+Damage|Chaos\s+Damage|Fire\s+Damage|Cold\s+Damage|Lightning\s+Damage|Critical\s+Hit\s+Chance|Critical\s+Strike\s+Chance|Attacks\s+per\s+Second|Weapon\s+Range|Spirit|Reload\s+Time|Limited\s+to|Radius|Charges|Lasts|Recovers|Consumes|Currently\s+has|Uses\s+Remaining|Used\s+when|Note|Unique\s+ID|Charm\s+Slots|Stack\s+Size)\s*:/i;
 
 const TRADE_TRAILING_SUMMARY_RE =
   /^(?:Evasion(?:\s+Rating)?|Armour|Energy\s+Shield|Ward|Total\s+DPS|Physical\s+DPS|Elemental\s+DPS|Chaos\s+DPS|DPS|pDPS|eDPS|APS|Crit(?:ical)?(?:\s+Chance)?|Block(?:\s+Chance)?|Spirit|Quality|Item\s+Level|ilvl|Level|Req(?:uires)?\s*Lvl)\s*[:=]?\s*-?\d+(?:\.\d+)?%?$/i;
 
 const TRADE_STANDALONE_NOISE_RE =
-  /^(?:~price\b|~b\/o\b|~exact\b|Verified|Unidentified|Mirrored|Split|Foil\s+Unique|Relic|Whisper|Direct\s+Whisper|Copy\s+Item|Listed\b|Online\b|AFK\b|Offline\b|Item\s+Level\s+\d+|Requires\s+Level\s+\d+.*|Place\s+into\s+an\s+allocated\s+Jewel\s+Socket.*|Right\s+click\s+to\s+drink.*|Can\s+only\s+be\s+equipped.*|Hold\s+Alt\b.*)$/i;
+  /^(?:~price\b|~b\/o\b|~exact\b|Verified|Unidentified|Mirrored|Split|Foil\s+Unique|Relic|Whisper|Direct\s+Whisper|Copy\s+Item|Listed\b|Online\b|AFK\b|Offline\b|Item\s+Level\s+\d+|Requires\s+Level\s+\d+.*|Place\s+into\s+an\s+allocated\s+Jewel\s+Socket.*|Place\s+into\s+a\s+(?:completed\s+)?Tower.*|Place\s+this\s+item\s+on\s+the\s+Relic\s+Altar.*|Right\s+click\s+to\s+drink.*|Can\s+only\s+hold\s+charges\s+while\s+in\s+belt.*|Can\s+only\s+be\s+equipped.*|Hold\s+Alt\b.*)$/i;
 
 const NUM_RE = '-?\\d+(?:\\.\\d+)?';
 const RANGE_INNER_RE = `(${NUM_RE})\\s*(?:-|to)\\s*(${NUM_RE})`;

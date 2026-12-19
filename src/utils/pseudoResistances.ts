@@ -1,3 +1,4 @@
+import { hasCategoryPseudoMods } from '../data/categories';
 import {
   BaseItemEntry,
   ManualStatMappings,
@@ -1133,6 +1134,10 @@ export function buildAllPseudoMods(params: {
     tradeStats,
     statIndex: providedStatIndex,
   } = params;
+
+  if (!hasCategoryPseudoMods(categoryId)) {
+    return [];
+  }
 
   const statIndex = providedStatIndex ?? getOrBuildStatLookupIndex(tradeStats);
 

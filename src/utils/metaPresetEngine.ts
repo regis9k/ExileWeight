@@ -2,6 +2,7 @@ import {
   POE2_CATEGORIES,
   getCategoryById,
   getDefenseSubtypeShortLabel,
+  isCategoryEligibleForMetaPreset,
 } from '../data/categories';
 import {
   BaseItemEntry,
@@ -311,7 +312,9 @@ export function aggregateMetaModPool(params: {
   const statIndex = providedStatIndex ?? getOrBuildStatLookupIndex(database.tradeStats);
   const categories = database.categories.length > 0 ? database.categories : POE2_CATEGORIES;
   const scopeSet = new Set(gearScopeCategories);
-  const orderedScopedCategories = categories.filter((c) => scopeSet.has(c.id));
+  const orderedScopedCategories = categories.filter(
+    (c) => scopeSet.has(c.id) && isCategoryEligibleForMetaPreset(c)
+  );
 
   // Group custom mods by category once
   const customByCategory = new Map<string, CustomEssenceMod[]>();

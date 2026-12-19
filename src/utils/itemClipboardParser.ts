@@ -3,6 +3,7 @@ import {
   getCategoryAffixCaps,
   getCategoryById,
   hasBaseTypeTagFiltering,
+  isSocketableCategory,
 } from '../data/categories';
 import {
   BaseItemEntry,
@@ -308,6 +309,19 @@ const EXTRA_ITEM_CLASS_ALIASES: Record<string, string> = {
   jewel: 'jewel.standard',
   'time-lost jewel': 'jewel.timelost',
   'time-lost jewels': 'jewel.timelost',
+  charms: 'flask.charm',
+  charm: 'flask.charm',
+  'utility flasks': 'flask.charm',
+  'life flasks': 'flask.life',
+  'life flask': 'flask.life',
+  'mana flasks': 'flask.mana',
+  'mana flask': 'flask.mana',
+  tablets: 'map.tablet',
+  tablet: 'map.tablet',
+  'precursor tablets': 'map.tablet',
+  'precursor tablet': 'map.tablet',
+  relics: 'sanctum.relic',
+  relic: 'sanctum.relic',
 };
 
 const HEADER_METADATA_PREFIXES = [
@@ -348,6 +362,14 @@ const HEADER_METADATA_PREFIXES = [
   'limited to:',
   'note:',
   'area level:',
+  'recovers ',
+  'lasts ',
+  'consumes ',
+  'currently has ',
+  'uses remaining:',
+  'used when ',
+  'charges:',
+  'stack size:',
 ];
 
 const STANDALONE_METADATA_LINES = new Set([
@@ -727,6 +749,14 @@ function detectBaseItemFromHeader(
   }
 
   const stripSuperior = (s: string) => s.replace(/^Superior\s+/i, '').trim();
+  const normalizeLegacyBaseAlias = (s: string): string => {
+    const trimmed = stripSuperior(s);
+    if (/^precursor\s+tablet$/i.test(trimmed)) return 'Irradiated Tablet';
+    if (/\bprecursor\s+tablet$/i.test(trimmed)) {
+      return trimmed.replace(/\s+precursor\s+tablet$/i, ' Tablet');
+    }
+    return trimmed;
+  };
   const basesByLenDesc = [...bases].sort((a, b) => b.name.length - a.name.length);
   const exactBaseMap = new Map(bases.map((b) => [b.name.toLowerCase(), b]));
 
@@ -736,7 +766,10 @@ function detectBaseItemFromHeader(
   if (isMultiLineRarity) {
     const itemName = identityLines[0];
     const rawBase = stripSuperior(identityLines[1]);
-    const matched = exactBaseMap.get(rawBase.toLowerCase()) ?? null;
+    const matched =
+      exactBaseMap.get(rawBase.toLowerCase()) ??
+      exactBaseMap.get(normalizeLegacyBaseAlias(rawBase).toLowerCase()) ??
+      null;
     return {
       itemName,
       baseType: matched ? matched.name : rawBase,
@@ -747,22 +780,27 @@ function detectBaseItemFromHeader(
   // Normal / Magic (or single-line Rare header)
   const rawLine = identityLines[0];
   const stripped = stripSuperior(rawLine);
-  const exact = exactBaseMap.get(stripped.toLowerCase());
+  const exact =
+    exactBaseMap.get(stripped.toLowerCase()) ??
+    exactBaseMap.get(normalizeLegacyBaseAlias(stripped).toLowerCase());
   if (exact) {
     return { itemName: rawLine, baseType: exact.name, matchedBaseEntry: exact };
   }
 
   // Longest matching base name substring for Magic items like `Vigorous Expert Steel Plate of the Titan`
   const lowerStripped = stripped.toLowerCase();
+  const normalizedMagicStripped = lowerStripped.replace(/\bprecursor\s+tablet\b/g, 'tablet');
   for (const entry of basesByLenDesc) {
     const baseLower = entry.name.toLowerCase();
-    const idx = lowerStripped.indexOf(baseLower);
-    if (idx !== -1) {
-      const beforeOk = idx === 0 || /\s/.test(lowerStripped[idx - 1]);
-      const afterIdx = idx + baseLower.length;
-      const afterOk = afterIdx === lowerStripped.length || /\s/.test(lowerStripped[afterIdx]);
-      if (beforeOk && afterOk) {
-        return { itemName: rawLine, baseType: entry.name, matchedBaseEntry: entry };
+    for (const candidateStr of [lowerStripped, normalizedMagicStripped]) {
+      const idx = candidateStr.indexOf(baseLower);
+      if (idx !== -1) {
+        const beforeOk = idx === 0 || /\s/.test(candidateStr[idx - 1]);
+        const afterIdx = idx + baseLower.length;
+        const afterOk = afterIdx === candidateStr.length || /\s/.test(candidateStr[afterIdx]);
+        if (beforeOk && afterOk) {
+          return { itemName: rawLine, baseType: entry.name, matchedBaseEntry: entry };
+        }
       }
     }
   }
@@ -1179,7 +1217,13 @@ export function parsePoe2ItemText(
       if (
         isRequirementsSection ||
         isHeaderMetadataLine(cleanedNoAug) ||
-        /^Place into an allocated Jewel Socket/i.test(cleanedNoAug)
+        /^Place into an allocated Jewel Socket/i.test(cleanedNoAug) ||
+        /^Right click to drink\b/i.test(cleanedNoAug) ||
+        /^Can only hold charges while in belt\b/i.test(cleanedNoAug) ||
+        /^Can be used in a personal Map Device\b/i.test(cleanedNoAug) ||
+        /^Place into a (?:completed )?Tower\b/i.test(cleanedNoAug) ||
+        /^Place this item on the Relic Altar\b/i.test(cleanedNoAug) ||
+        /^\d+\s+Maps in Range\b/i.test(cleanedNoAug)
       ) {
         continue;
       }
@@ -3056,8 +3100,7 @@ export function buildItemLoadPlan(params: {
     };
   }
 
-  const canApplyMinSockets =
-    parsed.sockets > 0 && targetCategoryMeta.group !== 'jewellery' && targetCategoryMeta.id !== 'armour.quiver';
+  const canApplyMinSockets = parsed.sockets > 0 && isSocketableCategory(targetCategoryMeta);
 
   return {
     targetCategoryId,

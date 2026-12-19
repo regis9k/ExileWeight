@@ -141,6 +141,113 @@ export const POE2_CATEGORIES: ItemCategoryMeta[] = [
     maxExplicitMods: 4,
     hasBaseTypeTagFiltering: true,
   },
+  // Flasks & Charms (1 Prefix + 1 Suffix = 2 Explicit Mods max; Base-Type RePoE tag filtering)
+  {
+    id: 'flask.charm',
+    label: 'Charm',
+    group: 'flask',
+    hasDefenseSubtypes: false,
+    isWeapon: false,
+    defaultTags: ['utility_flask', 'flask', 'default'],
+    itemClass: 'UtilityFlask',
+    tradeCategorySlug: 'flask.charm',
+    hasArmourDefense: false,
+    hasWeaponDamage: false,
+    hasSpirit: false,
+    hasSockets: false,
+    hasRequirements: false,
+    maxPrefixes: 1,
+    maxSuffixes: 1,
+    maxExplicitMods: 2,
+    hasBaseTypeTagFiltering: true,
+    hasPseudoMods: false,
+    excludeFromMetaPreset: true,
+  },
+  {
+    id: 'flask.life',
+    label: 'Life Flask',
+    group: 'flask',
+    hasDefenseSubtypes: false,
+    isWeapon: false,
+    defaultTags: ['life_flask', 'flask', 'default'],
+    itemClass: 'LifeFlask',
+    tradeCategorySlug: 'flask.life',
+    hasArmourDefense: false,
+    hasWeaponDamage: false,
+    hasSpirit: false,
+    hasSockets: false,
+    hasRequirements: false,
+    maxPrefixes: 1,
+    maxSuffixes: 1,
+    maxExplicitMods: 2,
+    hasBaseTypeTagFiltering: true,
+    hasPseudoMods: false,
+    excludeFromMetaPreset: true,
+  },
+  {
+    id: 'flask.mana',
+    label: 'Mana Flask',
+    group: 'flask',
+    hasDefenseSubtypes: false,
+    isWeapon: false,
+    defaultTags: ['mana_flask', 'flask', 'default'],
+    itemClass: 'ManaFlask',
+    tradeCategorySlug: 'flask.mana',
+    hasArmourDefense: false,
+    hasWeaponDamage: false,
+    hasSpirit: false,
+    hasSockets: false,
+    hasRequirements: false,
+    maxPrefixes: 1,
+    maxSuffixes: 1,
+    maxExplicitMods: 2,
+    hasBaseTypeTagFiltering: true,
+    hasPseudoMods: false,
+    excludeFromMetaPreset: true,
+  },
+  // Endgame / Farming (Precursor Tablet 2+2=4, Trial of the Sekhemas Relic 1+1=2)
+  {
+    id: 'map.tablet',
+    label: 'Precursor Tablet',
+    group: 'endgame',
+    hasDefenseSubtypes: false,
+    isWeapon: false,
+    defaultTags: ['tower_augment', 'default'],
+    itemClass: 'TowerAugmentation',
+    tradeCategorySlug: 'map.tablet',
+    hasArmourDefense: false,
+    hasWeaponDamage: false,
+    hasSpirit: false,
+    hasSockets: false,
+    hasRequirements: false,
+    maxPrefixes: 2,
+    maxSuffixes: 2,
+    maxExplicitMods: 4,
+    hasBaseTypeTagFiltering: true,
+    hasPseudoMods: false,
+    excludeFromMetaPreset: true,
+  },
+  {
+    id: 'sanctum.relic',
+    label: 'Relic',
+    group: 'endgame',
+    hasDefenseSubtypes: false,
+    isWeapon: false,
+    defaultTags: ['small_sanctum_relic', 'medium_sanctum_relic', 'large_sanctum_relic', 'default'],
+    itemClass: 'Relic',
+    tradeCategorySlug: 'sanctum.relic',
+    hasArmourDefense: false,
+    hasWeaponDamage: false,
+    hasSpirit: false,
+    hasSockets: false,
+    hasRequirements: false,
+    maxPrefixes: 1,
+    maxSuffixes: 1,
+    maxExplicitMods: 2,
+    hasBaseTypeTagFiltering: true,
+    hasPseudoMods: false,
+    excludeFromMetaPreset: true,
+  },
   // Weapons
   {
     id: 'weapon.bow',
@@ -285,6 +392,8 @@ export const CATEGORY_GROUP_LABELS: Record<ItemCategoryMeta['group'], string> = 
   offhand: 'Off-Hand',
   jewellery: 'Jewellery',
   jewel: 'Jewels',
+  flask: 'Flasks & Charms',
+  endgame: 'Endgame / Farming',
   weapon: 'Weapons',
   other: 'Other Equipment',
 };
@@ -330,6 +439,52 @@ export function isTimeLostJewelCategory(
   return id === 'jewel.timelost';
 }
 
+export function isFlaskOrCharmCategory(
+  categoryOrId: ItemCategoryMeta | string | undefined | null
+): boolean {
+  if (!categoryOrId) return false;
+  if (typeof categoryOrId === 'string') {
+    return (
+      categoryOrId === 'flask.charm' ||
+      categoryOrId === 'flask.life' ||
+      categoryOrId === 'flask.mana' ||
+      categoryOrId === 'other.charm' ||
+      categoryOrId === 'other.flask' ||
+      categoryOrId.startsWith('flask.')
+    );
+  }
+  return (
+    categoryOrId.group === 'flask' ||
+    categoryOrId.id === 'other.charm' ||
+    categoryOrId.id === 'other.flask' ||
+    categoryOrId.id.startsWith('flask.')
+  );
+}
+
+export function isTabletCategory(
+  categoryOrId: ItemCategoryMeta | string | undefined | null
+): boolean {
+  if (!categoryOrId) return false;
+  const id = typeof categoryOrId === 'string' ? categoryOrId : categoryOrId.id;
+  return id === 'map.tablet' || id === 'other.tablet';
+}
+
+export function isRelicCategory(
+  categoryOrId: ItemCategoryMeta | string | undefined | null
+): boolean {
+  if (!categoryOrId) return false;
+  const id = typeof categoryOrId === 'string' ? categoryOrId : categoryOrId.id;
+  return id === 'sanctum.relic' || id === 'other.relic';
+}
+
+export function isEndgameFarmingCategory(
+  categoryOrId: ItemCategoryMeta | string | undefined | null
+): boolean {
+  if (!categoryOrId) return false;
+  if (typeof categoryOrId !== 'string' && categoryOrId.group === 'endgame') return true;
+  return isTabletCategory(categoryOrId) || isRelicCategory(categoryOrId);
+}
+
 export function getCategoryAffixCaps(
   categoryOrId?: ItemCategoryMeta | string | null,
   categories?: readonly ItemCategoryMeta[]
@@ -354,7 +509,11 @@ export function getCategoryAffixCaps(
     );
     return { maxPrefixes, maxSuffixes, maxExplicitMods };
   }
-  if (isJewelCategory(category ?? categoryOrId)) {
+  const target = category ?? categoryOrId;
+  if (isFlaskOrCharmCategory(target) || isRelicCategory(target)) {
+    return { maxPrefixes: 1, maxSuffixes: 1, maxExplicitMods: 2 };
+  }
+  if (isJewelCategory(target) || isTabletCategory(target)) {
     return { maxPrefixes: 2, maxSuffixes: 2, maxExplicitMods: 4 };
   }
   return DEFAULT_CATEGORY_AFFIX_CAPS;
@@ -365,7 +524,11 @@ export function hasCategoryRequirements(
 ): boolean {
   if (!category) return true;
   if (typeof category.hasRequirements === 'boolean') return category.hasRequirements;
-  return !isJewelCategory(category);
+  return (
+    !isJewelCategory(category) &&
+    !isFlaskOrCharmCategory(category) &&
+    !isEndgameFarmingCategory(category)
+  );
 }
 
 export function hasBaseTypeTagFiltering(
@@ -375,7 +538,53 @@ export function hasBaseTypeTagFiltering(
   if (typeof category.hasBaseTypeTagFiltering === 'boolean') {
     return category.hasBaseTypeTagFiltering;
   }
-  return isJewelCategory(category);
+  return (
+    isJewelCategory(category) ||
+    isFlaskOrCharmCategory(category) ||
+    isEndgameFarmingCategory(category)
+  );
+}
+
+/**
+ * Returns true when a category supports gear-style PSEUDO MODS.
+ * Flasks, Charms, Precursor Tablets, and Relics do not roll character gear pseudos.
+ */
+export function hasCategoryPseudoMods(
+  categoryOrId?: ItemCategoryMeta | string | null,
+  categories?: readonly ItemCategoryMeta[]
+): boolean {
+  if (!categoryOrId) return true;
+  const category =
+    typeof categoryOrId === 'string'
+      ? (categories?.find((c) => c.id === categoryOrId) ??
+          POE2_CATEGORIES.find((c) => c.id === categoryOrId))
+      : categoryOrId;
+  if (category && typeof category.hasPseudoMods === 'boolean') {
+    return category.hasPseudoMods;
+  }
+  const target = category ?? categoryOrId;
+  return !isFlaskOrCharmCategory(target) && !isEndgameFarmingCategory(target);
+}
+
+/**
+ * Returns true when a category belongs in Meta-Preset Build Gear Scope.
+ * Excludes Flasks, Charms, Precursor Tablets, and Relics so combat build Meta-Presets stay clean.
+ */
+export function isCategoryEligibleForMetaPreset(
+  categoryOrId?: ItemCategoryMeta | string | null,
+  categories?: readonly ItemCategoryMeta[]
+): boolean {
+  if (!categoryOrId) return false;
+  const category =
+    typeof categoryOrId === 'string'
+      ? (categories?.find((c) => c.id === categoryOrId) ??
+          POE2_CATEGORIES.find((c) => c.id === categoryOrId))
+      : categoryOrId;
+  if (category && typeof category.excludeFromMetaPreset === 'boolean') {
+    return !category.excludeFromMetaPreset;
+  }
+  const target = category ?? categoryOrId;
+  return !isFlaskOrCharmCategory(target) && !isEndgameFarmingCategory(target);
 }
 
 const ARMOUR_DEFENSE_CATEGORY_IDS = new Set([
@@ -494,6 +703,27 @@ const STATIC_CATEGORY_SLUG_ALIASES: Record<string, string> = {
   jewels: 'jewel',
   'time lost jewel': 'jewel',
   'time-lost jewel': 'jewel',
+  charm: 'flask.charm',
+  charms: 'flask.charm',
+  utilityflask: 'flask.charm',
+  'utility flask': 'flask.charm',
+  'utility flasks': 'flask.charm',
+  'life flask': 'flask.life',
+  'life flasks': 'flask.life',
+  lifeflask: 'flask.life',
+  'mana flask': 'flask.mana',
+  'mana flasks': 'flask.mana',
+  manaflask: 'flask.mana',
+  tablet: 'map.tablet',
+  tablets: 'map.tablet',
+  'precursor tablet': 'map.tablet',
+  'precursor tablets': 'map.tablet',
+  toweraugmentation: 'map.tablet',
+  'tower augmentation': 'map.tablet',
+  relic: 'sanctum.relic',
+  relics: 'sanctum.relic',
+  'sanctum relic': 'sanctum.relic',
+  'sanctum relics': 'sanctum.relic',
   bow: 'weapon.bow',
   bows: 'weapon.bow',
   crossbow: 'weapon.crossbow',

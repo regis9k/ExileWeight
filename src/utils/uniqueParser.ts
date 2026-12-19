@@ -57,6 +57,8 @@ export const POB2_UNIQUES_FALLBACK_FILES: readonly string[] = [
   'charm.lua',
   'jewel.lua',
   'flask.lua',
+  'relic.lua',
+  'tablet.lua',
   'special.lua',
 ];
 
@@ -92,9 +94,11 @@ const FILENAME_CATEGORY_FALLBACK: Record<string, { categoryId: string; categoryL
   'spear.lua': { categoryId: 'weapon.spear', categoryLabel: 'Spear' },
   'trap.lua': { categoryId: 'weapon.trap', categoryLabel: 'Trap' },
   'traps.lua': { categoryId: 'weapon.trap', categoryLabel: 'Trap' },
-  'charm.lua': { categoryId: 'other.charm', categoryLabel: 'Charm' },
+  'charm.lua': { categoryId: 'flask.charm', categoryLabel: 'Charm' },
   'jewel.lua': { categoryId: 'jewel.standard', categoryLabel: 'Jewel' },
-  'flask.lua': { categoryId: 'other.flask', categoryLabel: 'Flask' },
+  'flask.lua': { categoryId: 'flask.life', categoryLabel: 'Life Flask' },
+  'relic.lua': { categoryId: 'sanctum.relic', categoryLabel: 'Relic' },
+  'tablet.lua': { categoryId: 'map.tablet', categoryLabel: 'Precursor Tablet' },
   'talisman.lua': { categoryId: 'other.talisman', categoryLabel: 'Talisman' },
   'special.lua': { categoryId: 'other.special', categoryLabel: 'Unique' },
 };
@@ -274,7 +278,7 @@ export function resolveUniqueCategory(
     return { categoryId: 'armour.focus', categoryLabel: 'Focus' };
   }
   if (/\bcharm\b/i.test(cleanBase)) {
-    return { categoryId: 'other.charm', categoryLabel: 'Charm' };
+    return { categoryId: 'flask.charm', categoryLabel: 'Charm' };
   }
   if (/\btime[-\s]?lost\b/i.test(cleanBase)) {
     return { categoryId: 'jewel.timelost', categoryLabel: 'Time-Lost Jewel' };
@@ -282,8 +286,20 @@ export function resolveUniqueCategory(
   if (/\bjewel\b|\bdiamond\b|\bemerald\b|\bruby\b|\bsapphire\b/i.test(cleanBase)) {
     return { categoryId: 'jewel.standard', categoryLabel: 'Jewel' };
   }
+  if (/\blife\s+flask\b/i.test(cleanBase)) {
+    return { categoryId: 'flask.life', categoryLabel: 'Life Flask' };
+  }
+  if (/\bmana\s+flask\b|\banemic\s+flask\b/i.test(cleanBase)) {
+    return { categoryId: 'flask.mana', categoryLabel: 'Mana Flask' };
+  }
+  if (/\btablet\b/i.test(cleanBase)) {
+    return { categoryId: 'map.tablet', categoryLabel: 'Precursor Tablet' };
+  }
+  if (/\brelic\b/i.test(cleanBase)) {
+    return { categoryId: 'sanctum.relic', categoryLabel: 'Relic' };
+  }
   if (/\bflask\b/i.test(cleanBase)) {
-    return { categoryId: 'other.flask', categoryLabel: 'Flask' };
+    return { categoryId: 'flask.life', categoryLabel: 'Life Flask' };
   }
 
   const lowerFile = sourceFile.trim().toLowerCase();
@@ -1207,7 +1223,12 @@ export function resolveUniqueStatTradeId(
   }
 
   // 3. Pre-indexed O(1) StatLookupIndex lookup
-  const preferredType = statLine.section === 'implicit' ? 'implicit' : 'explicit';
+  const preferredTypes: string[] =
+    statLine.section === 'implicit'
+      ? ['implicit']
+      : categoryId === 'sanctum.relic'
+        ? ['sanctum', 'explicit']
+        : ['explicit'];
   const preferLocal = shouldPreferLocalUniqueStat(statLine.normalizedTemplate, categoryId);
   const pickBest = (list?: TradeStatEntry[]): TradeStatEntry | undefined => {
     if (!list || list.length === 0) return undefined;
@@ -1222,10 +1243,14 @@ export function resolveUniqueStatTradeId(
     return list[0];
   };
 
-  const directPreferred =
-    pickBest(statIndex.byTypeAndNormalizedText.get(`${preferredType}::${signAgnostic}`)) ??
-    pickBest(statIndex.byTypeAndNorm.get(`${preferredType}::${norm}`)) ??
-    pickBest(statIndex.byTypeAndStem.get(`${preferredType}::${signAgnostic}`));
+  let directPreferred: TradeStatEntry | undefined;
+  for (const preferredType of preferredTypes) {
+    directPreferred =
+      pickBest(statIndex.byTypeAndNormalizedText.get(`${preferredType}::${signAgnostic}`)) ??
+      pickBest(statIndex.byTypeAndNorm.get(`${preferredType}::${norm}`)) ??
+      pickBest(statIndex.byTypeAndStem.get(`${preferredType}::${signAgnostic}`));
+    if (directPreferred) break;
+  }
 
   if (directPreferred) {
     return {
@@ -1236,6 +1261,8 @@ export function resolveUniqueStatTradeId(
       allSameTextCandidates: allCandidates,
     };
   }
+
+  const preferredType = preferredTypes[0];
 
   // Implicit fallback -> explicit (some PoE 2 implicit stats share explicit IDs or vice versa)
   if (preferredType === 'implicit') {

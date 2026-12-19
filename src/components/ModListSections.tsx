@@ -294,7 +294,15 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
               )}
             </button>
             <div className="flex items-center gap-2 shrink-0">
-              {onOpenResistTuner && (
+              {onOpenResistTuner &&
+                pseudoMods.some(
+                  (pm) =>
+                    pm.pseudoKind === 'total_ele_res' ||
+                    pm.pseudoKind === 'total_fire_res' ||
+                    pm.pseudoKind === 'total_cold_res' ||
+                    pm.pseudoKind === 'total_lightning_res' ||
+                    pm.pseudoKind === 'total_chaos_res'
+                ) && (
                 <button
                   type="button"
                   data-testid="open-resist-tuner-btn"

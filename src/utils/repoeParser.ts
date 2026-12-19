@@ -46,7 +46,7 @@ import {
 } from './statMatcher';
 import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 11;
+export const CURRENT_REPOE_SCHEMA_VERSION = 12;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -178,6 +178,25 @@ const ITEM_CLASS_TO_CATEGORY: Record<string, string> = {
   Belts: 'accessory.belt',
   Jewel: 'jewel.standard',
   Jewels: 'jewel.standard',
+  UtilityFlask: 'flask.charm',
+  'Utility Flask': 'flask.charm',
+  'Utility Flasks': 'flask.charm',
+  Charm: 'flask.charm',
+  Charms: 'flask.charm',
+  LifeFlask: 'flask.life',
+  'Life Flask': 'flask.life',
+  'Life Flasks': 'flask.life',
+  ManaFlask: 'flask.mana',
+  'Mana Flask': 'flask.mana',
+  'Mana Flasks': 'flask.mana',
+  TowerAugmentation: 'map.tablet',
+  'Tower Augmentation': 'map.tablet',
+  Tablet: 'map.tablet',
+  Tablets: 'map.tablet',
+  'Precursor Tablet': 'map.tablet',
+  'Precursor Tablets': 'map.tablet',
+  Relic: 'sanctum.relic',
+  Relics: 'sanctum.relic',
   Bow: 'weapon.bow',
   Bows: 'weapon.bow',
   Crossbow: 'weapon.crossbow',
@@ -244,6 +263,27 @@ const NORMALIZED_CLASS_TO_CATEGORY: Record<string, string> = {
   jewels: 'jewel.standard',
   'time lost jewel': 'jewel.timelost',
   'time-lost jewel': 'jewel.timelost',
+  utilityflask: 'flask.charm',
+  'utility flask': 'flask.charm',
+  'utility flasks': 'flask.charm',
+  charm: 'flask.charm',
+  charms: 'flask.charm',
+  lifeflask: 'flask.life',
+  'life flask': 'flask.life',
+  'life flasks': 'flask.life',
+  manaflask: 'flask.mana',
+  'mana flask': 'flask.mana',
+  'mana flasks': 'flask.mana',
+  toweraugmentation: 'map.tablet',
+  'tower augmentation': 'map.tablet',
+  tablet: 'map.tablet',
+  tablets: 'map.tablet',
+  'precursor tablet': 'map.tablet',
+  'precursor tablets': 'map.tablet',
+  relic: 'sanctum.relic',
+  relics: 'sanctum.relic',
+  'sanctum relic': 'sanctum.relic',
+  'sanctum relics': 'sanctum.relic',
   bow: 'weapon.bow',
   bows: 'weapon.bow',
   crossbow: 'weapon.crossbow',
@@ -302,7 +342,20 @@ const NORMALIZED_CLASS_TO_CATEGORY: Record<string, string> = {
 
 const CATEGORY_ID_SET = new Set(POE2_CATEGORIES.map((c) => c.id));
 
-const VALID_DOMAINS = new Set(['item', 'jewel', 'misc', 'desecrated', 'crafted', 'unveiled', 'abyss', 'corrupted', 'essence']);
+const VALID_DOMAINS = new Set([
+  'item',
+  'jewel',
+  'misc',
+  'flask',
+  'tablet',
+  'sanctum_relic',
+  'desecrated',
+  'crafted',
+  'unveiled',
+  'abyss',
+  'corrupted',
+  'essence',
+]);
 
 /**
  * Safety-net descriptions for core PoE 2 local weapon/armour stats in case a custom RePoE mirror
@@ -1104,10 +1157,20 @@ function buildCategoryBaseProfiles(
     if (!catId) continue;
 
     const isJewelCat = catId === 'jewel.standard' || catId === 'jewel.timelost';
-    // Only equippable item-domain bases (or misc/jewel-domain bases strictly for PoE 2 Jewels)
+    const isFlaskCat =
+      catId === 'flask.charm' || catId === 'flask.life' || catId === 'flask.mana';
+    const isTabletCat = catId === 'map.tablet';
+    const isRelicCat = catId === 'sanctum.relic';
+    // Only equippable item-domain bases (or exact category-specific PoE 2 domains)
     if (item.domain) {
       if (isJewelCat) {
         if (item.domain !== 'item' && item.domain !== 'jewel' && item.domain !== 'misc') continue;
+      } else if (isFlaskCat) {
+        if (item.domain !== 'flask') continue;
+      } else if (isTabletCat) {
+        if (item.domain !== 'tablet') continue;
+      } else if (isRelicCat) {
+        if (item.domain !== 'sanctum_relic') continue;
       } else if (item.domain !== 'item') {
         continue;
       }
@@ -1223,10 +1286,26 @@ export function checkNormalRareDroppableRepoeBase(
   if (item.release_state !== 'released') {
     return { ok: false, reason: `release_state=${item.release_state ?? 'unknown'}` };
   }
-  const isJewelClass = /^jewels?$/i.test(item.item_class.trim());
+  const rawClassTrimmed = item.item_class.trim();
+  const isJewelClass = /^jewels?$/i.test(rawClassTrimmed);
+  const isFlaskClass = /^(?:life\s*flasks?|mana\s*flasks?|utility\s*flasks?|charms?)$/i.test(rawClassTrimmed);
+  const isTabletClass = /^(?:tower\s*augmentation|precursor\s*tablets?|tablets?)$/i.test(rawClassTrimmed);
+  const isRelicClass = /^relics?$/i.test(rawClassTrimmed);
   if (item.domain !== undefined) {
     if (isJewelClass) {
       if (item.domain !== 'item' && item.domain !== 'jewel' && item.domain !== 'misc') {
+        return { ok: false, reason: `domain=${item.domain}` };
+      }
+    } else if (isFlaskClass) {
+      if (item.domain !== 'flask') {
+        return { ok: false, reason: `domain=${item.domain}` };
+      }
+    } else if (isTabletClass) {
+      if (item.domain !== 'tablet') {
+        return { ok: false, reason: `domain=${item.domain}` };
+      }
+    } else if (isRelicClass) {
+      if (item.domain !== 'sanctum_relic') {
         return { ok: false, reason: `domain=${item.domain}` };
       }
     } else if (item.domain !== 'item') {
@@ -1239,6 +1318,9 @@ export function checkNormalRareDroppableRepoeBase(
   }
   if (/^(?:diamond|time[-\s]?lost\s+diamond|prismatic\s+jewel|timeless\s+jewel|unique\s+jewel)$/i.test(name)) {
     return { ok: false, reason: 'unique_only_jewel_base' };
+  }
+  if (/^anemic\s+flask$/i.test(name)) {
+    return { ok: false, reason: 'unique_only_flask_base' };
   }
   if (NON_RARE_BASE_NAME_MARKER_RE.test(name)) {
     return { ok: false, reason: 'unused_marker' };
@@ -1967,6 +2049,40 @@ export function extractCategoryBaseItems(
       const attrTag = isStr ? 'STR' : isDex ? 'DEX' : isInt ? 'INT' : '';
       const baseKindLabel = catId === 'jewel.timelost' ? 'Time-Lost' : 'Jewel';
       summary = attrTag ? `${attrTag} ${baseKindLabel}` : baseKindLabel;
+    } else if (catId === 'sanctum.relic') {
+      const lowerTags = new Set(tags.map((t) => t.toLowerCase()));
+      const sizeLabel = lowerTags.has('small_sanctum_relic')
+        ? 'Small Relic'
+        : lowerTags.has('medium_sanctum_relic')
+          ? 'Medium Relic'
+          : lowerTags.has('large_sanctum_relic')
+            ? 'Large Relic'
+            : 'Relic';
+      summary = sizeLabel;
+    } else if (catId === 'map.tablet') {
+      const lowerTags = new Set(tags.map((t) => t.toLowerCase()));
+      const mechLabel = lowerTags.has('tower_augment_breach')
+        ? 'Breach'
+        : lowerTags.has('tower_augment_delirium')
+          ? 'Delirium'
+          : lowerTags.has('tower_augment_expedition')
+            ? 'Expedition'
+            : lowerTags.has('tower_augment_ritual')
+              ? 'Ritual'
+              : lowerTags.has('tower_augment_map_boss')
+                ? 'Boss / Overseer'
+                : lowerTags.has('tower_augment_abyss')
+                  ? 'Abyss'
+                  : lowerTags.has('tower_augment_incursion')
+                    ? 'Temple'
+                    : 'Atlas';
+      summary = `${mechLabel} Tablet`;
+    } else if (catId === 'flask.charm') {
+      summary = dropLevel > 0 ? `Lvl ${dropLevel} · Charm` : 'Charm';
+    } else if (catId === 'flask.life') {
+      summary = dropLevel > 0 ? `Lvl ${dropLevel} · Life Flask` : 'Life Flask';
+    } else if (catId === 'flask.mana') {
+      summary = dropLevel > 0 ? `Lvl ${dropLevel} · Mana Flask` : 'Mana Flask';
     } else if (IMPLICIT_SUMMARY_CATEGORIES.has(catId)) {
       if (implicitInfo.implicitHint) {
         summary = `Lvl ${dropLevel} · ${implicitInfo.implicitHint}`;
@@ -2410,6 +2526,11 @@ function classifyModPool(modId: string, mod: RepoeMod): { pool: ModPoolType; poo
   if (mod.generation_type === 'corrupted') {
     return { pool: 'corrupted', poolLabel: 'Vaal Implicit' };
   }
+  // Dedicated non-gear domains (Flasks/Charms, Precursor Tablets, Sanctum Relics) keep all
+  // natural prefixes & suffixes cleanly in the Base pool (e.g. Breach/Delirium/Ritual/Abyss tablets).
+  if (lowerDomain === 'tablet' || lowerDomain === 'flask' || lowerDomain === 'sanctum_relic') {
+    return { pool: 'base' };
+  }
   if (lowerDomain === 'desecrated' || lowerId.includes('desecrat') || lowerId.includes('abyss')) {
     return { pool: 'desecrated', poolLabel: 'Desecrated' };
   }
@@ -2646,22 +2767,41 @@ export function parseRepoeModText(
 
   if (statTexts.length === 0) return null;
 
-  // Align values array with stats.length (prefer already-scaled extracted values; fall back to handler-scaled raw stats)
-  const values: Array<{ min: number; max: number }> =
-    extractedValues.length === stats.length
-      ? extractedValues
-      : stats.map((s, idx) => {
-          const ext = extractedValues[idx];
-          if (ext) return ext;
-          const handlers = inferKnownStatScaleHandlers(s.id);
-          return scaleStatRange(s.min, s.max, handlers.length > 0 ? handlers : undefined);
-        });
-
   const isRangeMod =
     stats.length === 2 &&
     statTexts.length === 1 &&
     (hasAddsDamageRange || /#\s+to\s+#/i.test(statTexts[0]));
-  const isHybrid = statTexts.length >= 2 || (stats.length >= 2 && !isRangeMod);
+  const isSingleLineSingleValue =
+    statTexts.length === 1 && !isRangeMod && extractedValues.length === 1;
+  const nonZeroStats = stats.filter((s) => s.min !== 0 || s.max !== 0);
+  const isSingleLineFixedFlagWithSentinel =
+    statTexts.length === 1 &&
+    !isRangeMod &&
+    extractedValues.length === 0 &&
+    stats.length >= 2 &&
+    nonZeroStats.length === 1;
+
+  // Align values array with stats.length (prefer already-scaled extracted values;
+  // for single-line single-value mods with hidden companion stats like Precursor Tablets,
+  // keep only the single visible roll value so no bogus "/ 0" or HYBRID badge appears).
+  const values: Array<{ min: number; max: number }> =
+    isSingleLineSingleValue || extractedValues.length === stats.length
+      ? extractedValues
+      : isSingleLineFixedFlagWithSentinel
+        ? nonZeroStats.map((s) => {
+            const handlers = inferKnownStatScaleHandlers(s.id);
+            return scaleStatRange(s.min, s.max, handlers.length > 0 ? handlers : undefined);
+          })
+        : stats.map((s, idx) => {
+            const ext = extractedValues[idx];
+            if (ext) return ext;
+            const handlers = inferKnownStatScaleHandlers(s.id);
+            return scaleStatRange(s.min, s.max, handlers.length > 0 ? handlers : undefined);
+          });
+
+  const isHybrid =
+    statTexts.length >= 2 ||
+    (!isRangeMod && !isSingleLineSingleValue && !isSingleLineFixedFlagWithSentinel && stats.length >= 2);
   const text = cleanPoe2Markup(statTexts.join(' / '));
 
   return {
@@ -3201,7 +3341,29 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
     for (const cat of allCategories) {
       const isJewelCategoryGroup = cat.group === 'jewel';
-      // Strictly isolate `misc`/`jewel` domain mods to Jewel categories, and keep `item`-domain mods off Jewels
+      const isFlaskCategoryGroup = cat.group === 'flask';
+      const isTabletCat = cat.id === 'map.tablet';
+      const isRelicCat = cat.id === 'sanctum.relic';
+
+      // Strictly isolate specialized RePoE domains to their exact categories
+      if (domain === 'flask') {
+        if (!isFlaskCategoryGroup) continue;
+      } else if (isFlaskCategoryGroup) {
+        continue;
+      }
+
+      if (domain === 'tablet') {
+        if (!isTabletCat) continue;
+      } else if (isTabletCat) {
+        continue;
+      }
+
+      if (domain === 'sanctum_relic') {
+        if (!isRelicCat) continue;
+      } else if (isRelicCat) {
+        continue;
+      }
+
       if ((domain === 'misc' || domain === 'jewel') && !isJewelCategoryGroup) continue;
       if (domain === 'item' && isJewelCategoryGroup) continue;
 

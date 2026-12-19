@@ -892,6 +892,9 @@ export function extractTradeStatHash(statId: string): string | null {
 }
 
 export function getPreferredPoolTypesForMod(mod: ModDefinition): string[] {
+  if (mod.categoryId === 'sanctum.relic') {
+    return ['sanctum', 'explicit', 'implicit', 'desecrated', 'fractured', 'pseudo'];
+  }
   if (mod.pool === 'corrupted') return ['implicit', 'explicit', 'enchant', 'fractured'];
   if (mod.pool === 'desecrated') return ['desecrated', 'explicit', 'fractured', 'pseudo'];
   if (mod.poolLabel && /\bfractured\b/i.test(mod.poolLabel)) {
@@ -1306,31 +1309,47 @@ export function matchModToTradeStat(
   }
 
   // Tier 2: Built-in verified RePoE -> Trade hash dictionary (`VERIFIED_REPOE_TRADE_MAP`)
+  // Skip normal gear hashes for Relics unless the exact hash exists under `sanctum.*`, so
+  // Relic stats always bind cleanly to PoE 2 Trade's `sanctum.stat_*` group.
   if (primaryRepoeStatId && !isTimeLostGrantedRadiusMod) {
     const verifiedHash = VERIFIED_REPOE_TRADE_MAP[primaryRepoeStatId];
     if (verifiedHash) {
-      const verifiedHit = resolveStatHashInIndex(verifiedHash, preferredTypes, index);
-      if (verifiedHit) {
+      if (mod.categoryId === 'sanctum.relic') {
+        const sanctumVerifiedHit = index.byId.get(`sanctum.${verifiedHash}`);
+        if (sanctumVerifiedHit) {
+          return {
+            statId: sanctumVerifiedHit.id,
+            statText: sanctumVerifiedHit.text,
+            isManual: false,
+            resolutionTier: 'verified_map',
+            primaryRepoeStatId,
+            isLocal: false,
+          };
+        }
+      } else {
+        const verifiedHit = resolveStatHashInIndex(verifiedHash, preferredTypes, index);
+        if (verifiedHit) {
+          return {
+            statId: verifiedHit.id,
+            statText: verifiedHit.text,
+            isManual: false,
+            resolutionTier: 'verified_map',
+            primaryRepoeStatId,
+            isLocal: effectiveIsLocal,
+          };
+        }
+        // If the upstream mirror omitted a verified official GGG hash, still emit the verified pool-prefixed ID
+        // so core stats (Armour, Evasion, ES, Attack Speed, Spirit, Accuracy, etc.) never degrade to `Map ID`.
+        const primaryPool = preferredTypes[0] ?? 'explicit';
         return {
-          statId: verifiedHit.id,
-          statText: verifiedHit.text,
+          statId: `${primaryPool}.${verifiedHash}`,
+          statText: mod.statTexts?.[0] ?? mod.text,
           isManual: false,
           resolutionTier: 'verified_map',
           primaryRepoeStatId,
           isLocal: effectiveIsLocal,
         };
       }
-      // If the upstream mirror omitted a verified official GGG hash, still emit the verified pool-prefixed ID
-      // so core stats (Armour, Evasion, ES, Attack Speed, Spirit, Accuracy, etc.) never degrade to `Map ID`.
-      const primaryPool = preferredTypes[0] ?? 'explicit';
-      return {
-        statId: `${primaryPool}.${verifiedHash}`,
-        statText: mod.statTexts?.[0] ?? mod.text,
-        isManual: false,
-        resolutionTier: 'verified_map',
-        primaryRepoeStatId,
-        isLocal: effectiveIsLocal,
-      };
     }
 
     // Tier 2.5: Exact O(1) match via Exiled Exchange 2 `repoeStatId` (`id` field in stats.ndjson)

@@ -76,6 +76,38 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'explicit.stat_timelost_notable_res', text: 'Notable Passive Skills in Radius also grant +#% to all Elemental Resistances', type: 'explicit' },
   { id: 'explicit.stat_adorned_magic_jewel', text: '#% increased Effect of Socketed Corrupted Magic Jewels', type: 'explicit' },
 
+  // Charm, Life Flask, Mana Flask & Precursor Tablet starter explicit stats (live PoE 2 Trade IDs)
+  { id: 'explicit.stat_1423639565', text: '#% increased Charges', type: 'explicit' },
+  { id: 'explicit.stat_1676060246', text: '#% increased Charges gained', type: 'explicit' },
+  { id: 'explicit.stat_2485116220', text: '#% reduced Charges per use', type: 'explicit' },
+  { id: 'explicit.stat_1389754388', text: '#% increased Duration', type: 'explicit' },
+  { id: 'explicit.stat_2128584505', text: 'Gains # Charges per Second', type: 'explicit' },
+  { id: 'explicit.stat_2341269061', text: 'Grants # Guard for # seconds when used', type: 'explicit' },
+  { id: 'explicit.stat_1875158664', text: '#% increased Amount Recovered', type: 'explicit' },
+  { id: 'explicit.stat_3196823591', text: '#% of Recovery applied Instantly', type: 'explicit' },
+  { id: 'explicit.stat_3741323227', text: '#% increased Recovery rate', type: 'explicit' },
+  { id: 'explicit.stat_1574296990', text: 'Recover #% more Life if used while on Low Life', type: 'explicit' },
+  { id: 'explicit.stat_2908688298', text: 'Gains # Charges per Second', type: 'explicit' },
+  { id: 'explicit.stat_1484500028', text: '#% increased Quantity of Items found in your Maps', type: 'explicit' },
+  { id: 'explicit.stat_3873704640', text: '#% increased Rarity of Items found in your Maps', type: 'explicit' },
+  { id: 'explicit.stat_2017682521', text: '#% increased Pack Size in your Maps', type: 'explicit' },
+  { id: 'explicit.stat_1739365446', text: '#% increased Quantity of Breach Splinters dropped by Breach Monsters in your Maps', type: 'explicit' },
+  { id: 'explicit.stat_2162097452', text: 'Breaches in your Maps have #% increased Monster density', type: 'explicit' },
+  { id: 'explicit.stat_2508044078', text: 'Ritual Altars in your Maps allow rerolling Favours an additional time', type: 'explicit' },
+  { id: 'explicit.stat_1504901386', text: '#% increased Quantity of Logbooks dropped by Runic Monsters in your Maps', type: 'explicit' },
+  { id: 'explicit.stat_3276224428', text: 'Delirium Monsters in your Maps have #% increased Pack Size', type: 'explicit' },
+  { id: 'explicit.stat_2836606623', text: 'Map Bosses in your Maps have #% increased chance to drop a Waystone', type: 'explicit' },
+
+  // Trial of the Sekhemas Relic stats (official PoE 2 Trade `sanctum.*` pool)
+  { id: 'sanctum.stat_3096543632', text: '+#% to Honour Resistance', type: 'sanctum' },
+  { id: 'sanctum.stat_290775436', text: '#% increased maximum Honour', type: 'sanctum' },
+  { id: 'sanctum.stat_3879011313', text: '#% increased Defences', type: 'sanctum' },
+  { id: 'sanctum.stat_3255008568', text: '#% increased Quantity of Relics dropped by Monsters', type: 'sanctum' },
+  { id: 'sanctum.stat_3970123360', text: 'Bosses take #% increased Damage', type: 'sanctum' },
+  { id: 'sanctum.stat_1583320325', text: '#% increased Movement Speed', type: 'sanctum' },
+  { id: 'sanctum.stat_4057192895', text: 'The Merchant has # additional Choices', type: 'sanctum' },
+  { id: 'sanctum.stat_2341269062', text: 'Gain # Sacred Water at the start of the Trial', type: 'sanctum' },
+
   // Explicit Suffixes — Speed, Attributes, Resistances, Utility
   { id: 'explicit.stat_681332047', text: '#% increased Attack Speed', type: 'explicit' },
   { id: 'explicit.stat_4080418644', text: '+# to Strength', type: 'explicit' },
@@ -1477,6 +1509,596 @@ const STARTER_TIMELOST_JEWEL_MODS: ModDefinition[] = [
   },
 ];
 
+const STARTER_CHARM_MODS: ModDefinition[] = [
+  {
+    id: 'starter::flask.charm::increased_charges',
+    group: 'FlaskIncreasedCharges',
+    categoryId: 'flask.charm',
+    text: '#% increased Charges',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_1423639565',
+    tradeStatText: '#% increased Charges',
+    tiers: [
+      { id: 'CharmCharges1', name: 'Ample', tierNumber: 1, requiredLevel: 54, values: [{ min: 35, max: 50 }] },
+      { id: 'CharmCharges2', name: 'Plentiful', tierNumber: 2, requiredLevel: 26, values: [{ min: 20, max: 34 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.charm::charges_gained',
+    group: 'FlaskChargesGained',
+    categoryId: 'flask.charm',
+    text: '#% increased Charges gained',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_1676060246',
+    tradeStatText: '#% increased Charges gained',
+    tiers: [
+      { id: 'CharmGain1', name: 'Perpetual', tierNumber: 1, requiredLevel: 52, values: [{ min: 30, max: 40 }] },
+      { id: 'CharmGain2', name: 'Replenishing', tierNumber: 2, requiredLevel: 24, values: [{ min: 15, max: 29 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.charm::reduced_charges_used',
+    group: 'FlaskReducedChargesUsed',
+    categoryId: 'flask.charm',
+    text: '#% reduced Charges per use',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_2485116220',
+    tradeStatText: '#% reduced Charges per use',
+    tiers: [
+      { id: 'CharmReduced1', name: 'Chemist\'s', tierNumber: 1, requiredLevel: 50, values: [{ min: 20, max: 25 }] },
+      { id: 'CharmReduced2', name: 'Frugal', tierNumber: 2, requiredLevel: 22, values: [{ min: 10, max: 19 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.charm::increased_duration',
+    group: 'FlaskDuration',
+    categoryId: 'flask.charm',
+    text: '#% increased Duration',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_1389754388',
+    tradeStatText: '#% increased Duration',
+    tiers: [
+      { id: 'CharmDur1', name: 'of Persistence', tierNumber: 1, requiredLevel: 56, values: [{ min: 26, max: 35 }] },
+      { id: 'CharmDur2', name: 'of Lingering', tierNumber: 2, requiredLevel: 26, values: [{ min: 15, max: 25 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.charm::charges_per_second',
+    group: 'FlaskChargesPerSecond',
+    categoryId: 'flask.charm',
+    text: 'Gains # Charges per Second',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_2128584505',
+    tradeStatText: 'Gains # Charges per Second',
+    tiers: [
+      { id: 'CharmCps1', name: 'of the Well', tierNumber: 1, requiredLevel: 60, values: [{ min: 0.2, max: 0.25 }] },
+      { id: 'CharmCps2', name: 'of the Spring', tierNumber: 2, requiredLevel: 30, values: [{ min: 0.1, max: 0.19 }] },
+    ],
+  },
+];
+
+const STARTER_LIFE_FLASK_MODS: ModDefinition[] = [
+  {
+    id: 'starter::flask.life::amount_recovered',
+    group: 'FlaskAmountRecovered',
+    categoryId: 'flask.life',
+    text: '#% increased Amount Recovered',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_1875158664',
+    tradeStatText: '#% increased Amount Recovered',
+    tiers: [
+      { id: 'LifeFlaskAmt1', name: 'Saturated', tierNumber: 1, requiredLevel: 60, values: [{ min: 55, max: 70 }] },
+      { id: 'LifeFlaskAmt2', name: 'Concentrated', tierNumber: 2, requiredLevel: 32, values: [{ min: 35, max: 54 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.life::instant_recovery',
+    group: 'FlaskInstantRecovery',
+    categoryId: 'flask.life',
+    text: '#% of Recovery applied Instantly',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_3196823591',
+    tradeStatText: '#% of Recovery applied Instantly',
+    tiers: [
+      { id: 'LifeFlaskInst1', name: 'Seething', tierNumber: 1, requiredLevel: 54, values: [{ min: 50, max: 65 }] },
+      { id: 'LifeFlaskInst2', name: 'Bubbling', tierNumber: 2, requiredLevel: 26, values: [{ min: 25, max: 49 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.life::recovery_rate',
+    group: 'FlaskRecoveryRate',
+    categoryId: 'flask.life',
+    text: '#% increased Recovery rate',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_3741323227',
+    tradeStatText: '#% increased Recovery rate',
+    tiers: [
+      { id: 'LifeFlaskRate1', name: 'Catalysed', tierNumber: 1, requiredLevel: 50, values: [{ min: 35, max: 50 }] },
+      { id: 'LifeFlaskRate2', name: 'Quick', tierNumber: 2, requiredLevel: 22, values: [{ min: 20, max: 34 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.life::increased_charges',
+    group: 'FlaskIncreasedCharges',
+    categoryId: 'flask.life',
+    text: '#% increased Charges',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_1423639565',
+    tradeStatText: '#% increased Charges',
+    tiers: [
+      { id: 'LifeFlaskChg1', name: 'of Abundance', tierNumber: 1, requiredLevel: 58, values: [{ min: 35, max: 50 }] },
+      { id: 'LifeFlaskChg2', name: 'of Plenty', tierNumber: 2, requiredLevel: 28, values: [{ min: 20, max: 34 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.life::charges_per_second',
+    group: 'FlaskChargesPerSecond',
+    categoryId: 'flask.life',
+    text: 'Gains # Charges per Second',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_2128584505',
+    tradeStatText: 'Gains # Charges per Second',
+    tiers: [
+      { id: 'LifeFlaskCps1', name: 'of the Oasis', tierNumber: 1, requiredLevel: 62, values: [{ min: 0.2, max: 0.25 }] },
+    ],
+  },
+];
+
+const STARTER_MANA_FLASK_MODS: ModDefinition[] = [
+  {
+    id: 'starter::flask.mana::amount_recovered',
+    group: 'FlaskAmountRecovered',
+    categoryId: 'flask.mana',
+    text: '#% increased Amount Recovered',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_1875158664',
+    tradeStatText: '#% increased Amount Recovered',
+    tiers: [
+      { id: 'ManaFlaskAmt1', name: 'Saturated', tierNumber: 1, requiredLevel: 60, values: [{ min: 55, max: 70 }] },
+      { id: 'ManaFlaskAmt2', name: 'Concentrated', tierNumber: 2, requiredLevel: 32, values: [{ min: 35, max: 54 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.mana::instant_recovery',
+    group: 'FlaskInstantRecovery',
+    categoryId: 'flask.mana',
+    text: '#% of Recovery applied Instantly',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_3196823591',
+    tradeStatText: '#% of Recovery applied Instantly',
+    tiers: [
+      { id: 'ManaFlaskInst1', name: 'Seething', tierNumber: 1, requiredLevel: 54, values: [{ min: 50, max: 65 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.mana::charges_gained',
+    group: 'FlaskChargesGained',
+    categoryId: 'flask.mana',
+    text: '#% increased Charges gained',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_1676060246',
+    tradeStatText: '#% increased Charges gained',
+    tiers: [
+      { id: 'ManaFlaskGain1', name: 'of the Font', tierNumber: 1, requiredLevel: 54, values: [{ min: 30, max: 40 }] },
+    ],
+  },
+  {
+    id: 'starter::flask.mana::reduced_charges_used',
+    group: 'FlaskReducedChargesUsed',
+    categoryId: 'flask.mana',
+    text: '#% reduced Charges per use',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: true,
+    tradeStatId: 'explicit.stat_2485116220',
+    tradeStatText: '#% reduced Charges per use',
+    tiers: [
+      { id: 'ManaFlaskRed1', name: 'of Thrift', tierNumber: 1, requiredLevel: 52, values: [{ min: 20, max: 25 }] },
+    ],
+  },
+];
+
+const STARTER_TABLET_MODS: ModDefinition[] = [
+  {
+    id: 'starter::map.tablet::item_quantity',
+    group: 'TabletItemQuantity',
+    categoryId: 'map.tablet',
+    text: '#% increased Quantity of Items found in your Maps',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: [
+      'Breach Tablet',
+      'Delirium Tablet',
+      'Expedition Tablet',
+      'Irradiated Tablet',
+      'Overseer Tablet',
+      'Ritual Tablet',
+    ],
+    spawnWeights: [
+      { tag: 'tablet', weight: 600 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_1484500028',
+    tradeStatText: '#% increased Quantity of Items found in your Maps',
+    tiers: [
+      { id: 'TabQuant1', name: 'Bountiful', tierNumber: 1, requiredLevel: 1, values: [{ min: 5, max: 10 }] },
+    ],
+  },
+  {
+    id: 'starter::map.tablet::item_rarity',
+    group: 'TabletItemRarity',
+    categoryId: 'map.tablet',
+    text: '#% increased Rarity of Items found in your Maps',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: [
+      'Breach Tablet',
+      'Delirium Tablet',
+      'Expedition Tablet',
+      'Irradiated Tablet',
+      'Overseer Tablet',
+      'Ritual Tablet',
+    ],
+    spawnWeights: [
+      { tag: 'tablet', weight: 800 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_3873704640',
+    tradeStatText: '#% increased Rarity of Items found in your Maps',
+    tiers: [
+      { id: 'TabRarity1', name: 'Gilded', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 30 }] },
+    ],
+  },
+  {
+    id: 'starter::map.tablet::pack_size',
+    group: 'TabletPackSize',
+    categoryId: 'map.tablet',
+    text: '#% increased Pack Size in your Maps',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: [
+      'Breach Tablet',
+      'Delirium Tablet',
+      'Expedition Tablet',
+      'Irradiated Tablet',
+      'Overseer Tablet',
+      'Ritual Tablet',
+    ],
+    spawnWeights: [
+      { tag: 'tablet', weight: 600 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_2017682521',
+    tradeStatText: '#% increased Pack Size in your Maps',
+    tiers: [
+      { id: 'TabPack1', name: 'Teeming', tierNumber: 1, requiredLevel: 1, values: [{ min: 4, max: 8 }] },
+    ],
+  },
+  {
+    id: 'starter::map.tablet::breach_splinters',
+    group: 'TabletBreachSplinters',
+    categoryId: 'map.tablet',
+    text: '#% increased Quantity of Breach Splinters dropped by Breach Monsters in your Maps',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: ['Breach Tablet'],
+    spawnWeights: [
+      { tag: 'breach_tablet', weight: 600 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_1739365446',
+    tradeStatText: '#% increased Quantity of Breach Splinters dropped by Breach Monsters in your Maps',
+    tiers: [
+      { id: 'TabBreachSplint1', name: 'of the Breach', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 25 }] },
+    ],
+  },
+  {
+    id: 'starter::map.tablet::breach_density',
+    group: 'TabletBreachDensity',
+    categoryId: 'map.tablet',
+    text: 'Breaches in your Maps have #% increased Monster density',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: ['Breach Tablet'],
+    spawnWeights: [
+      { tag: 'breach_tablet', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_2162097452',
+    tradeStatText: 'Breaches in your Maps have #% increased Monster density',
+    tiers: [
+      { id: 'TabBreachDens1', name: 'of the Swarm', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 20 }] },
+    ],
+  },
+  {
+    id: 'starter::map.tablet::ritual_reroll',
+    group: 'TabletRitualReroll',
+    categoryId: 'map.tablet',
+    text: 'Ritual Altars in your Maps allow rerolling Favours an additional time',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: ['Ritual Tablet'],
+    spawnWeights: [
+      { tag: 'ritual_tablet', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_2508044078',
+    tradeStatText: 'Ritual Altars in your Maps allow rerolling Favours an additional time',
+    tiers: [
+      { id: 'TabRitualReroll1', name: 'of Devotion', tierNumber: 1, requiredLevel: 1, values: [{ min: 1, max: 1 }] },
+    ],
+  },
+  {
+    id: 'starter::map.tablet::expedition_logbooks',
+    group: 'TabletExpeditionLogbooks',
+    categoryId: 'map.tablet',
+    text: '#% increased Quantity of Logbooks dropped by Runic Monsters in your Maps',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: ['Expedition Tablet'],
+    spawnWeights: [
+      { tag: 'expedition_tablet', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_1504901386',
+    tradeStatText: '#% increased Quantity of Logbooks dropped by Runic Monsters in your Maps',
+    tiers: [
+      { id: 'TabExpLog1', name: 'of the Runes', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 30 }] },
+    ],
+  },
+  {
+    id: 'starter::map.tablet::delirium_pack_size',
+    group: 'TabletDeliriumPackSize',
+    categoryId: 'map.tablet',
+    text: 'Delirium Monsters in your Maps have #% increased Pack Size',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: ['Delirium Tablet'],
+    spawnWeights: [
+      { tag: 'delirium_tablet', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'explicit.stat_3276224428',
+    tradeStatText: 'Delirium Monsters in your Maps have #% increased Pack Size',
+    tiers: [
+      { id: 'TabDeliPack1', name: 'of Delusion', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 20 }] },
+    ],
+  },
+];
+
+const STARTER_RELIC_MODS: ModDefinition[] = [
+  {
+    id: 'starter::sanctum.relic::honour_resistance',
+    group: 'SanctumHonourResistance',
+    categoryId: 'sanctum.relic',
+    text: '+#% to Honour Resistance',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: [
+      'Urn Relic',
+      'Seal Relic',
+      'Amphora Relic',
+      'Tapestry Relic',
+      'Vase Relic',
+      'Coffer Relic',
+      'Incense Relic',
+    ],
+    spawnWeights: [
+      { tag: 'sanctum_relic', weight: 800 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'sanctum.stat_3096543632',
+    tradeStatText: '+#% to Honour Resistance',
+    tiers: [
+      { id: 'RelicHonRes1', name: 'Enduring', tierNumber: 1, requiredLevel: 60, values: [{ min: 30, max: 40 }] },
+      { id: 'RelicHonRes2', name: 'Steadfast', tierNumber: 2, requiredLevel: 20, values: [{ min: 16, max: 29 }] },
+    ],
+  },
+  {
+    id: 'starter::sanctum.relic::max_honour',
+    group: 'SanctumMaxHonour',
+    categoryId: 'sanctum.relic',
+    text: '#% increased maximum Honour',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: [
+      'Urn Relic',
+      'Seal Relic',
+      'Amphora Relic',
+      'Tapestry Relic',
+      'Vase Relic',
+      'Coffer Relic',
+      'Incense Relic',
+    ],
+    spawnWeights: [
+      { tag: 'sanctum_relic', weight: 800 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'sanctum.stat_290775436',
+    tradeStatText: '#% increased maximum Honour',
+    tiers: [
+      { id: 'RelicMaxHon1', name: 'Noble', tierNumber: 1, requiredLevel: 60, values: [{ min: 25, max: 35 }] },
+      { id: 'RelicMaxHon2', name: 'Proud', tierNumber: 2, requiredLevel: 20, values: [{ min: 12, max: 24 }] },
+    ],
+  },
+  {
+    id: 'starter::sanctum.relic::relic_quantity',
+    group: 'SanctumRelicQuantity',
+    categoryId: 'sanctum.relic',
+    text: '#% increased Quantity of Relics dropped by Monsters',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: ['Urn Relic', 'Seal Relic'],
+    spawnWeights: [
+      { tag: 'small_sanctum_relic', weight: 600 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'sanctum.stat_3255008568',
+    tradeStatText: '#% increased Quantity of Relics dropped by Monsters',
+    tiers: [
+      { id: 'RelicQuant1', name: 'Archaeologist\'s', tierNumber: 1, requiredLevel: 60, values: [{ min: 15, max: 20 }] },
+    ],
+  },
+  {
+    id: 'starter::sanctum.relic::boss_damage',
+    group: 'SanctumBossDamage',
+    categoryId: 'sanctum.relic',
+    text: 'Bosses take #% increased Damage',
+    affixType: 'prefix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: ['Amphora Relic', 'Tapestry Relic'],
+    spawnWeights: [
+      { tag: 'medium_sanctum_relic', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'sanctum.stat_3970123360',
+    tradeStatText: 'Bosses take #% increased Damage',
+    tiers: [
+      { id: 'RelicBoss1', name: 'Vanquisher\'s', tierNumber: 1, requiredLevel: 60, values: [{ min: 15, max: 25 }] },
+    ],
+  },
+  {
+    id: 'starter::sanctum.relic::merchant_choices',
+    group: 'SanctumMerchantChoices',
+    categoryId: 'sanctum.relic',
+    text: 'The Merchant has # additional Choices',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: ['Vase Relic', 'Coffer Relic', 'Incense Relic'],
+    spawnWeights: [
+      { tag: 'large_sanctum_relic', weight: 400 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'sanctum.stat_4057192895',
+    tradeStatText: 'The Merchant has # additional Choices',
+    tiers: [
+      { id: 'RelicMerch1', name: 'of the Bazaar', tierNumber: 1, requiredLevel: 60, values: [{ min: 2, max: 3 }] },
+    ],
+  },
+  {
+    id: 'starter::sanctum.relic::movement_speed',
+    group: 'SanctumMovementSpeed',
+    categoryId: 'sanctum.relic',
+    text: '#% increased Movement Speed',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: [
+      'Urn Relic',
+      'Seal Relic',
+      'Amphora Relic',
+      'Tapestry Relic',
+      'Vase Relic',
+      'Coffer Relic',
+      'Incense Relic',
+    ],
+    spawnWeights: [
+      { tag: 'sanctum_relic', weight: 500 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'sanctum.stat_1583320325',
+    tradeStatText: '#% increased Movement Speed',
+    tiers: [
+      { id: 'RelicMove1', name: 'of the Wind', tierNumber: 1, requiredLevel: 60, values: [{ min: 6, max: 10 }] },
+    ],
+  },
+  {
+    id: 'starter::sanctum.relic::increased_defences',
+    group: 'SanctumDefences',
+    categoryId: 'sanctum.relic',
+    text: '#% increased Defences',
+    affixType: 'suffix',
+    pool: 'base',
+    isRangeMod: false,
+    isLocal: false,
+    eligibleBaseNames: [
+      'Urn Relic',
+      'Seal Relic',
+      'Amphora Relic',
+      'Tapestry Relic',
+      'Vase Relic',
+      'Coffer Relic',
+      'Incense Relic',
+    ],
+    spawnWeights: [
+      { tag: 'sanctum_relic', weight: 600 },
+      { tag: 'default', weight: 0 },
+    ],
+    tradeStatId: 'sanctum.stat_3879011313',
+    tradeStatText: '#% increased Defences',
+    tiers: [
+      { id: 'RelicDef1', name: 'of the Citadel', tierNumber: 1, requiredLevel: 60, values: [{ min: 35, max: 50 }] },
+    ],
+  },
+];
+
 const STARTER_BASES_BY_CATEGORY: Record<string, BaseItemEntry[]> = {
   'armour.gloves': [
     { name: 'Stocky Mitts', dropLevel: 1, defenseSubtype: 'str', sortPower: 22, summary: 'Lvl 1 · 22 AR', requirements: { level: 1 }, defences: { armour: { min: 22, max: 22 } } },
@@ -1530,6 +2152,41 @@ const STARTER_BASES_BY_CATEGORY: Record<string, BaseItemEntry[]> = {
     { name: 'Time-Lost Emerald', dropLevel: 1, sortPower: 0, summary: 'DEX Time-Lost', tags: ['dexjewel', 'radius_jewel', 'jewel', 'default'] },
     { name: 'Time-Lost Ruby', dropLevel: 1, sortPower: 0, summary: 'STR Time-Lost', tags: ['strjewel', 'radius_jewel', 'jewel', 'default'] },
     { name: 'Time-Lost Sapphire', dropLevel: 1, sortPower: 0, summary: 'INT Time-Lost', tags: ['intjewel', 'radius_jewel', 'jewel', 'default'] },
+  ],
+  'flask.charm': [
+    { name: 'Thawing Charm', dropLevel: 12, sortPower: 0, summary: 'Lvl 12 · Charm', tags: ['utility_flask', 'flask', 'default'] },
+    { name: 'Staunching Charm', dropLevel: 12, sortPower: 0, summary: 'Lvl 12 · Charm', tags: ['utility_flask', 'flask', 'default'] },
+    { name: 'Stone Charm', dropLevel: 16, sortPower: 0, summary: 'Lvl 16 · Charm', tags: ['utility_flask', 'flask', 'default'] },
+    { name: 'Golden Charm', dropLevel: 24, sortPower: 0, summary: 'Lvl 24 · Charm', tags: ['utility_flask', 'flask', 'default'] },
+    { name: 'Silver Charm', dropLevel: 24, sortPower: 0, summary: 'Lvl 24 · Charm', tags: ['utility_flask', 'flask', 'default'] },
+    { name: 'Amethyst Charm', dropLevel: 20, sortPower: 0, summary: 'Lvl 20 · Charm', tags: ['utility_flask', 'flask', 'default'] },
+  ],
+  'flask.life': [
+    { name: 'Lesser Life Flask', dropLevel: 1, sortPower: 0, summary: 'Lvl 1 · Life Flask', tags: ['life_flask', 'flask', 'default'] },
+    { name: 'Colossal Life Flask', dropLevel: 40, sortPower: 0, summary: 'Lvl 40 · Life Flask', tags: ['life_flask', 'flask', 'default'] },
+    { name: 'Ultimate Life Flask', dropLevel: 60, sortPower: 0, summary: 'Lvl 60 · Life Flask', tags: ['life_flask', 'flask', 'default'] },
+  ],
+  'flask.mana': [
+    { name: 'Lesser Mana Flask', dropLevel: 1, sortPower: 0, summary: 'Lvl 1 · Mana Flask', tags: ['mana_flask', 'flask', 'default'] },
+    { name: 'Colossal Mana Flask', dropLevel: 40, sortPower: 0, summary: 'Lvl 40 · Mana Flask', tags: ['mana_flask', 'flask', 'default'] },
+    { name: 'Ultimate Mana Flask', dropLevel: 60, sortPower: 0, summary: 'Lvl 60 · Mana Flask', tags: ['mana_flask', 'flask', 'default'] },
+  ],
+  'map.tablet': [
+    { name: 'Breach Tablet', dropLevel: 65, sortPower: 0, summary: 'Breach Tablet', tags: ['breach_tablet', 'tablet', 'default'] },
+    { name: 'Delirium Tablet', dropLevel: 65, sortPower: 0, summary: 'Delirium Tablet', tags: ['delirium_tablet', 'tablet', 'default'] },
+    { name: 'Expedition Tablet', dropLevel: 65, sortPower: 0, summary: 'Expedition Tablet', tags: ['expedition_tablet', 'tablet', 'default'] },
+    { name: 'Irradiated Tablet', dropLevel: 65, sortPower: 0, summary: 'Atlas Tablet', tags: ['precursor_tablet', 'tablet', 'default'] },
+    { name: 'Overseer Tablet', dropLevel: 65, sortPower: 0, summary: 'Boss Tablet', tags: ['boss_tablet', 'tablet', 'default'] },
+    { name: 'Ritual Tablet', dropLevel: 65, sortPower: 0, summary: 'Ritual Tablet', tags: ['ritual_tablet', 'tablet', 'default'] },
+  ],
+  'sanctum.relic': [
+    { name: 'Urn Relic', dropLevel: 1, sortPower: 0, summary: 'Small Relic', tags: ['small_sanctum_relic', 'sanctum_relic', 'default'] },
+    { name: 'Seal Relic', dropLevel: 1, sortPower: 0, summary: 'Small Relic', tags: ['small_sanctum_relic', 'sanctum_relic', 'default'] },
+    { name: 'Amphora Relic', dropLevel: 1, sortPower: 0, summary: 'Medium Relic', tags: ['medium_sanctum_relic', 'sanctum_relic', 'default'] },
+    { name: 'Tapestry Relic', dropLevel: 1, sortPower: 0, summary: 'Medium Relic', tags: ['medium_sanctum_relic', 'sanctum_relic', 'default'] },
+    { name: 'Vase Relic', dropLevel: 1, sortPower: 0, summary: 'Large Relic', tags: ['large_sanctum_relic', 'sanctum_relic', 'default'] },
+    { name: 'Coffer Relic', dropLevel: 1, sortPower: 0, summary: 'Large Relic', tags: ['large_sanctum_relic', 'sanctum_relic', 'default'] },
+    { name: 'Incense Relic', dropLevel: 1, sortPower: 0, summary: 'Large Relic', tags: ['large_sanctum_relic', 'sanctum_relic', 'default'] },
   ],
 };
 
@@ -1635,6 +2292,35 @@ Limited to: 3
 Implicits: 0
 +(4-6)% to all Elemental Resistances per Socketed Grand Spectrum
 ]],
+[[
+Olroth's Resolve
+Ultimate Life Flask
+Implicits: 0
+(100-150)% increased Charges
+Instant Recovery
+Excess Life Recovery added as Guard for 10 seconds
+]],
+[[
+Melting Maelstrom
+Ultimate Mana Flask
+Implicits: 0
+(200-250)% increased Duration
+Effect is not removed when Unreserved Mana is Filled
+]],
+[[
+Arakaali's Gift
+Antidote Charm
+Implicits: 0
+(15-25)% increased Charges gained
+(10-20)% increased Duration
+]],
+[[
+The Last Flame
+Incense Relic
+Implicits: 0
+(15-25)% increased Quantity of Relics dropped by Monsters
+(6-10)% increased Movement Speed
+]],
 `;
 
 export function createStarterDatabase(): ModDatabase {
@@ -1645,6 +2331,11 @@ export function createStarterDatabase(): ModDatabase {
     'accessory.ring',
     'jewel.standard',
     'jewel.timelost',
+    'flask.charm',
+    'flask.life',
+    'flask.mana',
+    'map.tablet',
+    'sanctum.relic',
   ]);
   const categories = POE2_CATEGORIES.filter((c) => starterCategoryIds.has(c.id));
   const starterUniques = parseAllPob2UniquesFiles(
@@ -1664,6 +2355,11 @@ export function createStarterDatabase(): ModDatabase {
       'accessory.ring': STARTER_RING_MODS,
       'jewel.standard': STARTER_JEWEL_MODS,
       'jewel.timelost': STARTER_TIMELOST_JEWEL_MODS,
+      'flask.charm': STARTER_CHARM_MODS,
+      'flask.life': STARTER_LIFE_FLASK_MODS,
+      'flask.mana': STARTER_MANA_FLASK_MODS,
+      'map.tablet': STARTER_TABLET_MODS,
+      'sanctum.relic': STARTER_RELIC_MODS,
     },
     basesByCategory: STARTER_BASES_BY_CATEGORY,
     uniques: starterUniques,

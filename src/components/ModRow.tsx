@@ -96,6 +96,35 @@ function getBaseAffinityBadgeStyle(baseLabel: string): string {
   if (lower.includes('sapphire')) {
     return 'bg-[#111e33] text-[#93c5fd] border-[#1e40af]/75';
   }
+  // Precursor Tablet mechanics
+  if (lower.includes('breach')) {
+    return 'bg-[#261430] text-[#d8b4fe] border-[#6b21a8]/75';
+  }
+  if (lower.includes('delirium')) {
+    return 'bg-[#1d222b] text-[#cbd5e1] border-[#475569]/75';
+  }
+  if (lower.includes('expedition')) {
+    return 'bg-[#11242b] text-[#67e8f9] border-[#0e7490]/75';
+  }
+  if (lower.includes('ritual')) {
+    return 'bg-[#2b1514] text-[#fda4af] border-[#9f1239]/75';
+  }
+  if (lower.includes('abyss')) {
+    return 'bg-[#102619] text-[#86efac] border-[#15803d]/75';
+  }
+  if (lower.includes('overseer') || lower.includes('boss')) {
+    return 'bg-[#2b1d12] text-[#fdba74] border-[#9a3412]/75';
+  }
+  // Trial of the Sekhemas Relic shapes (Small / Medium / Large)
+  if (lower === 'small' || lower === 'urn' || lower === 'seal') {
+    return 'bg-[#132426] text-[#99f6e4] border-[#115e59]/75';
+  }
+  if (lower === 'medium' || lower === 'amphora' || lower === 'tapestry') {
+    return 'bg-[#192033] text-[#a5b4fc] border-[#3730a3]/75';
+  }
+  if (lower === 'large' || lower === 'vase' || lower === 'coffer' || lower === 'incense') {
+    return 'bg-[#292014] text-[#fcd34d] border-[#92400e]/75';
+  }
   return 'bg-[#242014] text-[#fde68a] border-[#78591a]/75';
 }
 

@@ -98,10 +98,12 @@ import {
   buildTradeCategorySlugIndex,
   getCategoryAffixCaps,
   hasBaseTypeTagFiltering,
+  hasCategoryPseudoMods,
   hasCategoryRequirements,
   hasEquipmentSpiritFilter,
   isArmourDefenseCategory,
   isAttackWeaponCategory,
+  isCategoryEligibleForMetaPreset,
   isJewelCategory,
   isSlugInLiveTradeCategories,
   isSocketableCategory,
@@ -4265,8 +4267,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.039 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.039');
+  // 3. APP_VERSION bumped to 1.040 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.040');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5764,7 +5766,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 11);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7734,7 +7736,7 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
 });
 
 test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v7', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 11);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -10813,9 +10815,13 @@ test('v1.026 Native PSEUDO Catalog, Modifier-Count Option A Scoring, Automatic I
     });
     assert.equal(pseudos.some((m) => (m.pseudoKind as string) === 'total_spirit'), false, `${cat.id} must not emit total_spirit`);
     assert.equal(pseudos.some((m) => (m.pseudoKind as string) === 'total_all_res'), false, `${cat.id} must not emit total_all_res`);
-    // Every category emits all 6 modifier-count pseudos
-    for (const countKind of MODIFIER_COUNT_PSEUDO_KINDS) {
-      assert.equal(pseudos.some((m) => m.pseudoKind === countKind), true, `${cat.id} must emit ${countKind}`);
+    // Every pseudo-enabled category emits all 6 modifier-count pseudos; Flasks/Charms/Tablets/Relics emit 0 pseudos
+    if (hasCategoryPseudoMods(cat)) {
+      for (const countKind of MODIFIER_COUNT_PSEUDO_KINDS) {
+        assert.equal(pseudos.some((m) => m.pseudoKind === countKind), true, `${cat.id} must emit ${countKind}`);
+      }
+    } else {
+      assert.equal(pseudos.length, 0, `${cat.id} must emit 0 pseudos`);
     }
   }
 
@@ -11177,8 +11183,8 @@ test('v1.027 Dynamic Category Discovery (Traps & Patch 1.0 Classes), Live Trade 
   assert.equal(isExcludedNonEquippableItemClass('SoulCore'), true);
   assert.equal(isExcludedNonEquippableItemClass('Rune'), true);
   assert.equal(isExcludedNonEquippableItemClass('QuestItem'), true);
-  assert.equal(isExcludedNonEquippableItemClass('LifeFlask'), true);
-  assert.equal(isExcludedNonEquippableItemClass('Charm'), true);
+  assert.equal(isExcludedNonEquippableItemClass('LifeFlask'), false);
+  assert.equal(isExcludedNonEquippableItemClass('Charm'), false);
   assert.equal(isExcludedNonEquippableItemClass('Jewel'), false);
   assert.equal(isExcludedNonEquippableItemClass('AbyssJewel'), true);
   assert.equal(isExcludedNonEquippableItemClass('Hidden Item'), true);
@@ -11266,10 +11272,12 @@ test('v1.027 Dynamic Category Discovery (Traps & Patch 1.0 Classes), Live Trade 
   assert.equal(hasEquipmentSpiritFilter(trapCat!), true);
   assert.equal(getHolisticKind(trapCat!), null);
 
-  // Verify clutter classes were NOT discovered
+  // Verify clutter classes were NOT dynamically discovered (built-in `map.tablet` is expected)
   assert.equal(
     discovered.categories.some(
-      (c) => /currency|map|waystone/i.test(c.id) || /currency|map|waystone/i.test(c.itemClass ?? '')
+      (c) =>
+        c.isDynamic &&
+        (/currency|map|waystone/i.test(c.id) || /currency|map|waystone/i.test(c.itemClass ?? ''))
     ),
     false
   );
@@ -12201,7 +12209,7 @@ test('v1.028 Deep Math Edge-Case Safety (tierEstimator, holisticEngine, weightCa
 });
 
 test('v1.029 RePoE Patch 1.0 mods.min.json pre-rendered text recovery & per_minute scaling when stat_translations English is empty', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 11);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
 
   // 1. Direct parseRepoeModText unit cases
   const fireRes = parseRepoeModText('+(6-10)% to [Resistances|Fire Resistance]', [
@@ -15602,8 +15610,8 @@ test('v1.038 Holistic overlay emission across ALL modes (single/dual defence & w
 });
 
 test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affix caps, base-type tag filtering, global vs (Local) stat audit, Trade payload, clipboard, uniques & overlay', () => {
-  assert.equal(APP_VERSION, '1.039');
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 11);
+  assert.equal(APP_VERSION, '1.040');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
 
   // 1. Category registry & dynamic affix caps
   const jewelCat = POE2_CATEGORIES.find((c) => c.id === 'jewel.standard');
@@ -16206,6 +16214,574 @@ test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affi
   assert.ok(overlayScript.includes('ew-overlay-fallback-bar'));
   assert.doesNotThrow(() => new Function(overlayScript));
 });
+
+test('v1.040: Charm, Life Flask, Mana Flask, Precursor Tablet & Relic — caps, RePoE, Sanctum stats, base-tag filtering, clipboard, uniques & Meta-Preset isolation', () => {
+  assert.equal(APP_VERSION, '1.040');
+
+  // 1. Category registry, dynamic affix caps, Trade slugs, requirements/sockets/pseudos/Meta isolation
+  const charmCat = POE2_CATEGORIES.find((c) => c.id === 'flask.charm')!;
+  const lifeFlaskCat = POE2_CATEGORIES.find((c) => c.id === 'flask.life')!;
+  const manaFlaskCat = POE2_CATEGORIES.find((c) => c.id === 'flask.mana')!;
+  const tabletCat = POE2_CATEGORIES.find((c) => c.id === 'map.tablet')!;
+  const relicCat = POE2_CATEGORIES.find((c) => c.id === 'sanctum.relic')!;
+
+  assert.ok(charmCat && lifeFlaskCat && manaFlaskCat && tabletCat && relicCat);
+  assert.equal(charmCat.group, 'flask');
+  assert.equal(lifeFlaskCat.group, 'flask');
+  assert.equal(manaFlaskCat.group, 'flask');
+  assert.equal(tabletCat.group, 'endgame');
+  assert.equal(relicCat.group, 'endgame');
+
+  assert.deepEqual(getCategoryAffixCaps(charmCat), { maxPrefixes: 1, maxSuffixes: 1, maxExplicitMods: 2 });
+  assert.deepEqual(getCategoryAffixCaps(lifeFlaskCat), { maxPrefixes: 1, maxSuffixes: 1, maxExplicitMods: 2 });
+  assert.deepEqual(getCategoryAffixCaps(manaFlaskCat), { maxPrefixes: 1, maxSuffixes: 1, maxExplicitMods: 2 });
+  assert.deepEqual(getCategoryAffixCaps(relicCat), { maxPrefixes: 1, maxSuffixes: 1, maxExplicitMods: 2 });
+  assert.deepEqual(getCategoryAffixCaps(tabletCat), { maxPrefixes: 2, maxSuffixes: 2, maxExplicitMods: 4 });
+
+  for (const cat of [charmCat, lifeFlaskCat, manaFlaskCat, tabletCat, relicCat]) {
+    assert.equal(hasBaseTypeTagFiltering(cat), true, `${cat.id} should enable base-tag filtering`);
+    assert.equal(hasCategoryRequirements(cat), false, `${cat.id} should hide Requirements (Max)`);
+    assert.equal(isSocketableCategory(cat), false, `${cat.id} should not be socketable`);
+    assert.equal(hasCategoryPseudoMods(cat), false, `${cat.id} should disable PSEUDO MODS & Resist Tuner`);
+    assert.equal(isCategoryEligibleForMetaPreset(cat), false, `${cat.id} must be excluded from Meta-Preset`);
+    assert.equal(isArmourDefenseCategory(cat), false);
+    assert.equal(isAttackWeaponCategory(cat), false);
+  }
+
+  assert.equal(resolveTradeCategorySlug(charmCat, []), 'flask.charm');
+  assert.equal(resolveTradeCategorySlug(lifeFlaskCat, []), 'flask.life');
+  assert.equal(resolveTradeCategorySlug(manaFlaskCat, []), 'flask.mana');
+  assert.equal(resolveTradeCategorySlug(tabletCat, []), 'map.tablet');
+  assert.equal(resolveTradeCategorySlug(relicCat, []), 'sanctum.relic');
+
+  // 2. Dynamic Top-N Theoretical Max strictly enforces 1 Pre + 1 Suf (2-mod) and 2 Pre + 2 Suf (4-mod)
+  const threeCharmPrefixes = [
+    { multiplier: 1.0, affixType: 'prefix' as const },
+    { multiplier: 1.0, affixType: 'prefix' as const },
+    { multiplier: 1.0, affixType: 'prefix' as const },
+  ];
+  assert.equal(
+    calculateWeightedSumThreshold(
+      [1.0, 1.0, 1.0],
+      { targetMatchedMods: 2, targetPerfectionPct: 80, manualMinOverride: '', isMinCleared: false },
+      {
+        maxPrefixes: 1,
+        maxSuffixes: 1,
+        maxExplicitMods: 2,
+        weightedItems: threeCharmPrefixes,
+      }
+    ).maxScoreN,
+    100
+  );
+  const onePreOneSuf = [
+    { multiplier: 1.0, affixType: 'prefix' as const },
+    { multiplier: 1.0, affixType: 'suffix' as const },
+  ];
+  assert.equal(
+    calculateWeightedSumThreshold(
+      [1.0, 1.0],
+      { targetMatchedMods: 2, targetPerfectionPct: 80, manualMinOverride: '', isMinCleared: false },
+      {
+        maxPrefixes: 1,
+        maxSuffixes: 1,
+        maxExplicitMods: 2,
+        weightedItems: onePreOneSuf,
+      }
+    ).maxScoreN,
+    200
+  );
+  const threePreOneSufTablet = [
+    { multiplier: 1.0, affixType: 'prefix' as const },
+    { multiplier: 1.0, affixType: 'prefix' as const },
+    { multiplier: 1.0, affixType: 'prefix' as const },
+    { multiplier: 1.0, affixType: 'suffix' as const },
+  ];
+  assert.equal(
+    calculateWeightedSumThreshold(
+      [1.0, 1.0, 1.0, 1.0],
+      { targetMatchedMods: 4, targetPerfectionPct: 80, manualMinOverride: '', isMinCleared: false },
+      {
+        maxPrefixes: 2,
+        maxSuffixes: 2,
+        maxExplicitMods: 4,
+        weightedItems: threePreOneSufTablet,
+      }
+    ).maxScoreN,
+    300
+  );
+
+  // 3. RePoE ingestion: 5 categories, Anemic Flask excluded, Tablet Breach/Ritual mods stay in `base`,
+  //    and Relic `#% increased Movement Speed` maps to `sanctum.stat_*` (NEVER `explicit.stat_*`)
+  const synthBaseItems = {
+    'Metadata/Items/Flasks/CharmThawing': {
+      name: 'Thawing Charm',
+      item_class: 'UtilityFlask',
+      domain: 'flask',
+      release_state: 'released',
+      drop_level: 12,
+      tags: ['utility_flask', 'flask', 'default'],
+    },
+    'Metadata/Items/Flasks/LifeUltimate': {
+      name: 'Ultimate Life Flask',
+      item_class: 'LifeFlask',
+      domain: 'flask',
+      release_state: 'released',
+      drop_level: 60,
+      tags: ['life_flask', 'flask', 'default'],
+    },
+    'Metadata/Items/Flasks/ManaUltimate': {
+      name: 'Ultimate Mana Flask',
+      item_class: 'ManaFlask',
+      domain: 'flask',
+      release_state: 'released',
+      drop_level: 60,
+      tags: ['mana_flask', 'flask', 'default'],
+    },
+    'Metadata/Items/Flasks/ManaAnemic': {
+      name: 'Anemic Flask',
+      item_class: 'ManaFlask',
+      domain: 'flask',
+      release_state: 'released',
+      drop_level: 60,
+      tags: ['mana_flask', 'flask', 'default'],
+    },
+    'Metadata/Items/TowerAugmentations/BreachTablet': {
+      name: 'Breach Tablet',
+      item_class: 'TowerAugmentation',
+      domain: 'tablet',
+      release_state: 'released',
+      drop_level: 65,
+      tags: ['breach_tablet', 'tablet', 'default'],
+    },
+    'Metadata/Items/TowerAugmentations/RitualTablet': {
+      name: 'Ritual Tablet',
+      item_class: 'TowerAugmentation',
+      domain: 'tablet',
+      release_state: 'released',
+      drop_level: 65,
+      tags: ['ritual_tablet', 'tablet', 'default'],
+    },
+    'Metadata/Items/Relics/UrnRelic': {
+      name: 'Urn Relic',
+      item_class: 'Relic',
+      domain: 'sanctum_relic',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['small_sanctum_relic', 'sanctum_relic', 'default'],
+    },
+    'Metadata/Items/Relics/VaseRelic': {
+      name: 'Vase Relic',
+      item_class: 'Relic',
+      domain: 'sanctum_relic',
+      release_state: 'released',
+      drop_level: 1,
+      tags: ['large_sanctum_relic', 'sanctum_relic', 'default'],
+    },
+  };
+
+  const synthMods = {
+    CharmCharges1: {
+      domain: 'flask',
+      generation_type: 'prefix',
+      groups: ['FlaskIncreasedCharges'],
+      name: 'Ample',
+      required_level: 50,
+      spawn_weights: [
+        { tag: 'utility_flask', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'local_flask_charges_max_+%', min: 35, max: 50 }],
+    },
+    LifeFlaskInstant1: {
+      domain: 'flask',
+      generation_type: 'prefix',
+      groups: ['FlaskInstantRecovery'],
+      name: 'Seething',
+      required_level: 50,
+      spawn_weights: [
+        { tag: 'life_flask', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'local_flask_instant_recovery_%', min: 50, max: 65 }],
+    },
+    ManaFlaskGain1: {
+      domain: 'flask',
+      generation_type: 'suffix',
+      groups: ['FlaskChargesGained'],
+      name: 'of the Font',
+      required_level: 50,
+      spawn_weights: [
+        { tag: 'mana_flask', weight: 1000 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'local_flask_charges_gained_+%', min: 30, max: 40 }],
+    },
+    TabletBreachDensity1: {
+      domain: 'tablet',
+      generation_type: 'suffix',
+      groups: ['BreachTabletMonsterDensity'],
+      name: 'of the Swarm',
+      required_level: 1,
+      spawn_weights: [
+        { tag: 'breach_tablet', weight: 800 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'map_breach_density_+%', min: 10, max: 20 }],
+    },
+    TabletRitualReroll1: {
+      domain: 'tablet',
+      generation_type: 'suffix',
+      groups: ['RitualTabletReroll'],
+      name: 'of Devotion',
+      required_level: 1,
+      spawn_weights: [
+        { tag: 'ritual_tablet', weight: 800 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'map_ritual_reroll_count', min: 1, max: 1 }],
+    },
+    RelicMoveSpeed1: {
+      domain: 'sanctum_relic',
+      generation_type: 'suffix',
+      groups: ['RelicMovementSpeed'],
+      name: 'of the Wind',
+      required_level: 1,
+      spawn_weights: [
+        { tag: 'sanctum_relic', weight: 600 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'sanctum_movement_velocity_+%', min: 6, max: 10 }],
+    },
+    RelicMerchantChoices1: {
+      domain: 'sanctum_relic',
+      generation_type: 'suffix',
+      groups: ['RelicMerchantChoices'],
+      name: 'of the Bazaar',
+      required_level: 1,
+      spawn_weights: [
+        { tag: 'large_sanctum_relic', weight: 500 },
+        { tag: 'default', weight: 0 },
+      ],
+      stats: [{ id: 'sanctum_merchant_extra_choices', min: 2, max: 3 }],
+    },
+  };
+
+  const synthStatTranslations = [
+    {
+      ids: ['local_flask_charges_max_+%'],
+      English: [{ condition: [{}], format: ['#%'], string: '{0} increased Charges' }],
+    },
+    {
+      ids: ['local_flask_instant_recovery_%'],
+      English: [{ condition: [{}], format: ['#%'], string: '{0} of Recovery applied Instantly' }],
+    },
+    {
+      ids: ['local_flask_charges_gained_+%'],
+      English: [{ condition: [{}], format: ['#%'], string: '{0} increased Charges gained' }],
+    },
+    {
+      ids: ['map_breach_density_+%'],
+      English: [{ condition: [{}], format: ['#%'], string: 'Breaches in your Maps have {0} increased Monster density' }],
+    },
+    {
+      ids: ['map_ritual_reroll_count'],
+      English: [{ condition: [{}], format: ['#'], string: 'Ritual Altars in your Maps allow rerolling Favours an additional time' }],
+    },
+    {
+      ids: ['sanctum_movement_velocity_+%'],
+      English: [{ condition: [{}], format: ['#%'], string: '{0} increased Movement Speed' }],
+    },
+    {
+      ids: ['sanctum_merchant_extra_choices'],
+      English: [{ condition: [{}], format: ['#'], string: 'The Merchant has {0} additional Choices' }],
+    },
+  ];
+
+  const synthTradeStats: TradeStatEntry[] = [
+    { id: 'explicit.stat_1423639565', text: '#% increased Charges', type: 'explicit' },
+    { id: 'explicit.stat_3196823591', text: '#% of Recovery applied Instantly', type: 'explicit' },
+    { id: 'explicit.stat_1676060246', text: '#% increased Charges gained', type: 'explicit' },
+    { id: 'explicit.stat_2162097452', text: 'Breaches in your Maps have #% increased Monster density', type: 'explicit' },
+    { id: 'explicit.stat_2508044078', text: 'Ritual Altars in your Maps allow rerolling Favours an additional time', type: 'explicit' },
+    // Intentionally include BOTH explicit & sanctum Movement Speed to prove Relic resolves strictly to sanctum.*!
+    { id: 'explicit.stat_2250533757', text: '#% increased Movement Speed', type: 'explicit' },
+    { id: 'sanctum.stat_1583320325', text: '#% increased Movement Speed', type: 'sanctum' },
+    { id: 'sanctum.stat_4057192895', text: 'The Merchant has # additional Choices', type: 'sanctum' },
+  ];
+
+  const parsedDb = parseRepoeToDatabase({
+    baseItems: synthBaseItems,
+    mods: synthMods,
+    tradeStats: synthTradeStats,
+    statTranslations: synthStatTranslations,
+    manualMappings: {},
+    repoeBaseUrl: 'https://repoe-fork.github.io/poe2/',
+    tradeStatsSource: 'test',
+  });
+
+  // Anemic Flask excluded from Mana Flask bases
+  const manaBases = (parsedDb.basesByCategory?.['flask.mana'] ?? []).map((b) => b.name);
+  assert.equal(manaBases.includes('Ultimate Mana Flask'), true);
+  assert.equal(manaBases.includes('Anemic Flask'), false);
+
+  // Breach & Ritual tablet mods remain in `pool: 'base'` and filter cleanly by Base Type
+  const tabletMods = parsedDb.modsByCategory['map.tablet'] ?? [];
+  const breachMod = tabletMods.find((m) => m.text.includes('Monster density'));
+  const ritualMod = tabletMods.find((m) => m.text.includes('rerolling Favours'));
+  assert.ok(breachMod && ritualMod);
+  assert.equal(breachMod!.pool, 'base');
+  assert.equal(ritualMod!.pool, 'base');
+  const tabletBases = parsedDb.basesByCategory?.['map.tablet'] ?? [];
+  assert.equal(isModEligibleForBaseType(breachMod!, 'Breach Tablet', tabletBases), true);
+  assert.equal(isModEligibleForBaseType(breachMod!, 'Ritual Tablet', tabletBases), false);
+  assert.equal(isModEligibleForBaseType(ritualMod!, 'Ritual Tablet', tabletBases), true);
+  assert.deepEqual(getModBaseAffinityBadges(breachMod!, tabletBases), ['Breach']);
+  assert.deepEqual(getModBaseAffinityBadges(ritualMod!, tabletBases), ['Ritual']);
+
+  // Relic Movement Speed resolves strictly to `sanctum.stat_1583320325`, NOT `explicit.stat_2250533757`
+  const relicMods = parsedDb.modsByCategory['sanctum.relic'] ?? [];
+  const relicMoveMod = relicMods.find((m) => m.text === '#% increased Movement Speed');
+  const relicMerchMod = relicMods.find((m) => m.text.includes('Merchant'));
+  assert.ok(relicMoveMod && relicMerchMod);
+  assert.equal(relicMoveMod!.tradeStatId, 'sanctum.stat_1583320325');
+  assert.equal(relicMerchMod!.tradeStatId, 'sanctum.stat_4057192895');
+  const relicBases = parsedDb.basesByCategory?.['sanctum.relic'] ?? [];
+  assert.equal(isModEligibleForBaseType(relicMerchMod!, 'Urn Relic', relicBases), false);
+  assert.equal(isModEligibleForBaseType(relicMerchMod!, 'Vase Relic', relicBases), true);
+  assert.deepEqual(getModBaseAffinityBadges(relicMerchMod!, relicBases), ['Vase']);
+  assert.deepEqual(getModBaseAffinityBadges(relicMoveMod!, relicBases), []); // rolls on ALL relic shapes
+
+  // 4. PSEUDO MODS disabled cleanly for all 5 categories
+  const starterDb = createStarterDatabase();
+  const statIndex = getOrBuildStatLookupIndex(starterDb.tradeStats);
+  for (const catId of ['flask.charm', 'flask.life', 'flask.mana', 'map.tablet', 'sanctum.relic']) {
+    const pseudos = buildAllPseudoMods({
+      categoryId: catId,
+      categoryMods: starterDb.modsByCategory[catId] ?? [],
+      categoryBaseItems: starterDb.basesByCategory?.[catId] ?? [],
+      maxIlvl: 82,
+      tradeStats: starterDb.tradeStats,
+      statIndex,
+    });
+    assert.equal(pseudos.length, 0, `${catId} should produce 0 pseudo mods`);
+  }
+
+  // 5. Trade Payload & #ew=... Overlay Context for Relic & Tablet
+  const starterRelicMove = starterDb.modsByCategory['sanctum.relic'].find((m) =>
+    m.text.includes('Movement Speed')
+  )!;
+  const relicPayload = buildTradePayload({
+    category: relicCat,
+    baseType: 'Vase Relic',
+    weightedFilters: [{ statId: starterRelicMove.tradeStatId!, weight: 10.0 }],
+    minWeightSum: 80,
+    filters: {
+      ...DEFAULT_QUICK_FILTERS,
+      maxReqLvl: '70',
+      minSockets: '2',
+      minArmour: '500',
+    },
+    emptyPrefixStatId: starterDb.emptyPrefixStatId,
+    emptySuffixStatId: starterDb.emptySuffixStatId,
+  });
+  assert.equal(relicPayload.query.filters.type_filters.filters.category?.option, 'sanctum.relic');
+  assert.equal(relicPayload.query.type, 'Vase Relic');
+  assert.equal(relicPayload.query.filters.req_filters, undefined);
+  assert.equal(relicPayload.query.filters.equipment_filters, undefined);
+  assert.equal(relicPayload.query.stats[0].filters[0].id, 'sanctum.stat_1583320325');
+
+  const relicOverlay = buildTradeOverlayContext({
+    mode: 'rare',
+    label: 'Vase Relic',
+    weightedMax: 200,
+    holisticResult: null,
+  });
+  assert.ok(relicOverlay);
+  assert.equal(relicOverlay!.wMax, 200);
+  assert.equal(relicOverlay!.hm, undefined);
+
+  // 6. Clipboard parsing + Load Plan + Pin as Equipped for Relic, Tablet (including legacy Precursor Tablet), and Charm
+  const pastedRelic = [
+    'Item Class: Relics',
+    'Rarity: Magic',
+    'Enduring Vase Relic of the Bazaar',
+    '--------',
+    'Item Level: 80',
+    '--------',
+    '+36% to Honour Resistance',
+    'The Merchant has 3 additional Choices',
+    '--------',
+    'Place this item on the Relic Altar at the start of the Trial of the Sekhemas',
+  ].join('\n');
+
+  const parsedRelic = parsePoe2ItemText(pastedRelic, starterDb, []);
+  assert.equal(parsedRelic.isValid, true);
+  assert.equal(parsedRelic.categoryId, 'sanctum.relic');
+  assert.equal(parsedRelic.baseType, 'Vase Relic');
+  assert.equal(parsedRelic.matchedMods.length, 2);
+  assert.equal(parsedRelic.ignoredLines.filter((l) => l.reason === 'unmatched').length, 0);
+
+  const relicLoadPlan = buildItemLoadPlan({
+    parsed: parsedRelic,
+    fallbackCategoryId: 'armour.gloves',
+    fallbackDefenseSubtype: 'all',
+    database: starterDb,
+    customMods: [],
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    currentThresholdSettings: {
+      targetMatchedMods: 6,
+      targetPerfectionPct: 80,
+      manualMinOverride: '',
+      isMinCleared: false,
+    },
+    options: {
+      groupResistancesIntoPseudo: true,
+      setBaseType: true,
+      includeMinSockets: false,
+      upgradeMode: 'auto',
+    },
+  });
+  assert.equal(relicLoadPlan.targetCategoryId, 'sanctum.relic');
+  assert.equal(relicLoadPlan.targetBaseType, 'Vase Relic');
+  assert.equal(relicLoadPlan.targetN, 2);
+  assert.equal(relicLoadPlan.topNMax, 200);
+  assert.equal(relicLoadPlan.holisticPlan.supported, false);
+
+  const pastedTablet = [
+    'Item Class: Tablets',
+    'Rarity: Rare',
+    'Fated Glyph',
+    'Breach Precursor Tablet',
+    '--------',
+    'Uses Remaining: 10',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '8% increased Quantity of Items found in your Maps',
+    '20% increased Quantity of Breach Splinters dropped by Breach Monsters in your Maps',
+    '--------',
+    'Can be used in a personal Map Device to add modifiers to a Map.',
+  ].join('\n');
+  const parsedTablet = parsePoe2ItemText(pastedTablet, starterDb, []);
+  assert.equal(parsedTablet.isValid, true);
+  assert.equal(parsedTablet.categoryId, 'map.tablet');
+  assert.equal(parsedTablet.baseType, 'Breach Tablet');
+  assert.equal(parsedTablet.matchedMods.length, 2);
+  assert.equal(parsedTablet.ignoredLines.filter((l) => l.reason === 'unmatched').length, 0);
+
+  const pastedCharm = [
+    'Item Class: Charms',
+    'Rarity: Magic',
+    'Ample Thawing Charm of Persistence',
+    '--------',
+    'Lasts 3.00 Seconds',
+    'Consumes 40 of 80 Charges on use',
+    'Currently has 80 Charges',
+    'Used when you become Frozen',
+    '--------',
+    'Item Level: 75',
+    '--------',
+    '45% increased Charges',
+    '30% increased Duration',
+    '--------',
+    'Can only hold charges while in belt. Refill at Wells or by killing monsters.',
+  ].join('\n');
+  const parsedCharm = parsePoe2ItemText(pastedCharm, starterDb, []);
+  assert.equal(parsedCharm.isValid, true);
+  assert.equal(parsedCharm.categoryId, 'flask.charm');
+  assert.equal(parsedCharm.baseType, 'Thawing Charm');
+  assert.equal(parsedCharm.matchedMods.length, 2);
+  assert.equal(parsedCharm.ignoredLines.filter((l) => l.reason === 'unmatched').length, 0);
+
+  // 7. Starter Uniques & Unique Relic `sanctum.*` Trade Stat resolution
+  const olroth = (starterDb.uniques ?? []).find((u) => u.name === "Olroth's Resolve");
+  const maelstrom = (starterDb.uniques ?? []).find((u) => u.name === 'Melting Maelstrom');
+  const arakaali = (starterDb.uniques ?? []).find((u) => u.name === "Arakaali's Gift");
+  const lastFlame = (starterDb.uniques ?? []).find((u) => u.name === 'The Last Flame');
+  assert.ok(olroth && maelstrom && arakaali && lastFlame);
+  assert.equal(olroth!.categoryId, 'flask.life');
+  assert.equal(maelstrom!.categoryId, 'flask.mana');
+  assert.equal(arakaali!.categoryId, 'flask.charm');
+  assert.equal(lastFlame!.categoryId, 'sanctum.relic');
+
+  const lastFlameMoveLine = getActiveUniqueLines(lastFlame!, 1).rollableExplicits.find((l) =>
+    l.normalizedTemplate.includes('Movement Speed')
+  )!;
+  assert.ok(lastFlameMoveLine);
+  const resolvedUniqueRelicMove = resolveUniqueStatTradeId(
+    lastFlameMoveLine,
+    'sanctum.relic',
+    new Map(),
+    statIndex,
+    {}
+  );
+  assert.equal(resolvedUniqueRelicMove.statId, 'sanctum.stat_1583320325');
+
+  // 8. Meta-Preset Isolation — 5 new categories are strictly excluded everywhere in Meta-Preset
+  const pollutedMeta = normalizeSavedMetaConfig({
+    gearScopeCategories: [
+      'armour.gloves',
+      'flask.charm',
+      'flask.life',
+      'flask.mana',
+      'map.tablet',
+      'sanctum.relic',
+    ],
+    defenseBases: ['str'],
+    maxIlvl: 82,
+    autoHolisticArmour: 'off',
+    autoHolisticWeapon: 'off',
+    selectedMods: [],
+  })!;
+  assert.deepEqual(pollutedMeta.gearScopeCategories, ['armour.gloves']);
+
+  const metaPool = aggregateMetaModPool({
+    gearScopeCategories: ['armour.gloves', 'flask.charm', 'map.tablet', 'sanctum.relic'],
+    defenseBases: ['str'],
+    maxIlvl: 82,
+    database: starterDb,
+    customMods: [],
+    essenceExclusiveOnly: false,
+  });
+  assert.equal(metaPool.slotKeysByCategory.has('armour.gloves'), true);
+  assert.equal(metaPool.slotKeysByCategory.has('flask.charm'), false);
+  assert.equal(metaPool.slotKeysByCategory.has('map.tablet'), false);
+  assert.equal(metaPool.slotKeysByCategory.has('sanctum.relic'), false);
+
+  // 9. Legacy preset hydration aliases (`other.charm` / `other.tablet` / `other.relic`)
+  for (const [legacyId, expectedId] of [
+    ['other.charm', 'flask.charm'],
+    ['other.tablet', 'map.tablet'],
+    ['other.relic', 'sanctum.relic'],
+  ] as const) {
+    const hyd = hydrateRarePresetAgainstDb({
+      presetName: `Legacy ${legacyId}`,
+      categoryId: legacyId,
+      defenseSubtype: 'all',
+      baseType: '',
+      maxIlvl: 82,
+      selectedMods: [],
+      database: starterDb,
+      customMods: [],
+    });
+    assert.equal(hyd.categoryId, expectedId);
+  }
+
+  // 10. Single-line Precursor Tablet mod with hidden companion sentinel stat does NOT mark isHybrid or emit `/ 0`
+  const tabletSingleLine = parseRepoeModText(
+    '(30-60)% increased Quantity of Hiveblood found in Map',
+    [
+      { id: 'map_breach_hiveblood_quantity_+%', min: 30, max: 60 },
+      { id: 'map_tower_tablet_internal_sentinel', min: 0, max: 0 },
+    ]
+  );
+  assert.ok(tabletSingleLine);
+  assert.equal(tabletSingleLine.isHybrid, false);
+  assert.equal(tabletSingleLine.isRangeMod, false);
+  assert.deepEqual(tabletSingleLine.values, [{ min: 30, max: 60 }]);
+});
+
 
 
 

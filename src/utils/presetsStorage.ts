@@ -29,7 +29,7 @@ import {
   isPoisonedPoe1LeagueName,
   pickDefaultLeague,
 } from './leagues';
-import { POE2_CATEGORIES } from '../data/categories';
+import { POE2_CATEGORIES, isCategoryEligibleForMetaPreset } from '../data/categories';
 import { normalizeHolisticTarget } from './holisticEngine';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import { normalizeParetoSweepState } from './paretoSweepEngine';
@@ -357,7 +357,13 @@ export function normalizeSavedMetaConfig(
           raw.gearScopeCategories
             .filter((id): id is string => typeof id === 'string')
             .map((id) => id.trim())
-            .filter((id) => id.length > 0 && id.length <= 64 && VALID_CATEGORY_ID_RE.test(id))
+            .filter(
+              (id) =>
+                id.length > 0 &&
+                id.length <= 64 &&
+                VALID_CATEGORY_ID_RE.test(id) &&
+                isCategoryEligibleForMetaPreset(id)
+            )
         )
       )
     : [...DEFAULT_META_SCOPE_LIST];

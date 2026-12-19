@@ -1,4 +1,12 @@
-export type ItemCategoryGroup = 'armour' | 'offhand' | 'jewellery' | 'jewel' | 'weapon' | 'other';
+export type ItemCategoryGroup =
+  | 'armour'
+  | 'offhand'
+  | 'jewellery'
+  | 'jewel'
+  | 'flask'
+  | 'endgame'
+  | 'weapon'
+  | 'other';
 
 export type DefenseSubtype =
   | 'all'
@@ -32,16 +40,20 @@ export interface ItemCategoryMeta {
   hasSpirit?: boolean;
   /** Auto-derived from indexed base items: true if equipment supports augmentable sockets */
   hasSockets?: boolean;
-  /** Whether this category has character level / attribute requirements (`req_filters`) — false for Jewels */
+  /** Whether this category has character level / attribute requirements (`req_filters`) — false for Jewels, Flasks, Charms, Tablets & Relics */
   hasRequirements?: boolean;
-  /** Maximum explicit prefixes allowed on a Rare item in this category (default 3; 2 for Jewels) */
+  /** Maximum explicit prefixes allowed on a Rare/Magic item in this category (default 3; 2 for Jewels & Tablets; 1 for Charms, Flasks & Relics) */
   maxPrefixes?: number;
-  /** Maximum explicit suffixes allowed on a Rare item in this category (default 3; 2 for Jewels) */
+  /** Maximum explicit suffixes allowed on a Rare/Magic item in this category (default 3; 2 for Jewels & Tablets; 1 for Charms, Flasks & Relics) */
   maxSuffixes?: number;
-  /** Maximum total explicit modifiers allowed on a Rare item in this category (default 6; 4 for Jewels) */
+  /** Maximum total explicit modifiers allowed on a Rare/Magic item in this category (default 6; 4 for Jewels & Tablets; 2 for Charms, Flasks & Relics) */
   maxExplicitMods?: number;
-  /** Whether selecting a specific Base Type strictly filters the mod pool using RePoE base tags (true for Jewels) */
+  /** Whether selecting a specific Base Type strictly filters the mod pool using RePoE base tags */
   hasBaseTypeTagFiltering?: boolean;
+  /** Whether this category supports gear-style PSEUDO MODS (false for Flasks, Charms, Tablets & Relics) */
+  hasPseudoMods?: boolean;
+  /** Whether this category is excluded from Meta-Preset Build Gear Scope (true for Flasks, Charms, Tablets & Relics) */
+  excludeFromMetaPreset?: boolean;
   /** True when dynamically discovered from RePoE base_items.min.json rather than built-in static catalog */
   isDynamic?: boolean;
 }

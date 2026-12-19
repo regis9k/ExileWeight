@@ -64,17 +64,41 @@ export function isModEligibleForBaseType(
   return true;
 }
 
-const JEWEL_AFFINITY_SORT_ORDER: Record<string, number> = {
+const BASE_AFFINITY_SORT_ORDER: Record<string, number> = {
+  // Jewels
   ruby: 1,
   emerald: 2,
   sapphire: 3,
   diamond: 4,
+  // Relics (Small -> Medium -> Large)
+  urn: 10,
+  seal: 11,
+  amphora: 12,
+  tapestry: 13,
+  vase: 14,
+  coffer: 15,
+  incense: 16,
+  // Precursor Tablets
+  irradiated: 20,
+  breach: 21,
+  delirium: 22,
+  expedition: 23,
+  ritual: 24,
+  overseer: 25,
+  abyss: 26,
+  temple: 27,
 };
 
 function shortenBaseAffinityLabel(baseName: string): string {
   const trimmed = baseName.trim();
-  const withoutTimeLost = trimmed.replace(/^Time[-\s]?Lost\s+/i, '').trim();
-  return withoutTimeLost || trimmed;
+  const shortened = trimmed
+    .replace(/^Time[-\s]?Lost\s+/i, '')
+    .replace(/\s+Precursor\s+Tablet$/i, '')
+    .replace(/\s+Tablet$/i, '')
+    .replace(/\s+Relic$/i, '')
+    .replace(/\s+Charm$/i, '')
+    .trim();
+  return shortened || trimmed;
 }
 
 /**
@@ -109,10 +133,42 @@ export function getModBaseAffinityBadges(
     return [];
   }
 
+  // For Trial of the Sekhemas Relics, collapse exact multi-base size-tier subsets
+  // (Small = Urn/Seal, Medium = Amphora/Tapestry, Large = Vase/Coffer/Incense)
+  // into crisp `Small` / `Medium` / `Large` badges instead of 4–5 individual base pills.
+  if (mod.categoryId === 'sanctum.relic' && eligibleNames.length >= 2) {
+    const eligibleLower = new Set(eligibleNames.map((n) => n.trim().toLowerCase()));
+    const groups: Array<{ label: string; tag: string }> = [
+      { label: 'Small', tag: 'small_sanctum_relic' },
+      { label: 'Medium', tag: 'medium_sanctum_relic' },
+      { label: 'Large', tag: 'large_sanctum_relic' },
+    ];
+    const matchedLabels: string[] = [];
+    let coveredCount = 0;
+    let exactGroupMatch = true;
+    for (const grp of groups) {
+      const grpBases = categoryBases.filter((b) =>
+        (b.tags ?? []).some((t) => t.toLowerCase() === grp.tag)
+      );
+      if (grpBases.length === 0) continue;
+      const hits = grpBases.filter((b) => eligibleLower.has(b.name.trim().toLowerCase()));
+      if (hits.length === grpBases.length) {
+        matchedLabels.push(grp.label);
+        coveredCount += hits.length;
+      } else if (hits.length > 0) {
+        exactGroupMatch = false;
+        break;
+      }
+    }
+    if (exactGroupMatch && matchedLabels.length > 0 && coveredCount === eligibleLower.size) {
+      return matchedLabels;
+    }
+  }
+
   const uniqueShort = Array.from(new Set(eligibleNames.map(shortenBaseAffinityLabel)));
   uniqueShort.sort((a, b) => {
-    const oa = JEWEL_AFFINITY_SORT_ORDER[a.toLowerCase()] ?? 99;
-    const ob = JEWEL_AFFINITY_SORT_ORDER[b.toLowerCase()] ?? 99;
+    const oa = BASE_AFFINITY_SORT_ORDER[a.toLowerCase()] ?? 99;
+    const ob = BASE_AFFINITY_SORT_ORDER[b.toLowerCase()] ?? 99;
     if (oa !== ob) return oa - ob;
     return a.localeCompare(b);
   });

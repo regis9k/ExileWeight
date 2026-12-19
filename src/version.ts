@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.039';
+export const APP_VERSION = '1.040';
 
 export const BUILD_TIME: string =
   typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : new Date().toISOString();

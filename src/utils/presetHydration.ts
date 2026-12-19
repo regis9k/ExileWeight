@@ -1,4 +1,4 @@
-import { POE2_CATEGORIES } from '../data/categories';
+import { POE2_CATEGORIES, isCategoryEligibleForMetaPreset } from '../data/categories';
 import {
   CustomEssenceMod,
   DatabaseUpdateDiff,
@@ -58,7 +58,13 @@ export function hydrateRarePresetAgainstDb(params: {
   } = params;
 
   const categories = database.categories.length > 0 ? database.categories : POE2_CATEGORIES;
-  const normalizedCategoryId = rawCategoryId === 'other.jewel' ? 'jewel.standard' : rawCategoryId;
+  const legacyCategoryAliasMap: Record<string, string> = {
+    'other.jewel': 'jewel.standard',
+    'other.charm': 'flask.charm',
+    'other.tablet': 'map.tablet',
+    'other.relic': 'sanctum.relic',
+  };
+  const normalizedCategoryId = legacyCategoryAliasMap[rawCategoryId] ?? rawCategoryId;
   const matchedCat = categories.find((c) => c.id === normalizedCategoryId);
   const categoryFallback = !matchedCat;
   const resolvedCat = matchedCat ?? categories[0] ?? POE2_CATEGORIES[0];
@@ -292,10 +298,14 @@ export function hydrateMetaPresetAgainstDb(params: {
   customMods: CustomEssenceMod[];
 }): MetaPresetHydrationResult {
   const { presetName, metaConfig, database, customMods } = params;
-  const categories = database.categories.length > 0 ? database.categories : POE2_CATEGORIES;
+  const categories = (database.categories.length > 0 ? database.categories : POE2_CATEGORIES).filter(
+    (c) => isCategoryEligibleForMetaPreset(c)
+  );
   const validCatIds = new Set(categories.map((c) => c.id));
 
-  const keptCategories = metaConfig.gearScopeCategories.filter((id) => validCatIds.has(id));
+  const keptCategories = metaConfig.gearScopeCategories.filter(
+    (id) => validCatIds.has(id) && isCategoryEligibleForMetaPreset(id, categories)
+  );
   const skippedCategoryCount = metaConfig.gearScopeCategories.length - keptCategories.length;
   const resolvedCategories =
     keptCategories.length > 0

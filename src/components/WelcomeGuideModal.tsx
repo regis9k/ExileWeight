@@ -52,9 +52,12 @@ const GUIDE_TABS: GuideTabConfig[] = [
             Every affix is scaled so{' '}
             <span className="font-mono text-[#ecebe6]">1 T1 max roll = 100 pts</span>{' '}
             (<span className="font-mono text-[#e0b455]">w = 100 / Vmax × Mult</span>). Dial in{' '}
-            <span className="text-[#ecebe6]">0–100%</span> sliders smoothly with live{' '}
-            <span className="font-mono text-[#e0b455]">≈ T2 (high, 80%)</span> tier readouts and
-            Top-N theoretical caps.
+            <span className="text-[#ecebe6]">0–100%</span> sliders with live tier readouts and
+            dynamic Top-N caps across Gear,{' '}
+            <span className="text-[#ecebe6]">Jewels</span>,{' '}
+            <span className="text-[#ecebe6]">Charms &amp; Flasks</span>,{' '}
+            <span className="text-[#ecebe6]">Precursor Tablets</span> &amp;{' '}
+            <span className="text-[#ecebe6]">Relics</span> (with base-tag filtering).
           </>
         ),
       },
