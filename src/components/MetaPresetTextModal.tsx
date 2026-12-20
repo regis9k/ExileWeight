@@ -9,6 +9,7 @@ import {
   Download,
   FileSpreadsheet,
   Info,
+  Plus,
   Sparkles,
   Trash2,
   X,
@@ -17,6 +18,7 @@ import { SelectedMetaModConfig } from '../types/poe2';
 import { AggregatedMetaModPool } from '../utils/metaPresetEngine';
 import {
   MetaDecimalSeparator,
+  MetaDisabledScopeLookup,
   MetaExportScope,
   MetaExportSectionCode,
   MetaImportMode,
@@ -35,6 +37,8 @@ interface MetaPresetTextModalProps {
   pool: AggregatedMetaModPool;
   selectedMods: SelectedMetaModConfig[];
   aiContext: MetaPresetAiPromptContext;
+  disabledScopeLookup?: MetaDisabledScopeLookup | null;
+  onEnableMissingScopeCategories?: (categoryIds: string[]) => void;
   onApplyImport: (result: MetaPresetImportResult) => void;
 }
 
@@ -91,6 +95,8 @@ export const MetaPresetTextModal: React.FC<MetaPresetTextModalProps> = ({
   pool,
   selectedMods,
   aiContext,
+  disabledScopeLookup,
+  onEnableMissingScopeCategories,
   onApplyImport,
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>('export');
@@ -143,10 +149,10 @@ export const MetaPresetTextModal: React.FC<MetaPresetTextModalProps> = ({
 
   const dryRun = useMemo(() => {
     if (!isOpen || activeTab !== 'import') {
-      return parseMetaPresetTextImport('', pool, importMode, selectedMods);
+      return parseMetaPresetTextImport('', pool, importMode, selectedMods, disabledScopeLookup);
     }
-    return parseMetaPresetTextImport(importText, pool, importMode, selectedMods);
-  }, [isOpen, activeTab, importText, pool, importMode, selectedMods]);
+    return parseMetaPresetTextImport(importText, pool, importMode, selectedMods, disabledScopeLookup);
+  }, [isOpen, activeTab, importText, pool, importMode, selectedMods, disabledScopeLookup]);
 
   if (!isOpen) return null;
 
@@ -574,6 +580,44 @@ export const MetaPresetTextModal: React.FC<MetaPresetTextModalProps> = ({
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* Disabled Build Gear Scope 1-Click Fix Banner */}
+            {dryRun.missingScopeCategories.length > 0 && (
+              <div
+                data-testid="meta-import-missing-scope-banner"
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#a16c1d]/80 bg-[#23190b] text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0 text-[#fde68a]">
+                  <AlertTriangle className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+                  <span className="leading-snug">
+                    <span className="font-semibold tabular-nums">
+                      {dryRun.outOfScopeRowCount}{' '}
+                      {dryRun.outOfScopeRowCount === 1 ? 'row belongs' : 'rows belong'}
+                    </span>{' '}
+                    to disabled Build Gear Scope{' '}
+                    {dryRun.missingScopeCategories.length === 1 ? 'slot' : 'slots'}:{' '}
+                    <span className="font-semibold text-[#fef3c7]">
+                      {dryRun.missingScopeCategories.map((c) => c.category).join(', ')}
+                    </span>
+                  </span>
+                </div>
+                {onEnableMissingScopeCategories && (
+                  <button
+                    type="button"
+                    data-testid="meta-import-enable-missing-slots-btn"
+                    onClick={() =>
+                      onEnableMissingScopeCategories(
+                        dryRun.missingScopeCategories.map((c) => c.categoryId)
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-semibold bg-[#c89b3c] text-[#0c0c10] hover:bg-[#ddb252] transition-colors cursor-pointer shrink-0 shadow-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Enable Missing Slots</span>
+                  </button>
+                )}
               </div>
             )}
 

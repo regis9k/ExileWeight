@@ -4267,8 +4267,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.040 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.040');
+  // 3. APP_VERSION bumped to 1.041 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.041');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -12832,8 +12832,8 @@ test('v1.031 Meta-Preset text export (Full Pool at 0 selected, Selected Only, do
   assert.ok(aiPrompt.includes('Gear Scope: Helmet, Body Armour, Ring'));
   assert.ok(aiPrompt.includes('Defense Base: ES · EV/ES'));
   assert.ok(aiPrompt.includes('Auto-Holistic: Armour: On · Weapon: pDPS'));
-  assert.ok(aiPrompt.includes('leave local Armour, Evasion Rating, and Energy Shield mods blank'));
-  assert.ok(aiPrompt.includes('leave local weapon Physical/Elemental Damage and Attack Speed mods blank'));
+  assert.ok(aiPrompt.includes('skip local Armour, Evasion Rating, and Energy Shield mods'));
+  assert.ok(aiPrompt.includes('skip local weapon damage and weapon-only Attack Speed mods'));
   assert.ok(aiPrompt.includes('NEVER translate, rephrase, or modify'));
   assert.ok(aiPrompt.includes('```tsv\nSection\tMod\tMult\tMode\tSlots\tRange'));
 
@@ -15610,7 +15610,7 @@ test('v1.038 Holistic overlay emission across ALL modes (single/dual defence & w
 });
 
 test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affix caps, base-type tag filtering, global vs (Local) stat audit, Trade payload, clipboard, uniques & overlay', () => {
-  assert.equal(APP_VERSION, '1.040');
+  assert.equal(APP_VERSION, '1.041');
   assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
 
   // 1. Category registry & dynamic affix caps
@@ -16216,7 +16216,7 @@ test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affi
 });
 
 test('v1.040: Charm, Life Flask, Mana Flask, Precursor Tablet & Relic — caps, RePoE, Sanctum stats, base-tag filtering, clipboard, uniques & Meta-Preset isolation', () => {
-  assert.equal(APP_VERSION, '1.040');
+  assert.equal(APP_VERSION, '1.041');
 
   // 1. Category registry, dynamic affix caps, Trade slugs, requirements/sockets/pseudos/Meta isolation
   const charmCat = POE2_CATEGORIES.find((c) => c.id === 'flask.charm')!;

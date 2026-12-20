@@ -50,6 +50,25 @@ export interface MetaImportWarning {
   rawText: string;
   reason: string;
   severity: 'warning' | 'info';
+  outOfScopeCategories?: string[];
+}
+
+export interface MetaDisabledScopeCategoryHit {
+  categoryId: string;
+  category: string;
+}
+
+export interface MetaDisabledScopeLookup {
+  byExactCodeAndNorm: Map<string, MetaDisabledScopeCategoryHit[]>;
+  byFamilyAndNorm: Map<string, MetaDisabledScopeCategoryHit[]>;
+  byNormOnly: Map<string, MetaDisabledScopeCategoryHit[]>;
+  categoryOrder: Map<string, number>;
+}
+
+export interface MetaMissingScopeCategorySummary {
+  categoryId: string;
+  category: string;
+  count: number;
 }
 
 export interface MetaImportPreviewChange {
@@ -72,6 +91,8 @@ export interface MetaPresetImportResult {
   matchedRowCount: number;
   changes: MetaImportPreviewChange[];
   warnings: MetaImportWarning[];
+  missingScopeCategories: MetaMissingScopeCategorySummary[];
+  outOfScopeRowCount: number;
   detectedFormat: MetaDetectedFormat;
   hasTableData: boolean;
 }
@@ -84,6 +105,44 @@ const WEAPON_HOLISTIC_LABELS: Record<MetaAutoHolisticWeapon, string> = {
   edps: 'eDPS',
   dps: 'Total DPS',
 };
+
+/**
+ * The 6 technical modifier-count pseudo rows are crafting filters, not build weights.
+ * Filtered out automatically from the TSV embedded inside the AI prompt (raw Excel TSV unchanged).
+ */
+export const AI_PROMPT_EXCLUDED_PSEUDO_MOD_TEXTS = [
+  '# Implicit Modifiers',
+  '# Prefix Modifiers',
+  '# Suffix Modifiers',
+  '# Empty Prefix Modifiers',
+  '# Empty Suffix Modifiers',
+  '# Empty Modifiers',
+] as const;
+
+const AI_PROMPT_EXCLUDED_PSEUDO_NORM_SET = new Set<string>(
+  AI_PROMPT_EXCLUDED_PSEUDO_MOD_TEXTS.map((t) => normalizeMetaModDisplayText(t))
+);
+
+/**
+ * Strips the 6 technical modifier-count PSEUDO rows from a TSV string for AI prompt injection.
+ */
+function filterTechnicalCountPseudosFromTsv(tsvText: string): string {
+  const lines = tsvText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim().split('\n');
+  if (lines.length <= 1) return tsvText.trim();
+
+  const kept: string[] = [lines[0]];
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    const cols = line.split('\t');
+    const section = (cols[0] ?? '').trim().toUpperCase();
+    const modNorm = normalizeMetaModDisplayText(cols[1] ?? '');
+    if (section === 'PSEUDO' && AI_PROMPT_EXCLUDED_PSEUDO_NORM_SET.has(modNorm)) {
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
 
 /**
  * Maps an AggregatedMetaModEntry to its canonical 6-column TSV Section code.
@@ -200,7 +259,8 @@ export function exportMetaPresetToTsv(params: {
 }
 
 /**
- * Wraps a `.`-decimal TSV table with a battle-tested, ready-to-paste AI prompt for Gemini / LLMs.
+ * Wraps a `.`-decimal TSV table with a zero-friction, calibrated AI prompt for Gemini / LLMs.
+ * Automatically excludes the 6 technical modifier-count pseudo rows from the embedded TSV.
  */
 export function buildMetaPresetAiPrompt(
   tsvText: string,
@@ -214,22 +274,24 @@ export function buildMetaPresetAiPrompt(
   const holisticInstructions: string[] = [];
   if (metaContext.autoHolisticArmour === 'on') {
     holisticInstructions.push(
-      'Auto-Holistic Armour is ON: leave local Armour, Evasion Rating, and Energy Shield mods blank in BASE/DESEC/ESSENCE since Holistic Defence targets them automatically.'
+      'Auto-Holistic Armour is ON: skip local Armour, Evasion Rating, and Energy Shield mods that only roll on armour slots (`Body Armour`, `Helmet`, `Gloves`, `Boots`, shields/focus) since Holistic Defence targets them automatically. Always check the `Slots` column — global or jewellery/jewel defence mods (e.g. `Amulet`, `Ring`, `Jewel`, `Time-Lost Jewel`) should still be weighted if valuable.'
     );
   }
   if (metaContext.autoHolisticWeapon !== 'off') {
     holisticInstructions.push(
-      `Auto-Holistic Weapon (${weaponStatus}) is ON: leave local weapon Physical/Elemental Damage and Attack Speed mods blank since Holistic Weapon DPS targets them automatically.`
+      `Auto-Holistic Weapon (${weaponStatus}) is ON: skip local weapon damage and weapon-only Attack Speed mods handled automatically by Holistic Weapon DPS. Always check the \`Slots\` column — shared mods that also roll on non-weapon slots (e.g. \`Attack Speed\` on \`Gloves\`, flat attack damage on \`Gloves\`/\`Ring\`, or weapon crit / \`+Level of Skills\`) should still be weighted properly if valuable.`
     );
   }
   if (holisticInstructions.length === 0) {
     holisticInstructions.push(
-      'Note: If Auto-Holistic Armour or Weapon is enabled, local armour/evasion/ES or local weapon phys/ele/AS mods should be left blank because Holistic handles them automatically.'
+      'Auto-Holistic is OFF: weight local defence (Armour/Evasion/ES) and weapon DPS mods normally if the build uses them.'
     );
   }
 
+  const filteredTsv = filterTechnicalCountPseudosFromTsv(tsvText);
+
   const parts: string[] = [
-    'BUILD GOAL: [Describe your PoE 2 build here — e.g., ascendancy, main skill, scaling, defenses, resistances]',
+    'BUILD CONTEXT: Use the Path of Exile 2 build we are already discussing in this chat (ascendancy, main skill, damage scaling, defense layers, attribute requirements, mana/spirit economy, and bricking mechanics). If this is a brand-new conversation with no build context yet, ask me briefly about my build before filling the table.',
     '',
     'META-PRESET CONTEXT:',
     `- Gear Scope: ${gearScopeText}`,
@@ -238,19 +300,26 @@ export function buildMetaPresetAiPrompt(
     ...holisticInstructions.map((line) => `- ${line}`),
     '',
     'WEIGHTING & COLUMN RULES:',
-    '- Leave Mult blank (or 0) for mods to ignore.',
-    '- Set Mult > 0 to select a mod (1.0 = standard priority, 1.5–2.5 = core build stat, 0.3–0.7 = nice-to-have filler). Use dot `.` decimals (e.g. 1.5, 0.5).',
-    '- Set Mode to NOT to exclude a harmful/bricking mod (leave Mult blank for NOT).',
-    '- Do NOT select both `+# to total Attributes` and individual `+# to total Strength` / `+# to total Dexterity` / `+# to total Intelligence` at the same time.',
-    '- When selecting a PSEUDO mod (such as `+# to total maximum Life` or `+#% total Elemental Resistance`), do not also weight its redundant underlying sub-mods.',
+    '1. Minimum Weight Floor (>= 0.5): NEVER assign trivial micro-weights below `0.5` (no `0.1`, `0.2`, `0.3`, `0.4`). Leave dead, off-build, or negligible mods completely blank.',
+    '2. Include All Genuinely Valuable Stats (Tie-Breaker Philosophy): Do NOT be overly barebones — include every mod that provides real value to the build so secondary affixes cleanly break ties between two items sharing the same 4 core stats:',
+    '   - `2.0–2.5` (Build-Defining Core): `+Level of main skills`, `Movement Speed`, primary damage engines / mandatory build multipliers.',
+    '   - `1.3–1.9` (High-Priority Core): main defense pools (`Life`, `ES`), core crit / scaling / cooldown / trap / impale stats, critical resistances (`Chaos Res`, `Elemental Res`).',
+    '   - `0.9–1.2` (Strong Secondary & Key Utility): important QoL/economy, secondary scaling, required primary attributes, Spirit, strong sustain.',
+    '   - `0.5–0.8` (Valuable Tie-Breakers): genuinely useful secondary stats (extra defensive layers, secondary sustain, ailment/stun mitigation, minor damage/QoL) that make a 5- or 6-mod item meaningfully better than a 4-mod item.',
+    '3. Non-Combat Utility, QoL & Economy (ALWAYS Evaluate): Explicitly consider high-value non-DPS stats — especially `#% total Rarity of Items found` (weight realistically, e.g. `0.7–1.2`, unless the build specifically ignores MF), `#% increased Movement Speed`, `+# to Spirit`, mana sustain (`Mana on Kill`, `Mana Leech`, `Mana Cost Efficiency`, `Mana Regen`), `Skill Speed`, and strong defensive QoL (`Corrupted Blood` immunity, `Reduced Slowing Potency`, reduced crit damage taken).',
+    '4. Smart Attribute Weighting (Never Flat Equal Weights): Base attribute weights strictly on what the build\'s skills, gear bases (`Defense Base`), and tree actually demand. Give higher weight to bottleneck/primary attributes and leave unused attributes blank (e.g. do NOT add `Strength` to a pure `DEX/INT` build unless specific gems/gear need it). Only choose `+# to total Attributes` if the build truly benefits from all three or attribute-stacks — NEVER select both `+# to total Attributes` and individual `+# to total Strength` / `+# to total Dexterity` / `+# to total Intelligence` pseudos at the same time.',
+    '5. No Redundant Sub-Mods & Strict `NOT` Discipline:',
+    '   - When weighting a `PSEUDO` mod (e.g. `+# to total maximum Life`, `+#% total Elemental Resistance`, `#% total Rarity of Items found`), leave its redundant underlying sub-mods blank (unless a specific sub-mod only exists outside the pseudo).',
+    '   - Reserve `Mode = NOT` (with blank `Mult`) strictly for genuinely build-bricking mods (e.g. `Damage taken from Mana before Life` on a build that cannot sustain MoM). Never mark merely useless stats as `NOT`.',
     '',
     'STRICT OUTPUT FORMAT RULES (FOR 1-CLICK IMPORT):',
+    '- ONLY return rows that appear verbatim in the TSV table provided in THIS message — NEVER invent mods or carry over mods from earlier messages with a different Gear Scope.',
     '- NEVER translate, rephrase, or modify values in the `Section` or `Mod` columns — copy them verbatim.',
-    '- Return ONLY a single fenced `tsv` code block containing the updated tab-separated table with header `Section\tMod\tMult\tMode` (`Slots` and `Range` may be omitted).',
-    '- You may return ONLY the rows with Mult > 0 or Mode = NOT (recommended for compact output) OR all rows.',
+    '- Return ONLY a single fenced `tsv` code block containing the updated tab-separated table with header `Section\tMod\tMult\tMode` (`Slots` and `Range` may be omitted), using dot `.` decimals (e.g. `1.5`, `0.5`).',
+    '- Return ONLY rows with `Mult >= 0.5` or `Mode = NOT`.',
     '',
     '```tsv',
-    tsvText.trim(),
+    filteredTsv,
     '```',
   ];
 
@@ -552,6 +621,7 @@ interface ColumnMap {
   modIdx: number;
   multIdx: number;
   modeIdx: number;
+  slotsIdx: number;
   hasHeader: boolean;
 }
 
@@ -565,6 +635,7 @@ const SECTION_HEADERS = new Set(['section', 'pool', 'category', 'group', 'type',
 const MOD_HEADERS = new Set(['mod', 'stat', 'modifier', 'affix', 'text', 'name', 'modtext']);
 const MULT_HEADERS = new Set(['mult', 'multiplier', 'weight', 'priority', 'score', 'w']);
 const MODE_HEADERS = new Set(['mode', 'status', 'action', 'flag', 'not', 'exclude']);
+const SLOTS_HEADERS = new Set(['slots', 'slot', 'categories', 'gearslots']);
 
 function detectColumnMap(
   firstRowCells: string[],
@@ -576,6 +647,7 @@ function detectColumnMap(
   let modIdx = -1;
   let multIdx = -1;
   let modeIdx = -1;
+  let slotsIdx = -1;
 
   for (let i = 0; i < normCells.length; i += 1) {
     const h = normCells[i];
@@ -583,6 +655,7 @@ function detectColumnMap(
     else if (modIdx < 0 && MOD_HEADERS.has(h)) modIdx = i;
     else if (multIdx < 0 && MULT_HEADERS.has(h)) multIdx = i;
     else if (modeIdx < 0 && MODE_HEADERS.has(h)) modeIdx = i;
+    else if (slotsIdx < 0 && SLOTS_HEADERS.has(h)) slotsIdx = i;
   }
 
   const recognizedHeaders =
@@ -597,6 +670,7 @@ function detectColumnMap(
       modIdx,
       multIdx,
       modeIdx,
+      slotsIdx,
       hasHeader: true,
     };
   }
@@ -610,6 +684,7 @@ function detectColumnMap(
       modIdx: 0,
       multIdx: 1,
       modeIdx: 2,
+      slotsIdx: -1,
       hasHeader: false,
     };
   }
@@ -619,6 +694,7 @@ function detectColumnMap(
     modIdx: 1,
     multIdx: 2,
     modeIdx: 3,
+    slotsIdx: firstRowCells.length >= 5 ? 4 : -1,
     hasHeader: false,
   };
 }
@@ -671,15 +747,217 @@ function parseImportMultCell(raw: string): {
   return { kind: 'positive', value: clamped };
 }
 
+function appendUniqueCategoryHits(
+  map: Map<string, MetaDisabledScopeCategoryHit[]>,
+  key: string,
+  hits: MetaDisabledScopeCategoryHit[]
+): void {
+  if (hits.length === 0) return;
+  const existing = map.get(key);
+  if (!existing) {
+    map.set(key, [...hits]);
+    return;
+  }
+  const seen = new Set(existing.map((h) => h.categoryId));
+  for (const hit of hits) {
+    if (!seen.has(hit.categoryId)) {
+      existing.push(hit);
+      seen.add(hit.categoryId);
+    }
+  }
+}
+
+/**
+ * Builds an O(1) lookup index over currently disabled Meta-Preset-eligible categories
+ * so the Import parser can cleanly detect and group rows that belong to disabled Build Gear Scope slots.
+ */
+export function buildMetaDisabledScopeLookup(
+  disabledPool: AggregatedMetaModPool,
+  categoryOrderIds?: string[]
+): MetaDisabledScopeLookup {
+  const byExactCodeAndNorm = new Map<string, MetaDisabledScopeCategoryHit[]>();
+  const byFamilyAndNorm = new Map<string, MetaDisabledScopeCategoryHit[]>();
+  const byNormOnly = new Map<string, MetaDisabledScopeCategoryHit[]>();
+  const categoryOrder = new Map<string, number>();
+
+  if (categoryOrderIds) {
+    categoryOrderIds.forEach((id, idx) => categoryOrder.set(id, idx));
+  }
+
+  for (const entry of disabledPool.allEntries) {
+    if (!entry.slotBreakdown || entry.slotBreakdown.length === 0) continue;
+
+    const hits: MetaDisabledScopeCategoryHit[] = [];
+    const seen = new Set<string>();
+    for (const slot of entry.slotBreakdown) {
+      if (!slot.categoryId || seen.has(slot.categoryId)) continue;
+      seen.add(slot.categoryId);
+      if (!categoryOrder.has(slot.categoryId)) {
+        categoryOrder.set(slot.categoryId, categoryOrder.size);
+      }
+      hits.push({
+        categoryId: slot.categoryId,
+        category: slot.categoryLabel || slot.categoryId,
+      });
+    }
+    if (hits.length === 0) continue;
+
+    const code = getMetaExportSectionCode(entry);
+    appendUniqueCategoryHits(byExactCodeAndNorm, `${code}::${entry.normalizedText}`, hits);
+    appendUniqueCategoryHits(byFamilyAndNorm, `${entry.section}::${entry.normalizedText}`, hits);
+    appendUniqueCategoryHits(byNormOnly, entry.normalizedText, hits);
+  }
+
+  return {
+    byExactCodeAndNorm,
+    byFamilyAndNorm,
+    byNormOnly,
+    categoryOrder,
+  };
+}
+
+function lookupDisabledScopeHits(
+  lookup: MetaDisabledScopeLookup | null | undefined,
+  secParsed: ParsedSectionToken,
+  normModText: string,
+  rawSlotsCell: string
+): MetaDisabledScopeCategoryHit[] {
+  if (!lookup) return [];
+
+  let hits: MetaDisabledScopeCategoryHit[] | undefined;
+  if (secParsed.exactCode) {
+    hits = lookup.byExactCodeAndNorm.get(`${secParsed.exactCode}::${normModText}`);
+  }
+  if ((!hits || hits.length === 0) && secParsed.family) {
+    hits = lookup.byFamilyAndNorm.get(`${secParsed.family}::${normModText}`);
+  }
+  if ((!hits || hits.length === 0) && !secParsed.recognized) {
+    hits = lookup.byNormOnly.get(normModText);
+  }
+  if (!hits || hits.length === 0) return [];
+
+  // Optional Slots hint (e.g. from 6-column TSV): narrow candidates if any label matches
+  const cleanSlots = stripCellDecorators(rawSlotsCell);
+  if (cleanSlots && cleanSlots.toLowerCase() !== 'all') {
+    const hintedLabels = new Set(
+      cleanSlots
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (hintedLabels.size > 0) {
+      const narrowed = hits.filter((h) => hintedLabels.has(h.category.toLowerCase()));
+      if (narrowed.length > 0) {
+        return narrowed;
+      }
+    }
+  }
+
+  return hits;
+}
+
+/**
+ * Deterministic greedy set-cover grouping for out-of-scope rows so shared mods
+ * never spam unrelated disabled categories while still covering 100% of missing rows.
+ */
+function summarizeMissingScopeCategories(
+  outOfScopeRows: MetaDisabledScopeCategoryHit[][],
+  categoryOrder: Map<string, number>
+): MetaMissingScopeCategorySummary[] {
+  if (outOfScopeRows.length === 0) return [];
+
+  const labelById = new Map<string, string>();
+  const countById = new Map<string, number>();
+  const selectedIds = new Set<string>();
+  const remaining: MetaDisabledScopeCategoryHit[][] = [];
+
+  for (const candidates of outOfScopeRows) {
+    for (const c of candidates) {
+      if (!labelById.has(c.categoryId)) labelById.set(c.categoryId, c.category);
+    }
+    if (candidates.length === 1) {
+      const only = candidates[0];
+      selectedIds.add(only.categoryId);
+      countById.set(only.categoryId, (countById.get(only.categoryId) ?? 0) + 1);
+    } else if (candidates.length > 1) {
+      remaining.push(candidates);
+    }
+  }
+
+  const orderOf = (id: string) => categoryOrder.get(id) ?? 99999;
+
+  // Attribute multi-candidate rows already covered by mandatory categories first
+  let uncovered: MetaDisabledScopeCategoryHit[][] = [];
+  for (const candidates of remaining) {
+    const alreadySelected = candidates.filter((c) => selectedIds.has(c.categoryId));
+    if (alreadySelected.length > 0) {
+      alreadySelected.sort((a, b) => {
+        const diff = (countById.get(b.categoryId) ?? 0) - (countById.get(a.categoryId) ?? 0);
+        return diff !== 0 ? diff : orderOf(a.categoryId) - orderOf(b.categoryId);
+      });
+      const chosen = alreadySelected[0];
+      countById.set(chosen.categoryId, (countById.get(chosen.categoryId) ?? 0) + 1);
+    } else {
+      uncovered.push(candidates);
+    }
+  }
+
+  // Greedily pick the disabled category covering the most remaining uncovered rows
+  while (uncovered.length > 0) {
+    const freq = new Map<string, number>();
+    for (const candidates of uncovered) {
+      for (const c of candidates) {
+        freq.set(c.categoryId, (freq.get(c.categoryId) ?? 0) + 1);
+      }
+    }
+
+    let bestId = '';
+    let bestCount = -1;
+    for (const [id, cnt] of freq.entries()) {
+      if (cnt > bestCount || (cnt === bestCount && orderOf(id) < orderOf(bestId))) {
+        bestId = id;
+        bestCount = cnt;
+      }
+    }
+    if (!bestId) break;
+
+    selectedIds.add(bestId);
+    const nextUncovered: MetaDisabledScopeCategoryHit[][] = [];
+    let coveredNow = 0;
+    for (const candidates of uncovered) {
+      if (candidates.some((c) => c.categoryId === bestId)) {
+        coveredNow += 1;
+      } else {
+        nextUncovered.push(candidates);
+      }
+    }
+    countById.set(bestId, (countById.get(bestId) ?? 0) + coveredNow);
+    uncovered = nextUncovered;
+  }
+
+  return Array.from(countById.entries())
+    .map(([categoryId, count]) => ({
+      categoryId,
+      category: labelById.get(categoryId) ?? categoryId,
+      count,
+    }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return orderOf(a.categoryId) - orderOf(b.categoryId);
+    });
+}
+
 /**
  * Omnivorous parser & dry-run preview engine for Meta-Preset text imports.
- * Uses pre-built O(1) lookup maps over `activePool` for instant keystroke preview.
+ * Uses pre-built O(1) lookup maps over `activePool` (and optional `disabledScopeLookup`)
+ * for instant keystroke preview and 1-click missing-slot detection.
  */
 export function parseMetaPresetTextImport(
   rawText: string,
   activePool: AggregatedMetaModPool,
   importMode: MetaImportMode,
-  currentSelectedMods: SelectedMetaModConfig[] = []
+  currentSelectedMods: SelectedMetaModConfig[] = [],
+  disabledScopeLookup?: MetaDisabledScopeLookup | null
 ): MetaPresetImportResult {
   const currentByKey = new Map<string, SelectedMetaModConfig>();
   for (const sel of currentSelectedMods) {
@@ -704,6 +982,8 @@ export function parseMetaPresetTextImport(
       matchedRowCount: 0,
       changes: [],
       warnings: [],
+      missingScopeCategories: [],
+      outOfScopeRowCount: 0,
       detectedFormat: 'empty',
       hasTableData: false,
     };
@@ -749,6 +1029,7 @@ export function parseMetaPresetTextImport(
   }
 
   const warnings: MetaImportWarning[] = [];
+  const outOfScopeRows: MetaDisabledScopeCategoryHit[][] = [];
   // Map of matched poolKey -> parsed intent (last valid row wins on duplicates)
   const parsedIntentByKey = new Map<
     string,
@@ -761,6 +1042,7 @@ export function parseMetaPresetTextImport(
     const rawMod = colMap.modIdx >= 0 ? row.cells[colMap.modIdx] ?? '' : '';
     const rawMult = colMap.multIdx >= 0 ? row.cells[colMap.multIdx] ?? '' : '';
     const rawMode = colMap.modeIdx >= 0 ? row.cells[colMap.modeIdx] ?? '' : '';
+    const rawSlots = colMap.slotsIdx >= 0 ? row.cells[colMap.slotsIdx] ?? '' : '';
 
     const cleanModText = stripCellDecorators(rawMod);
     const normModText = normalizeMetaModDisplayText(cleanModText);
@@ -829,6 +1111,28 @@ export function parseMetaPresetTextImport(
           });
           continue;
         }
+        // Check if the specified section exists in a currently disabled Build Gear Scope category
+        const disabledHits = lookupDisabledScopeHits(
+          disabledScopeLookup,
+          secParsed,
+          normModText,
+          rawSlots
+        );
+        if (disabledHits.length > 0) {
+          outOfScopeRows.push(disabledHits);
+          const previewLabels = disabledHits
+            .slice(0, 3)
+            .map((h) => h.category)
+            .join(', ');
+          warnings.push({
+            lineNumber: row.lineNumber,
+            rawText: row.rawText,
+            reason: `Disabled Build Gear Scope slot (${previewLabels}${disabledHits.length > 3 ? ', …' : ''}): "${cleanModText}"`,
+            severity: 'warning',
+            outOfScopeCategories: disabledHits.map((h) => h.category),
+          });
+          continue;
+        }
         // Section was recognized (e.g. DESEC) but mod doesn't exist in that section
         warnings.push({
           lineNumber: row.lineNumber,
@@ -843,6 +1147,28 @@ export function parseMetaPresetTextImport(
     }
 
     if (!matchedEntry) {
+      const disabledHits = lookupDisabledScopeHits(
+        disabledScopeLookup,
+        secParsed,
+        normModText,
+        rawSlots
+      );
+      if (disabledHits.length > 0) {
+        outOfScopeRows.push(disabledHits);
+        const previewLabels = disabledHits
+          .slice(0, 3)
+          .map((h) => h.category)
+          .join(', ');
+        warnings.push({
+          lineNumber: row.lineNumber,
+          rawText: row.rawText,
+          reason: `Disabled Build Gear Scope slot (${previewLabels}${disabledHits.length > 3 ? ', …' : ''}): "${cleanModText}"`,
+          severity: 'warning',
+          outOfScopeCategories: disabledHits.map((h) => h.category),
+        });
+        continue;
+      }
+
       warnings.push({
         lineNumber: row.lineNumber,
         rawText: row.rawText,
@@ -1041,6 +1367,11 @@ export function parseMetaPresetTextImport(
     });
   }
 
+  const missingScopeCategories = summarizeMissingScopeCategories(
+    outOfScopeRows,
+    disabledScopeLookup?.categoryOrder ?? new Map<string, number>()
+  );
+
   return {
     nextSelectedMods,
     weightedCount,
@@ -1051,6 +1382,8 @@ export function parseMetaPresetTextImport(
     matchedRowCount,
     changes,
     warnings,
+    missingScopeCategories,
+    outOfScopeRowCount: outOfScopeRows.length,
     detectedFormat: format,
     hasTableData: true,
   };

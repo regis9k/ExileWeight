@@ -273,6 +273,7 @@ import { MetaWorkspace } from './components/MetaWorkspace';
 import {
   MetaPresetAiPromptContext,
   MetaPresetImportResult,
+  buildMetaDisabledScopeLookup,
 } from './utils/metaPresetTextCodec';
 import { ModListSections } from './components/ModListSections';
 import { PasteItemModal } from './components/PasteItemModal';
@@ -4359,6 +4360,40 @@ export default function App() {
     return metaEligibleCategories[0] ?? activeCategory;
   }, [activeCategory, metaGearScopeCategories, database.categories, metaEligibleCategories]);
 
+  // Lazy O(1) lookup over disabled Meta-eligible categories — only computed while the Import/Export modal is open
+  // and never depends on metaSelectedMods so row click latency stays < 2ms.
+  const metaDisabledScopeLookup = useMemo(() => {
+    if (!metaTextModalOpen) return null;
+    const activeSet = new Set(metaGearScopeCategories);
+    const disabledCategoryIds = metaEligibleCategories
+      .filter((c) => !activeSet.has(c.id))
+      .map((c) => c.id);
+    if (disabledCategoryIds.length === 0) return null;
+    const disabledPool = aggregateMetaModPool({
+      gearScopeCategories: disabledCategoryIds,
+      defenseBases: metaDefenseBases,
+      maxIlvl: metaMaxIlvl,
+      database,
+      customMods,
+      essenceExclusiveOnly: metaEssenceExclusiveOnly,
+      statIndex: statLookupIndex,
+    });
+    return buildMetaDisabledScopeLookup(
+      disabledPool,
+      metaEligibleCategories.map((c) => c.id)
+    );
+  }, [
+    metaTextModalOpen,
+    metaGearScopeCategories,
+    metaEligibleCategories,
+    metaDefenseBases,
+    metaMaxIlvl,
+    database,
+    customMods,
+    metaEssenceExclusiveOnly,
+    statLookupIndex,
+  ]);
+
   // Group categories for clean <optgroup> selector (includes Flasks & Charms, Endgame / Farming, and dynamic Patch 1.0 'other' group)
   const groupedCategories = useMemo(() => {
     const groups: Array<{ group: ItemCategoryMeta['group']; label: string; items: ItemCategoryMeta[] }> = [
@@ -5695,6 +5730,16 @@ export default function App() {
           pool={aggregatedMetaPool}
           selectedMods={metaSelectedMods}
           aiContext={metaAiPromptContext}
+          disabledScopeLookup={metaDisabledScopeLookup}
+          onEnableMissingScopeCategories={(categoryIds) => {
+            setMetaGearScopeCategories((prev) => {
+              const merged = new Set(prev);
+              for (const id of categoryIds) merged.add(id);
+              return metaEligibleCategories
+                .map((c) => c.id)
+                .filter((id) => merged.has(id));
+            });
+          }}
           onApplyImport={handleApplyMetaTextImport}
         />
       </ErrorBoundary>
