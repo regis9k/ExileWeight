@@ -30,6 +30,7 @@ import {
   getPrimaryRepoeStatKey,
   getPseudoManualMappingKey,
   getRepoeManualMappingKey,
+  isAllowedTradeStatIdForPool,
   matchModToTradeStat,
   mergeTradeStatAnnotations,
   normalizeStatTemplate,
@@ -276,6 +277,7 @@ import {
   calculateHolisticTarget,
   HolisticCalculationResult,
   computeLocalSlotBudget,
+  getActiveHolisticLocalModIds,
   getAvailableHolisticModes,
   getAvailableSortOptions,
   getHolisticKind,
@@ -4267,8 +4269,8 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
     globalThis.fetch = originalFetch;
   }
 
-  // 3. APP_VERSION bumped to 1.041 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.041');
+  // 3. APP_VERSION bumped to 1.042 and footer hover tooltip formatting
+  assert.equal(APP_VERSION, '1.042');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5766,7 +5768,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 13);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7736,7 +7738,7 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
 });
 
 test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v7', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 13);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -12209,7 +12211,7 @@ test('v1.028 Deep Math Edge-Case Safety (tierEstimator, holisticEngine, weightCa
 });
 
 test('v1.029 RePoE Patch 1.0 mods.min.json pre-rendered text recovery & per_minute scaling when stat_translations English is empty', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 13);
 
   // 1. Direct parseRepoeModText unit cases
   const fireRes = parseRepoeModText('+(6-10)% to [Resistances|Fire Resistance]', [
@@ -15610,8 +15612,8 @@ test('v1.038 Holistic overlay emission across ALL modes (single/dual defence & w
 });
 
 test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affix caps, base-type tag filtering, global vs (Local) stat audit, Trade payload, clipboard, uniques & overlay', () => {
-  assert.equal(APP_VERSION, '1.041');
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 12);
+  assert.equal(APP_VERSION, '1.042');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 13);
 
   // 1. Category registry & dynamic affix caps
   const jewelCat = POE2_CATEGORIES.find((c) => c.id === 'jewel.standard');
@@ -16216,7 +16218,7 @@ test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affi
 });
 
 test('v1.040: Charm, Life Flask, Mana Flask, Precursor Tablet & Relic — caps, RePoE, Sanctum stats, base-tag filtering, clipboard, uniques & Meta-Preset isolation', () => {
-  assert.equal(APP_VERSION, '1.041');
+  assert.equal(APP_VERSION, '1.042');
 
   // 1. Category registry, dynamic affix caps, Trade slugs, requirements/sockets/pseudos/Meta isolation
   const charmCat = POE2_CATEGORIES.find((c) => c.id === 'flask.charm')!;
@@ -16782,10 +16784,779 @@ test('v1.040: Charm, Life Flask, Mana Flask, Precursor Tablet & Relic — caps, 
   assert.deepEqual(tabletSingleLine.values, [{ min: 30, max: 60 }]);
 });
 
+test('v1.042: Strict enchant-only VAAL stat isolation, Pandemonium Sanctuary clipboard/equipped regression, IN HOLISTIC / Auto-Holistic / IN PSEUDO VAAL coverage & schema v13', () => {
+  assert.equal(APP_VERSION, '1.042');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 13);
 
+  // 1. Strict enchant.* / implicit.* Trade stat isolation for VAAL (pool === 'corrupted') mods
+  assert.equal(isAllowedTradeStatIdForPool('corrupted', 'enchant.stat_124859000'), true);
+  assert.equal(isAllowedTradeStatIdForPool('corrupted', 'implicit.stat_124859000'), true);
+  assert.equal(isAllowedTradeStatIdForPool('corrupted', 'explicit.stat_124859000'), false);
+  assert.equal(isAllowedTradeStatIdForPool('corrupted', 'desecrated.stat_124859000'), false);
+  assert.equal(isAllowedTradeStatIdForPool('corrupted', 'fractured.stat_124859000'), false);
+  assert.equal(isAllowedTradeStatIdForPool('base', 'explicit.stat_124859000'), true);
 
+  const vaalPctEvMod: ModDefinition = {
+    id: 'test::armour.chest::vaal_pct_evasion',
+    group: 'VaalLocalEvasion',
+    categoryId: 'armour.chest',
+    text: '#% increased Evasion Rating',
+    affixType: 'implicit',
+    pool: 'corrupted',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_evasion_rating_+%'],
+    defenseSubtypes: ['dex', 'str_dex', 'dex_int'],
+    tradeStatId: 'explicit.stat_124859000', // Stale explicit ID from older schema MUST be rejected!
+    tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 25 }] }],
+  };
 
+  // 1a. When enchant.stat_124859000 exists, VAAL mod maps strictly to enchant.stat_124859000 (NEVER explicit.*)
+  const indexWithEnchant = buildStatLookupIndex([
+    { id: 'explicit.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'explicit' },
+    { id: 'desecrated.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'desecrated' },
+    { id: 'enchant.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'enchant' },
+  ]);
+  const mappedWithEnchant = matchModToTradeStat(vaalPctEvMod, indexWithEnchant, {});
+  assert.equal(mappedWithEnchant.statId, 'enchant.stat_124859000');
 
+  // 1b. When enchant.* and implicit.* are ABSENT from Trade stats, VAAL mod MUST remain unmapped (NEVER fall back to explicit.*,
+  //     even with VERIFIED_REPOE_TRADE_MAP, stale mod.tradeStatId, or explicit manual mapping overrides!)
+  const indexExplicitOnly = buildStatLookupIndex([
+    { id: 'explicit.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'explicit' },
+    { id: 'desecrated.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'desecrated' },
+    { id: 'fractured.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'fractured' },
+  ]);
+  const staleManualOverrides = {
+    [vaalPctEvMod.id]: {
+      statId: 'explicit.stat_124859000',
+      statText: '#% increased Evasion Rating (Local)',
+    },
+    [getRepoeManualMappingKey('local_evasion_rating_+%')]: {
+      statId: 'explicit.stat_124859000',
+      statText: '#% increased Evasion Rating (Local)',
+    },
+  };
+  const mappedExplicitOnly = matchModToTradeStat(vaalPctEvMod, indexExplicitOnly, staleManualOverrides);
+  assert.equal(mappedExplicitOnly.statId, undefined);
+  assert.equal(mappedExplicitOnly.resolutionTier, 'unmapped');
 
+  // Candidate picker for VAAL mods also strictly excludes explicit.* / desecrated.* / fractured.*
+  assert.equal(findMatchingTradeCandidates(vaalPctEvMod, indexExplicitOnly).allSameTextCandidates.length, 0);
+  const enchantCands = findMatchingTradeCandidates(vaalPctEvMod, indexWithEnchant).allSameTextCandidates;
+  assert.ok(enchantCands.length >= 1);
+  assert.ok(enchantCands.every((c) => c.id.startsWith('enchant.') || c.id.startsWith('implicit.')));
 
+  // 2. Exact Pandemonium Sanctuary (Body Armour DEX, Exquisite Vest) clipboard & Pin as Equipped regression
+  const starterDb = createStarterDatabase();
+  const chestTradeStats: TradeStatEntry[] = [
+    ...starterDb.tradeStats,
+    { id: 'explicit.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'explicit' },
+    { id: 'enchant.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'enchant' },
+    { id: 'explicit.stat_53045048', text: '+# to Evasion Rating (Local)', type: 'explicit' },
+    { id: 'explicit.stat_3299347043', text: '+# to maximum Life', type: 'explicit' },
+    { id: 'explicit.stat_3372524247', text: '+#% to Fire Resistance', type: 'explicit' },
+    { id: 'explicit.stat_4220027924', text: '+#% to Cold Resistance', type: 'explicit' },
+    { id: 'explicit.stat_1671376347', text: '+#% to Lightning Resistance', type: 'explicit' },
+    { id: 'explicit.stat_2923486259', text: '+#% to Chaos Resistance', type: 'explicit' },
+    { id: 'explicit.stat_3261801346', text: '+# to Dexterity', type: 'explicit' },
+    { id: 'enchant.stat_3299347043', text: '+# to maximum Life', type: 'enchant' },
+    { id: 'enchant.stat_2901986750', text: '+#% to all Elemental Resistances', type: 'enchant' },
+    { id: 'enchant.stat_3917489142', text: '#% increased Rarity of Items found', type: 'enchant' },
+    { id: 'enchant.stat_3261801346', text: '+# to Dexterity', type: 'enchant' },
+    { id: 'enchant.stat_3691641145', text: '+#% to all Maximum Elemental Resistances', type: 'enchant' },
+  ];
 
+  const chestMods: ModDefinition[] = [
+    {
+      id: 'chest::base_pct_evasion',
+      group: 'LocalIncreasedEvasionRatingPercent',
+      categoryId: 'armour.chest',
+      text: '#% increased Evasion Rating',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      statIds: ['local_evasion_rating_+%'],
+      defenseSubtypes: ['dex', 'str_dex', 'dex_int'],
+      tradeStatId: 'explicit.stat_124859000',
+      tiers: [{ id: 't1', name: 'Mirage', tierNumber: 1, requiredLevel: 76, values: [{ min: 135, max: 160 }] }],
+    },
+    {
+      id: 'chest::base_flat_evasion',
+      group: 'LocalIncreasedEvasionRating',
+      categoryId: 'armour.chest',
+      text: '+# to Evasion Rating',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: true,
+      statIds: ['local_base_evasion_rating'],
+      defenseSubtypes: ['dex', 'str_dex', 'dex_int'],
+      tradeStatId: 'explicit.stat_53045048',
+      tiers: [{ id: 't1', name: 'Phantom', tierNumber: 1, requiredLevel: 78, values: [{ min: 110, max: 140 }] }],
+    },
+    {
+      id: 'chest::base_life',
+      group: 'IncreasedLife',
+      categoryId: 'armour.chest',
+      text: '+# to maximum Life',
+      affixType: 'prefix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['base_maximum_life'],
+      tradeStatId: 'explicit.stat_3299347043',
+      tiers: [{ id: 't1', name: 'Prime', tierNumber: 1, requiredLevel: 81, values: [{ min: 155, max: 174 }] }],
+    },
+    {
+      id: 'chest::base_fire_res',
+      group: 'FireResistance',
+      categoryId: 'armour.chest',
+      text: '+#% to Fire Resistance',
+      affixType: 'suffix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['base_fire_damage_resistance_%'],
+      tradeStatId: 'explicit.stat_3372524247',
+      tiers: [{ id: 't1', name: 'of Tzteosh', tierNumber: 1, requiredLevel: 82, values: [{ min: 41, max: 45 }] }],
+    },
+    {
+      id: 'chest::base_cold_res',
+      group: 'ColdResistance',
+      categoryId: 'armour.chest',
+      text: '+#% to Cold Resistance',
+      affixType: 'suffix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['base_cold_damage_resistance_%'],
+      tradeStatId: 'explicit.stat_4220027924',
+      tiers: [{ id: 't1', name: 'of Haast', tierNumber: 1, requiredLevel: 82, values: [{ min: 41, max: 45 }] }],
+    },
+    {
+      id: 'chest::base_chaos_res',
+      group: 'ChaosResistance',
+      categoryId: 'armour.chest',
+      text: '+#% to Chaos Resistance',
+      affixType: 'suffix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['base_chaos_damage_resistance_%'],
+      tradeStatId: 'explicit.stat_2923486259',
+      tiers: [{ id: 't1', name: 'of Bameth', tierNumber: 1, requiredLevel: 81, values: [{ min: 28, max: 32 }] }],
+    },
+    {
+      id: 'chest::base_dex',
+      group: 'Dexterity',
+      categoryId: 'armour.chest',
+      text: '+# to Dexterity',
+      affixType: 'suffix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['additional_dexterity'],
+      tradeStatId: 'explicit.stat_3261801346',
+      tiers: [{ id: 't1', name: 'of the Wind', tierNumber: 1, requiredLevel: 78, values: [{ min: 28, max: 33 }] }],
+    },
+    {
+      id: 'chest::base_rarity',
+      group: 'ItemFoundRarityIncrease',
+      categoryId: 'armour.chest',
+      text: '#% increased Rarity of Items found',
+      affixType: 'suffix',
+      pool: 'base',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['base_item_found_rarity_+%'],
+      tradeStatId: 'explicit.stat_3917489142',
+      tiers: [{ id: 't1', name: 'of Plundering', tierNumber: 1, requiredLevel: 75, values: [{ min: 20, max: 25 }] }],
+    },
+    {
+      ...vaalPctEvMod,
+      id: 'chest::vaal_pct_evasion',
+      tradeStatId: 'enchant.stat_124859000',
+    },
+    {
+      id: 'chest::vaal_max_life',
+      group: 'VaalLife',
+      categoryId: 'armour.chest',
+      text: '+# to maximum Life',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['base_maximum_life'],
+      tradeStatId: 'enchant.stat_3299347043',
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 35, max: 50 }] }],
+    },
+    {
+      id: 'chest::vaal_all_ele_res',
+      group: 'VaalAllEleRes',
+      categoryId: 'armour.chest',
+      text: '+#% to all Elemental Resistances',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['base_resist_all_elements_%'],
+      tradeStatId: 'enchant.stat_2901986750',
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 8, max: 14 }] }],
+    },
+    {
+      id: 'chest::vaal_rarity',
+      group: 'VaalRarity',
+      categoryId: 'armour.chest',
+      text: '#% increased Rarity of Items found',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['base_item_found_rarity_+%'],
+      tradeStatId: 'enchant.stat_3917489142',
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 18 }] }],
+    },
+    {
+      id: 'chest::vaal_dex',
+      group: 'VaalDex',
+      categoryId: 'armour.chest',
+      text: '+# to Dexterity',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: false,
+      statIds: ['additional_dexterity'],
+      tradeStatId: 'enchant.stat_3261801346',
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 25 }] }],
+    },
+    {
+      id: 'chest::vaal_max_all_ele_res',
+      group: 'VaalMaxAllEleRes',
+      categoryId: 'armour.chest',
+      text: '+#% to all Maximum Elemental Resistances',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: false,
+      tradeStatId: 'enchant.stat_3691641145',
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 1, max: 2 }] }],
+    },
+  ];
+
+  const chestDb = {
+    ...starterDb,
+    categories: POE2_CATEGORIES,
+    tradeStats: chestTradeStats,
+    basesByCategory: {
+      ...(starterDb.basesByCategory ?? {}),
+      'armour.chest': [
+        {
+          id: 'Metadata/Items/Armours/BodyArmours/BodyDexExquisite',
+          name: 'Exquisite Vest',
+          dropLevel: 78,
+          defenseSubtype: 'dex' as const,
+          evasion: 485,
+          sortPower: 485,
+          summary: '485 EV',
+          tags: ['body_armour', 'dex_armour', 'armour'],
+        },
+      ],
+    },
+    modsByCategory: {
+      ...starterDb.modsByCategory,
+      'armour.chest': chestMods,
+    },
+  };
+
+  const pandemoniumText = [
+    'Item Class: Body Armours',
+    'Rarity: Rare',
+    'Pandemonium Sanctuary',
+    'Exquisite Vest',
+    '--------',
+    'Quality: +20% (augmented)',
+    'Evasion Rating: 1580 (augmented)',
+    '--------',
+    'Requirements:',
+    'Level: 78',
+    'Dex: 171',
+    '--------',
+    'Sockets: S S',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '+36% to Cold Resistance (rune)',
+    '--------',
+    '150% increased Evasion Rating',
+    '+151 to maximum Life',
+    '+29% to Fire Resistance',
+    '+32% to Chaos Resistance',
+  ].join('\n');
+
+  const chestPseudos = buildAllPseudoMods({
+    categoryId: 'armour.chest',
+    categoryMods: chestMods,
+    categoryBaseItems: chestDb.basesByCategory['armour.chest'],
+    maxIlvl: 82,
+    tradeStats: chestTradeStats,
+  });
+  const pseudoLifeMod = chestPseudos.find((p) => p.pseudoKind === 'total_max_life')!;
+  const pseudoEleResMod = chestPseudos.find((p) => p.pseudoKind === 'total_ele_res')!;
+  const pseudoChaosResMod = chestPseudos.find((p) => p.pseudoKind === 'total_chaos_res')!;
+  const pseudoRarityMod = chestPseudos.find((p) => p.pseudoKind === 'total_rarity')!;
+  const pseudoDexMod = chestPseudos.find((p) => p.pseudoKind === 'total_dexterity')!;
+  assert.ok(pseudoLifeMod && pseudoEleResMod && pseudoChaosResMod && pseudoRarityMod && pseudoDexMod);
+
+  const selectedWithVaalEv = [
+    { modId: pseudoLifeMod.id, multiplier: 1.5, mode: 'weighted' as const },
+    { modId: pseudoEleResMod.id, multiplier: 0.7, mode: 'weighted' as const },
+    { modId: pseudoChaosResMod.id, multiplier: 1.0, mode: 'weighted' as const },
+    { modId: 'chest::vaal_pct_evasion', multiplier: 0.8, mode: 'weighted' as const },
+  ];
+
+  const chestModMap = new Map<string, ModDefinition>();
+  for (const m of [...chestMods, ...chestPseudos]) chestModMap.set(m.id, m);
+
+  const chestHolisticEv = calculateHolisticTarget({
+    categoryId: 'armour.chest',
+    defenseSubtype: 'dex',
+    selectedBaseType: 'Exquisite Vest',
+    maxIlvl: 82,
+    maxReqLvl: '',
+    categoryBases: chestDb.basesByCategory['armour.chest'],
+    categoryMods: chestMods,
+    selectedMods: selectedWithVaalEv,
+    modMap: chestModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 6,
+    state: { ...DEFAULT_HOLISTIC_TARGET, mode: 'ev', perfectionPct: 75 },
+  });
+  assert.equal(chestHolisticEv.isActive, true);
+  assert.equal(chestHolisticEv.localModIds.has('chest::vaal_pct_evasion'), true);
+  assert.equal(chestHolisticEv.localModIds.has('chest::vaal_max_all_ele_res'), false);
+
+  // Verify uncorrupted 100% Max ceiling is completely unchanged by VAAL mods
+  const chestHolisticNoVaal = calculateHolisticTarget({
+    categoryId: 'armour.chest',
+    defenseSubtype: 'dex',
+    selectedBaseType: 'Exquisite Vest',
+    maxIlvl: 82,
+    maxReqLvl: '',
+    categoryBases: chestDb.basesByCategory['armour.chest'],
+    categoryMods: chestMods.filter((m) => m.pool !== 'corrupted'),
+    selectedMods: selectedWithVaalEv,
+    modMap: chestModMap,
+    countGroupMins: {},
+    openPrefix: false,
+    openSuffix: false,
+    targetMatchedMods: 6,
+    state: { ...DEFAULT_HOLISTIC_TARGET, mode: 'ev', perfectionPct: 75 },
+  });
+  assert.equal(chestHolisticEv.stats[0].maxCeiling, chestHolisticNoVaal.stats[0].maxCeiling);
+
+  const parsedPandemonium = parsePoe2ItemText(pandemoniumText, chestDb, []);
+  assert.equal(parsedPandemonium.isValid, true);
+
+  const chestStatIndex = getOrBuildStatLookupIndex(chestTradeStats);
+  const resolvedSelectedWithVaalEv = selectedWithVaalEv.map((s) => {
+    const mod = chestModMap.get(s.modId)!;
+    const resolved = resolveModTradeStat(mod, chestStatIndex, {});
+    return {
+      mod,
+      multiplier: s.multiplier,
+      mode: s.mode,
+      required: false,
+      reqMin: '',
+      resolvedStatId:
+        mod.isPseudo || isAllowedTradeStatIdForPool(mod.pool, resolved.statId)
+          ? resolved.statId
+          : undefined,
+    };
+  });
+  const chestThresholdSettings = {
+    targetMatchedMods: 6,
+    targetPerfectionPct: 70,
+    manualMinOverride: '',
+    isMinCleared: false,
+  };
+  const chestThresholdCalcOn = calculateWeightedSumThreshold(
+    [1.5, 0.7, 1.0],
+    chestThresholdSettings,
+    {
+      weightedItems: [
+        { multiplier: 1.5, affixType: 'prefix' },
+        { multiplier: 0.7, affixType: 'suffix' },
+        { multiplier: 1.0, affixType: 'suffix' },
+      ],
+    }
+  );
+  const chestThresholdCalcOff = calculateWeightedSumThreshold(
+    [1.5, 0.7, 1.0, 0.8],
+    chestThresholdSettings,
+    {
+      weightedItems: [
+        { multiplier: 1.5, affixType: 'prefix' },
+        { multiplier: 0.7, affixType: 'suffix' },
+        { multiplier: 1.0, affixType: 'suffix' },
+        { multiplier: 0.8, affixType: 'implicit' },
+      ],
+    }
+  );
+
+  // 2a. With Holistic Evasion ON: VAAL #% increased Evasion Rating is IN HOLISTIC -> 0 pts, ~331.28 (with raw parsed runes), NEVER ~811.28!
+  const evalHolisticOn = evaluateItemInPreset({
+    parsed: parsedPandemonium,
+    activeCategoryId: 'armour.chest',
+    activeCategoryLabel: 'Body Armour',
+    resolvedSelectedMods: resolvedSelectedWithVaalEv,
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: chestThresholdCalcOn,
+    thresholdSettings: chestThresholdSettings,
+    activeHolisticResult: chestHolisticEv,
+    database: chestDb,
+    manualMappings: {},
+  });
+  const vaalRowOn = evalHolisticOn.rows.find((r) => r.mod.id === 'chest::vaal_pct_evasion')!;
+  assert.ok(vaalRowOn);
+  assert.equal(vaalRowOn.isCoveredByHolistic, true);
+  assert.equal(vaalRowOn.matched, false);
+  assert.equal(vaalRowOn.points, 0);
+  assert.ok(
+    Math.abs(evalHolisticOn.itemScore - 275.3) < 0.25,
+    `Expected ~275.3 at 0 Runes (default), got ${evalHolisticOn.itemScore}`
+  );
+
+  // With includeSocketedRunes: true, Cold Res rune adds +56.0 pts -> ~331.3 (NEVER ~811.3!)
+  const parsedPandemoniumWithRunes = parsePoe2ItemText(pandemoniumText, chestDb, [], {
+    includeSocketedRunes: true,
+  });
+  const evalHolisticOnWithRunes = evaluateItemInPreset({
+    parsed: parsedPandemoniumWithRunes,
+    activeCategoryId: 'armour.chest',
+    activeCategoryLabel: 'Body Armour',
+    resolvedSelectedMods: resolvedSelectedWithVaalEv,
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: chestThresholdCalcOn,
+    thresholdSettings: chestThresholdSettings,
+    activeHolisticResult: chestHolisticEv,
+    database: chestDb,
+    manualMappings: {},
+  });
+  assert.ok(
+    Math.abs(evalHolisticOnWithRunes.itemScore - 331.3) < 0.25,
+    `Expected ~331.3 with socketed runes, got ${evalHolisticOnWithRunes.itemScore}`
+  );
+
+  // 2b. Even with Holistic OFF: VAAL #% increased Evasion Rating MUST NOT match explicit `150% increased Evasion Rating`!
+  const evalHolisticOff = evaluateItemInPreset({
+    parsed: parsedPandemonium,
+    activeCategoryId: 'armour.chest',
+    activeCategoryLabel: 'Body Armour',
+    resolvedSelectedMods: resolvedSelectedWithVaalEv,
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: chestThresholdCalcOff,
+    thresholdSettings: chestThresholdSettings,
+    activeHolisticResult: null,
+    database: chestDb,
+    manualMappings: {},
+  });
+  const vaalRowOff = evalHolisticOff.rows.find((r) => r.mod.id === 'chest::vaal_pct_evasion')!;
+  assert.equal(vaalRowOff.matched, false);
+  assert.equal(vaalRowOff.points, 0);
+  assert.ok(
+    Math.abs(evalHolisticOff.itemScore - 275.3) < 0.25,
+    `Expected ~275.3 without Holistic (no +480 Vaal inflation!), got ${evalHolisticOff.itemScore}`
+  );
+
+  // 2c. A Corrupted item WITH `22% increased Evasion Rating (enchant)` DOES match VAAL mod when Holistic is OFF (`22 * 3.200 = +70.4 pts`, NOT `+480 pts`!)
+  const corruptedPandemoniumText = [
+    'Item Class: Body Armours',
+    'Rarity: Rare',
+    'Pandemonium Sanctuary',
+    'Exquisite Vest',
+    '--------',
+    'Evasion Rating: 1650 (augmented)',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '22% increased Evasion Rating (enchant)',
+    '--------',
+    '150% increased Evasion Rating',
+    '+151 to maximum Life',
+    '+29% to Fire Resistance',
+    '+32% to Chaos Resistance',
+    '--------',
+    'Corrupted',
+  ].join('\n');
+  const parsedCorrupted = parsePoe2ItemText(corruptedPandemoniumText, chestDb, []);
+  const evalCorruptedOff = evaluateItemInPreset({
+    parsed: parsedCorrupted,
+    activeCategoryId: 'armour.chest',
+    activeCategoryLabel: 'Body Armour',
+    resolvedSelectedMods: resolvedSelectedWithVaalEv,
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: chestThresholdCalcOff,
+    thresholdSettings: chestThresholdSettings,
+    activeHolisticResult: null,
+    database: chestDb,
+    manualMappings: {},
+  });
+  const corruptedVaalRowOff = evalCorruptedOff.rows.find((r) => r.mod.id === 'chest::vaal_pct_evasion')!;
+  assert.equal(corruptedVaalRowOff.matched, true);
+  assert.equal(corruptedVaalRowOff.rolledValue, 22);
+  assert.ok(
+    Math.abs(corruptedVaalRowOff.points - 70.4) < 0.2,
+    `Expected +70.4 pts for 22% Vaal enchant, got ${corruptedVaalRowOff.points}`
+  );
+
+  // And when Holistic Evasion is ON, that Corrupted Vaal enchant is suppressed by IN HOLISTIC (`0 pts`)
+  const evalCorruptedOn = evaluateItemInPreset({
+    parsed: parsedCorrupted,
+    activeCategoryId: 'armour.chest',
+    activeCategoryLabel: 'Body Armour',
+    resolvedSelectedMods: resolvedSelectedWithVaalEv,
+    maxIlvl: 82,
+    vmaxOverrides: {},
+    thresholdCalc: chestThresholdCalcOn,
+    thresholdSettings: chestThresholdSettings,
+    activeHolisticResult: chestHolisticEv,
+    database: chestDb,
+    manualMappings: {},
+  });
+  const corruptedVaalRowOn = evalCorruptedOn.rows.find((r) => r.mod.id === 'chest::vaal_pct_evasion')!;
+  assert.equal(corruptedVaalRowOn.isCoveredByHolistic, true);
+  assert.equal(corruptedVaalRowOn.points, 0);
+
+  // 2d. Pin as Equipped (0 Runes = ~275.28 vs Include Runes = ~331.28, NEVER ~811.28!) + Saved Preset Trade URL isolation
+  const chestPreset = {
+    ...createExampleBootsPreset('Standard'),
+    id: 'preset-pandemonium',
+    name: 'Body Armour DEX',
+    categoryId: 'armour.chest',
+    defenseSubtype: 'dex' as const,
+    baseType: 'Exquisite Vest',
+    maxIlvl: 82,
+    selectedMods: selectedWithVaalEv,
+    holisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'ev' as const, perfectionPct: 75 },
+    pinnedItem: { rawText: pandemoniumText, pinnedAt: Date.now() },
+  };
+  const pinnedChest0Runes = evaluatePinnedItemAgainstPreset(pandemoniumText, chestPreset, chestDb, {
+    includeSocketedRunes: false,
+  });
+  const pinnedChestWithRunes = evaluatePinnedItemAgainstPreset(pandemoniumText, chestPreset, chestDb, {
+    includeSocketedRunes: true,
+  });
+  assert.equal(pinnedChest0Runes.isValid, true);
+  assert.ok(
+    Math.abs((pinnedChest0Runes.weightedScore ?? 0) - 275.28) < 0.25,
+    `Expected ~275.28 at 0 Runes, got ${pinnedChest0Runes.weightedScore}`
+  );
+  assert.ok(
+    Math.abs((pinnedChestWithRunes.weightedScore ?? 0) - 331.28) < 0.25,
+    `Expected ~331.28 with Runes, got ${pinnedChestWithRunes.weightedScore}`
+  );
+  assert.ok((pinnedChest0Runes.weightedPerfectionPct ?? 999) < 100);
+  assert.ok((pinnedChestWithRunes.weightedPerfectionPct ?? 999) < 110);
+
+  const upgradeTradeOn = buildUpgradePlus10TradeUrl(chestPreset, pinnedChest0Runes, chestDb, {
+    league: 'Standard',
+  });
+  assert.ok(upgradeTradeOn && upgradeTradeOn.payload);
+  const weightGroupOn = upgradeTradeOn.payload.query.stats.find((g) => g.type === 'weight');
+  assert.ok(weightGroupOn);
+  assert.ok(!weightGroupOn!.filters.some((f) => f.id === 'explicit.stat_124859000'));
+  assert.ok(!weightGroupOn!.filters.some((f) => f.id === 'enchant.stat_124859000'));
+
+  // With Holistic OFF: Trade payload emits enchant.stat_124859000, NEVER explicit.stat_124859000
+  const chestPresetOff = {
+    ...chestPreset,
+    holisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' as const, perfectionPct: 75 },
+  };
+  const pinnedChestOff = evaluatePinnedItemAgainstPreset(pandemoniumText, chestPresetOff, chestDb, {
+    includeSocketedRunes: false,
+  });
+  const upgradeTradeOff = buildUpgradePlus10TradeUrl(chestPresetOff, pinnedChestOff, chestDb, {
+    league: 'Standard',
+  });
+  assert.ok(upgradeTradeOff && upgradeTradeOff.payload);
+  const weightGroupOff = upgradeTradeOff.payload.query.stats.find((g) => g.type === 'weight')!;
+  assert.ok(weightGroupOff.filters.some((f) => f.id === 'enchant.stat_124859000'));
+  assert.ok(!weightGroupOff.filters.some((f) => f.id === 'explicit.stat_124859000'));
+
+  // 3. Holistic suppression & Auto-Holistic coverage for VAAL local weapon mods (including flat Chaos Damage) vs global VAAL mods
+  const bowVaalMods: ModDefinition[] = [
+    {
+      id: 'bow::vaal_pct_phys',
+      group: 'VaalPhysPct',
+      categoryId: 'weapon.bow',
+      text: '#% increased Physical Damage',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 25 }] }],
+    },
+    {
+      id: 'bow::vaal_ias',
+      group: 'VaalIAS',
+      categoryId: 'weapon.bow',
+      text: '#% increased Attack Speed',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 6, max: 10 }] }],
+    },
+    {
+      id: 'bow::vaal_flat_chaos',
+      group: 'VaalFlatChaos',
+      categoryId: 'weapon.bow',
+      text: 'Adds # to # Chaos Damage',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: true,
+      isLocal: true,
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 15 }, { min: 20, max: 30 }] }],
+    },
+    {
+      id: 'bow::vaal_spirit',
+      group: 'VaalSpirit',
+      categoryId: 'weapon.bow',
+      text: '+# to Spirit',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: false,
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 25 }] }],
+    },
+  ];
+  const bowDpsSuppressed = getActiveHolisticLocalModIds(bowVaalMods, 'weapon.bow', 'all', 'dps', 82, true);
+  assert.equal(bowDpsSuppressed.has('bow::vaal_pct_phys'), true);
+  assert.equal(bowDpsSuppressed.has('bow::vaal_ias'), true);
+  assert.equal(bowDpsSuppressed.has('bow::vaal_flat_chaos'), true);
+  assert.equal(bowDpsSuppressed.has('bow::vaal_spirit'), false);
+
+  // Jewellery/Jewel global defence mods are NEVER suppressed by Holistic
+  const amuletDefMods: ModDefinition[] = [
+    {
+      id: 'amulet::vaal_pct_es',
+      group: 'VaalES',
+      categoryId: 'accessory.amulet',
+      text: '#% increased maximum Energy Shield',
+      affixType: 'implicit',
+      pool: 'corrupted',
+      isRangeMod: false,
+      isLocal: false,
+      tiers: [{ id: 't1', name: 'Vaal', tierNumber: 1, requiredLevel: 1, values: [{ min: 10, max: 15 }] }],
+    },
+  ];
+  assert.equal(getActiveHolisticLocalModIds(amuletDefMods, 'accessory.amulet', 'all', 'es', 82, false).size, 0);
+
+  // Meta-Preset Auto-Holistic skips local VAAL defence mods on armour while keeping global VAAL mods
+  const metaPool = aggregateMetaModPool({
+    gearScopeCategories: ['armour.chest'],
+    defenseBases: ['dex'],
+    maxIlvl: 82,
+    database: chestDb,
+    customMods: [],
+    essenceExclusiveOnly: false,
+  });
+  const metaVaalEvEntry = metaPool.corruptedImplicits.find(
+    (e) => e.section === 'corrupted' && e.text === '#% increased Evasion Rating'
+  )!;
+  const metaVaalMaxResEntry = metaPool.corruptedImplicits.find(
+    (e) => e.section === 'corrupted' && e.text === '+#% to all Maximum Elemental Resistances'
+  )!;
+  assert.ok(metaVaalEvEntry && metaVaalMaxResEntry);
+  const projectedChest = projectMetaPresetToSlot({
+    metaConfig: {
+      ...createDefaultMetaPresetConfig(),
+      gearScopeCategories: ['armour.chest'],
+      defenseBases: ['dex'],
+      autoHolisticArmour: 'on',
+      selectedMods: [
+        {
+          poolKey: metaVaalEvEntry.poolKey,
+          section: 'corrupted',
+          text: metaVaalEvEntry.text,
+          multiplier: 0.8,
+          mode: 'weighted',
+        },
+        {
+          poolKey: metaVaalMaxResEntry.poolKey,
+          section: 'corrupted',
+          text: metaVaalMaxResEntry.text,
+          multiplier: 1.5,
+          mode: 'weighted',
+        },
+      ],
+    },
+    metaPresetName: 'DEX Meta',
+    targetCategoryId: 'armour.chest',
+    currentCategoryId: 'armour.chest',
+    currentDefenseSubtype: 'dex',
+    currentBaseType: 'Exquisite Vest',
+    currentHolisticTarget: { ...DEFAULT_HOLISTIC_TARGET, mode: 'off' },
+    rareMaxIlvl: 82,
+    database: chestDb,
+    customMods: [],
+  });
+  assert.equal(projectedChest.selectedMods.some((s) => s.modId === 'chest::vaal_pct_evasion'), false);
+  assert.equal(projectedChest.selectedMods.some((s) => s.modId === 'chest::vaal_max_all_ele_res'), true);
+
+  // 4. IN PSEUDO coverage for VAAL Life, Resists, Attributes, and Rarity mods
+  const coverageAll = getActivePseudoCoverage([
+    { mod: pseudoLifeMod, mode: 'weight', multiplier: 1.0 },
+    { mod: pseudoEleResMod, mode: 'weight', multiplier: 1.0 },
+    { mod: pseudoRarityMod, mode: 'weight', multiplier: 1.0 },
+    { mod: pseudoDexMod, mode: 'weight', multiplier: 1.0 },
+  ]);
+  assert.equal(
+    isModCoveredByPseudo(
+      chestMods.find((m) => m.id === 'chest::vaal_max_life')!,
+      coverageAll.coveredDomains,
+      coverageAll.activeWeightedPseudoKinds
+    ),
+    true
+  );
+  assert.equal(
+    isModCoveredByPseudo(
+      chestMods.find((m) => m.id === 'chest::vaal_all_ele_res')!,
+      coverageAll.coveredDomains,
+      coverageAll.activeWeightedPseudoKinds
+    ),
+    true
+  );
+  assert.equal(
+    isModCoveredByPseudo(
+      chestMods.find((m) => m.id === 'chest::vaal_rarity')!,
+      coverageAll.coveredDomains,
+      coverageAll.activeWeightedPseudoKinds
+    ),
+    true
+  );
+  assert.equal(
+    isModCoveredByPseudo(
+      chestMods.find((m) => m.id === 'chest::vaal_dex')!,
+      coverageAll.coveredDomains,
+      coverageAll.activeWeightedPseudoKinds
+    ),
+    true
+  );
+  assert.equal(
+    isModCoveredByPseudo(
+      chestMods.find((m) => m.id === 'chest::vaal_max_all_ele_res')!,
+      coverageAll.coveredDomains,
+      coverageAll.activeWeightedPseudoKinds
+    ),
+    false
+  );
+});

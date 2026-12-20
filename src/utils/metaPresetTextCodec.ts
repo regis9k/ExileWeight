@@ -274,12 +274,12 @@ export function buildMetaPresetAiPrompt(
   const holisticInstructions: string[] = [];
   if (metaContext.autoHolisticArmour === 'on') {
     holisticInstructions.push(
-      'Auto-Holistic Armour is ON: skip local Armour, Evasion Rating, and Energy Shield mods that only roll on armour slots (`Body Armour`, `Helmet`, `Gloves`, `Boots`, shields/focus) since Holistic Defence targets them automatically. Always check the `Slots` column — global or jewellery/jewel defence mods (e.g. `Amulet`, `Ring`, `Jewel`, `Time-Lost Jewel`) should still be weighted if valuable.'
+      'Auto-Holistic Armour is ON: skip local Armour, Evasion Rating, and Energy Shield mods across `BASE/DESEC/ESSENCE/VAAL` that only roll on armour slots (`Body Armour`, `Helmet`, `Gloves`, `Boots`, shields/focus) since Holistic Defence targets them automatically. Always check the `Slots` column — global or jewellery/jewel defence mods (e.g. `Amulet`, `Ring`, `Jewel`, `Time-Lost Jewel`) and global `VAAL` mods (`+#% to all Maximum Elemental Resistances`, `+# to Spirit`, `#% increased Movement Speed`) should still be weighted if valuable.'
     );
   }
   if (metaContext.autoHolisticWeapon !== 'off') {
     holisticInstructions.push(
-      `Auto-Holistic Weapon (${weaponStatus}) is ON: skip local weapon damage and weapon-only Attack Speed mods handled automatically by Holistic Weapon DPS. Always check the \`Slots\` column — shared mods that also roll on non-weapon slots (e.g. \`Attack Speed\` on \`Gloves\`, flat attack damage on \`Gloves\`/\`Ring\`, or weapon crit / \`+Level of Skills\`) should still be weighted properly if valuable.`
+      `Auto-Holistic Weapon (${weaponStatus}) is ON: skip local weapon damage and weapon-only Attack Speed mods across \`BASE/DESEC/ESSENCE/VAAL\` handled automatically by Holistic Weapon DPS. Always check the \`Slots\` column — shared mods that also roll on non-weapon slots (e.g. \`Attack Speed\` on \`Gloves\`, flat attack damage on \`Gloves\`/\`Ring\`, or weapon crit / \`+Level of Skills\`) should still be weighted properly if valuable.`
     );
   }
   if (holisticInstructions.length === 0) {

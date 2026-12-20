@@ -40,6 +40,7 @@ import {
 import {
   getInflatingRuneStatsForHolisticMode,
   getOrBuildStatLookupIndex,
+  isAllowedTradeStatIdForPool,
   resolveModTradeStat,
 } from './statMatcher';
 import { normalizeParetoSweepState } from './paretoSweepEngine';
@@ -259,6 +260,10 @@ function resolveRarePresetContext(
       if (!mod) return null;
       const constraint = resolveModConstraintMode(sel);
       const resolvedStat = resolveModTradeStat(mod, statIndex, manualMappings);
+      const safeStatId =
+        mod.isPseudo || isAllowedTradeStatIdForPool(mod.pool, resolvedStat.statId)
+          ? resolvedStat.statId
+          : undefined;
       return {
         mod,
         multiplier: sel.multiplier,
@@ -266,7 +271,7 @@ function resolveRarePresetContext(
         countGroup: constraint.countGroup,
         required: constraint.mode === 'req' || Boolean(sel.required),
         reqMin: sel.reqMin ?? '',
-        resolvedStatId: resolvedStat.statId,
+        resolvedStatId: safeStatId,
         rawConfig: sel as SelectedModConfig,
       };
     })

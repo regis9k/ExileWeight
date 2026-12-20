@@ -46,7 +46,7 @@ import {
 } from './statMatcher';
 import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 12;
+export const CURRENT_REPOE_SCHEMA_VERSION = 13;
 
 type RepoePropValue = number | { min?: number; max?: number };
 

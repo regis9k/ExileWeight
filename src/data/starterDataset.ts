@@ -174,6 +174,22 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'desecrated.stat_3917489142', text: '#% increased Rarity of Items found', type: 'desecrated' },
   { id: 'desecrated.stat_3981240776', text: '+# to Spirit', type: 'desecrated' },
 
+  // Vaal Corruption Enchantments (PoE 2 Trade API `enchant.*` pool)
+  { id: 'enchant.stat_124859000', text: '#% increased Evasion Rating (Local)', type: 'enchant' },
+  { id: 'enchant.stat_1062208444', text: '#% increased Armour (Local)', type: 'enchant' },
+  { id: 'enchant.stat_4015621042', text: '#% increased Energy Shield (Local)', type: 'enchant' },
+  { id: 'enchant.stat_3299347043', text: '+# to maximum Life', type: 'enchant' },
+  { id: 'enchant.stat_3372524247', text: '+#% to Fire Resistance', type: 'enchant' },
+  { id: 'enchant.stat_4220027924', text: '+#% to Cold Resistance', type: 'enchant' },
+  { id: 'enchant.stat_1671376347', text: '+#% to Lightning Resistance', type: 'enchant' },
+  { id: 'enchant.stat_2923486259', text: '+#% to Chaos Resistance', type: 'enchant' },
+  { id: 'enchant.stat_2901986750', text: '+#% to all Elemental Resistances', type: 'enchant' },
+  { id: 'enchant.stat_3917489142', text: '#% increased Rarity of Items found', type: 'enchant' },
+  { id: 'enchant.stat_3261801346', text: '+# to Dexterity', type: 'enchant' },
+  { id: 'enchant.stat_4080418644', text: '+# to Strength', type: 'enchant' },
+  { id: 'enchant.stat_328541901', text: '+# to Intelligence', type: 'enchant' },
+  { id: 'enchant.stat_1725749947', text: '+#% to all Maximum Elemental Resistances', type: 'enchant' },
+
   // Socketed Rune / Soul Core stats (PoE 2 Trade API `rune.*` pool)
   { id: 'rune.stat_3321629045', text: '#% increased Armour, Evasion and Energy Shield', type: 'rune' },
   { id: 'rune.stat_1062208444', text: '#% increased Armour', type: 'rune' },
@@ -615,6 +631,59 @@ const STARTER_GLOVES_MODS: ModDefinition[] = [
     tiers: [
       { id: 'SpecRage2', name: 'of the Berserker', tierNumber: 1, requiredLevel: 76, values: [{ min: 2, max: 3 }] },
       { id: 'SpecRage1', name: 'of Ire', tierNumber: 2, requiredLevel: 55, values: [{ min: 1, max: 2 }] },
+    ],
+  },
+
+  // === VAAL CORRUPTED ENCHANTMENTS ===
+  {
+    id: 'starter::armour.gloves::vaal_pct_evasion',
+    group: 'VaalLocalEvasionPercent',
+    categoryId: 'armour.gloves',
+    text: '#% increased Evasion Rating',
+    affixType: 'implicit',
+    pool: 'corrupted',
+    poolLabel: 'Vaal Implicit',
+    isRangeMod: false,
+    isLocal: true,
+    statIds: ['local_evasion_rating_+%'],
+    tradeStatId: 'enchant.stat_124859000',
+    tradeStatText: '#% increased Evasion Rating (Local)',
+    tiers: [
+      { id: 'GlovesVaalEv1', name: 'Corrupted', tierNumber: 1, requiredLevel: 1, values: [{ min: 15, max: 25 }] },
+    ],
+  },
+  {
+    id: 'starter::armour.gloves::vaal_max_life',
+    group: 'VaalMaxLife',
+    categoryId: 'armour.gloves',
+    text: '+# to maximum Life',
+    affixType: 'implicit',
+    pool: 'corrupted',
+    poolLabel: 'Vaal Implicit',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['base_maximum_life'],
+    tradeStatId: 'enchant.stat_3299347043',
+    tradeStatText: '+# to maximum Life',
+    tiers: [
+      { id: 'GlovesVaalLife1', name: 'Corrupted', tierNumber: 1, requiredLevel: 1, values: [{ min: 25, max: 40 }] },
+    ],
+  },
+  {
+    id: 'starter::armour.gloves::vaal_max_all_ele_res',
+    group: 'VaalMaxAllEleRes',
+    categoryId: 'armour.gloves',
+    text: '+#% to all Maximum Elemental Resistances',
+    affixType: 'implicit',
+    pool: 'corrupted',
+    poolLabel: 'Vaal Implicit',
+    isRangeMod: false,
+    isLocal: false,
+    statIds: ['additional_maximum_all_elemental_resistances_%'],
+    tradeStatId: 'enchant.stat_1725749947',
+    tradeStatText: '+#% to all Maximum Elemental Resistances',
+    tiers: [
+      { id: 'GlovesVaalMaxRes1', name: 'Corrupted', tierNumber: 1, requiredLevel: 1, values: [{ min: 1, max: 2 }] },
     ],
   },
 ];

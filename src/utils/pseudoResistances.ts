@@ -2150,7 +2150,8 @@ export type PseudoAtomicDomain =
   | 'fire_res'
   | 'cold_res'
   | 'lightning_res'
-  | 'chaos_res';
+  | 'chaos_res'
+  | 'rarity';
 
 export interface ActivePseudoCoverage {
   coveredDomains: Set<PseudoAtomicDomain>;
@@ -2194,6 +2195,7 @@ const SINGLE_COMPONENT_DOMAIN_MAP: Record<string, readonly PseudoAtomicDomain[]>
     'lightning_res',
     'chaos_res',
   ],
+  '#% increased rarity of items found': ['rarity'],
 };
 
 function classifyAtomicStatComponent(rawPart: string): readonly PseudoAtomicDomain[] | null {
@@ -2261,6 +2263,9 @@ export function getActivePseudoCoverage(
         break;
       case 'total_chaos_res':
         coveredDomains.add('chaos_res');
+        break;
+      case 'total_rarity':
+        coveredDomains.add('rarity');
         break;
       default:
         break;

@@ -891,11 +891,24 @@ export function extractTradeStatHash(statId: string): string | null {
   return statId.slice(dotIdx + 1);
 }
 
+export function isAllowedTradeStatIdForPool(
+  pool: ModDefinition['pool'],
+  statId?: string
+): boolean {
+  if (!statId) return false;
+  if (pool === 'corrupted') {
+    const dotIdx = statId.indexOf('.');
+    const prefix = dotIdx > 0 ? statId.slice(0, dotIdx).toLowerCase() : '';
+    return prefix === 'enchant' || prefix === 'implicit';
+  }
+  return true;
+}
+
 export function getPreferredPoolTypesForMod(mod: ModDefinition): string[] {
   if (mod.categoryId === 'sanctum.relic') {
     return ['sanctum', 'explicit', 'implicit', 'desecrated', 'fractured', 'pseudo'];
   }
-  if (mod.pool === 'corrupted') return ['implicit', 'explicit', 'enchant', 'fractured'];
+  if (mod.pool === 'corrupted') return ['enchant', 'implicit'];
   if (mod.pool === 'desecrated') return ['desecrated', 'explicit', 'fractured', 'pseudo'];
   if (mod.poolLabel && /\bfractured\b/i.test(mod.poolLabel)) {
     return ['fractured', 'explicit', 'desecrated', 'pseudo'];
@@ -964,8 +977,9 @@ function resolveStatHashInIndex(
 
 /**
  * Checks Tier 1 manual user overrides (both legacy `mod.id` keys and RePoE-keyed `repoe::statId` keys).
- * For RePoE-keyed overrides, dynamically projects the numeric stat hash across pools (`explicit.` / `desecrated.` / `implicit.`)
+ * For RePoE-keyed overrides, dynamically projects the numeric stat hash across pools (`explicit.` / `desecrated.` / `enchant.` / `implicit.`)
  * when that hash exists in the mod's preferred Trade pool.
+ * VAAL (`pool === 'corrupted'`) mods NEVER accept `explicit.*`, `desecrated.*`, or `fractured.*` IDs.
  */
 export const MIN_FULL_TRADE_STATS_FOR_STALE_OVERRIDE_CHECK = 500;
 
@@ -978,22 +992,26 @@ export function lookupManualOverrideForMod(
   // Only discard missing manual override IDs when a complete live Trade Stats catalog is loaded
   // (starter DBs and small subsets don't contain every valid GGG Trade stat ID).
   const validateExisting = index.byId.size >= MIN_FULL_TRADE_STATS_FOR_STALE_OVERRIDE_CHECK;
+  const isCorruptedPool = mod.pool === 'corrupted';
 
   // 1a. Backwards-compatible legacy or explicit per-mod override keyed by `mod.id`
   const direct = manualMappings[mod.id];
   if (direct && direct.statId) {
-    if (!validateExisting) {
+    if (isCorruptedPool && !isAllowedTradeStatIdForPool('corrupted', direct.statId)) {
+      // Never allow stale explicit/desecrated/fractured override on a VAAL mod
+    } else if (!validateExisting) {
       return { statId: direct.statId, statText: direct.statText, isRepoeScoped: false };
+    } else {
+      const liveDirect = index.byId.get(direct.statId);
+      if (liveDirect) {
+        return {
+          statId: direct.statId,
+          statText: liveDirect.text || direct.statText,
+          isRepoeScoped: false,
+        };
+      }
+      // Stale override whose Trade statId no longer exists after a patch — fall through cleanly
     }
-    const liveDirect = index.byId.get(direct.statId);
-    if (liveDirect) {
-      return {
-        statId: direct.statId,
-        statText: liveDirect.text || direct.statText,
-        isRepoeScoped: false,
-      };
-    }
-    // Stale override whose Trade statId no longer exists after a patch — fall through cleanly
   }
 
   // 1b. Cross-category RePoE stat ID override (`repoe::<statId>`)
@@ -1009,7 +1027,7 @@ export function lookupManualOverrideForMod(
     : 'explicit';
 
   if (hash && overrideType !== preferredTypes[0]) {
-    const poolProjected = index.byId.get(`${preferredTypes[0]}.${hash}`);
+    const poolProjected = resolveStatHashInIndex(hash, preferredTypes, index);
     if (poolProjected) {
       return {
         statId: poolProjected.id,
@@ -1017,6 +1035,11 @@ export function lookupManualOverrideForMod(
         isRepoeScoped: true,
       };
     }
+  }
+
+  // VAAL mods MUST NEVER fall back to an explicit/desecrated/fractured `repoe::` override
+  if (isCorruptedPool && !isAllowedTradeStatIdForPool('corrupted', repoeOverride.statId)) {
+    return null;
   }
 
   if (validateExisting) {
@@ -1047,16 +1070,18 @@ interface CandidatePickResult {
 function pickBestCandidateWithTier(
   candidates: TradeStatEntry[],
   preferredTypes: string[],
-  preferLocal: boolean
+  preferLocal: boolean,
+  strictPoolOnly = false
 ): CandidatePickResult | undefined {
   if (candidates.length === 0) return undefined;
 
-  // Step 1: Select highest-priority Trade pool (e.g. `explicit` for Base, `desecrated` for Desecrated, `implicit` for Vaal)
+  // Step 1: Select highest-priority Trade pool (e.g. `explicit` for Base, `desecrated` for Desecrated, `enchant`/`implicit` for Vaal)
   let bestPoolScore = -Infinity;
   let poolCandidates: TradeStatEntry[] = [];
 
   for (const cand of candidates) {
     const typeIdx = preferredTypes.indexOf(cand.type);
+    if (strictPoolOnly && typeIdx < 0) continue;
     const poolScore =
       typeIdx >= 0 ? (preferredTypes.length - typeIdx) * 10 : cand.type === 'explicit' ? 5 : 0;
 
@@ -1106,7 +1131,8 @@ function matchSingleTemplateWithTier(
   templateText: string,
   index: StatLookupIndex,
   preferredTypes: string[],
-  isLocal: boolean
+  isLocal: boolean,
+  strictPoolOnly = false
 ): CandidatePickResult | undefined {
   const rawNorm = normalizeStatTemplate(templateText);
   const strippedNorm = stripLocalSuffix(rawNorm);
@@ -1117,7 +1143,12 @@ function matchSingleTemplateWithTier(
   // so Tier 3 EE2 `(Local)` disambiguation and Tier 4 ambiguity detection see the full candidate set)
   const strippedNormCandidates = index.byStrippedNorm.get(strippedNorm);
   if (strippedNormCandidates && strippedNormCandidates.length > 0) {
-    const picked = pickBestCandidateWithTier(strippedNormCandidates, preferredTypes, isLocal);
+    const picked = pickBestCandidateWithTier(
+      strippedNormCandidates,
+      preferredTypes,
+      isLocal,
+      strictPoolOnly
+    );
     if (picked) return picked;
   }
 
@@ -1125,7 +1156,12 @@ function matchSingleTemplateWithTier(
   if (rawNorm !== strippedNorm) {
     const rawNormCandidates = index.byNorm.get(rawNorm);
     if (rawNormCandidates && rawNormCandidates.length > 0) {
-      const picked = pickBestCandidateWithTier(rawNormCandidates, preferredTypes, isLocal);
+      const picked = pickBestCandidateWithTier(
+        rawNormCandidates,
+        preferredTypes,
+        isLocal,
+        strictPoolOnly
+      );
       if (picked) return picked;
     }
   }
@@ -1133,14 +1169,24 @@ function matchSingleTemplateWithTier(
   // Pass 3: Pluralization/synonym-tolerant stem template (stripped + raw)
   const strippedStemCandidates = index.byStrippedStem.get(strippedStem);
   if (strippedStemCandidates && strippedStemCandidates.length > 0) {
-    const picked = pickBestCandidateWithTier(strippedStemCandidates, preferredTypes, isLocal);
+    const picked = pickBestCandidateWithTier(
+      strippedStemCandidates,
+      preferredTypes,
+      isLocal,
+      strictPoolOnly
+    );
     if (picked) return picked;
   }
 
   if (rawStem !== strippedStem) {
     const rawStemCandidates = index.byStem.get(rawStem);
     if (rawStemCandidates && rawStemCandidates.length > 0) {
-      const picked = pickBestCandidateWithTier(rawStemCandidates, preferredTypes, isLocal);
+      const picked = pickBestCandidateWithTier(
+        rawStemCandidates,
+        preferredTypes,
+        isLocal,
+        strictPoolOnly
+      );
       if (picked) return picked;
     }
   }
@@ -1308,9 +1354,13 @@ export function matchModToTradeStat(
     }
   }
 
+  const strictPoolOnly = mod.pool === 'corrupted';
+
   // Tier 2: Built-in verified RePoE -> Trade hash dictionary (`VERIFIED_REPOE_TRADE_MAP`)
   // Skip normal gear hashes for Relics unless the exact hash exists under `sanctum.*`, so
   // Relic stats always bind cleanly to PoE 2 Trade's `sanctum.stat_*` group.
+  // For VAAL (`pool === 'corrupted'`) mods, ONLY bind when the hash actually exists under `enchant.*` or `implicit.*`
+  // in the loaded Trade index — NEVER synthesize or fall back to `explicit.*`.
   if (primaryRepoeStatId && !isTimeLostGrantedRadiusMod) {
     const verifiedHash = VERIFIED_REPOE_TRADE_MAP[primaryRepoeStatId];
     if (verifiedHash) {
@@ -1339,23 +1389,31 @@ export function matchModToTradeStat(
           };
         }
         // If the upstream mirror omitted a verified official GGG hash, still emit the verified pool-prefixed ID
-        // so core stats (Armour, Evasion, ES, Attack Speed, Spirit, Accuracy, etc.) never degrade to `Map ID`.
-        const primaryPool = preferredTypes[0] ?? 'explicit';
-        return {
-          statId: `${primaryPool}.${verifiedHash}`,
-          statText: mod.statTexts?.[0] ?? mod.text,
-          isManual: false,
-          resolutionTier: 'verified_map',
-          primaryRepoeStatId,
-          isLocal: effectiveIsLocal,
-        };
+        // for standard non-VAAL pools so core stats never degrade to `Map ID`.
+        // VAAL mods are strictly excluded from synthetic fallback when absent from Trade's `enchant`/`implicit` pool.
+        if (!strictPoolOnly) {
+          const primaryPool = preferredTypes[0] ?? 'explicit';
+          return {
+            statId: `${primaryPool}.${verifiedHash}`,
+            statText: mod.statTexts?.[0] ?? mod.text,
+            isManual: false,
+            resolutionTier: 'verified_map',
+            primaryRepoeStatId,
+            isLocal: effectiveIsLocal,
+          };
+        }
       }
     }
 
     // Tier 2.5: Exact O(1) match via Exiled Exchange 2 `repoeStatId` (`id` field in stats.ndjson)
     const repoeCandidates = index.byRepoeId.get(primaryRepoeStatId);
     if (repoeCandidates && repoeCandidates.length > 0) {
-      const picked = pickBestCandidateWithTier(repoeCandidates, preferredTypes, effectiveIsLocal);
+      const picked = pickBestCandidateWithTier(
+        repoeCandidates,
+        preferredTypes,
+        effectiveIsLocal,
+        strictPoolOnly
+      );
       if (picked) {
         return {
           statId: picked.entry.id,
@@ -1370,7 +1428,13 @@ export function matchModToTradeStat(
   }
 
   // Tier 3 & 4: Full mod text match (handles single-stat mods and combined Trade stats like Armour & Evasion)
-  const fullHit = matchSingleTemplateWithTier(mod.text, index, preferredTypes, effectiveIsLocal);
+  const fullHit = matchSingleTemplateWithTier(
+    mod.text,
+    index,
+    preferredTypes,
+    effectiveIsLocal,
+    strictPoolOnly
+  );
   if (fullHit) {
     return {
       statId: fullHit.entry.id,
@@ -1422,19 +1486,26 @@ export function matchModToTradeStat(
             isLocal: subIsLocal,
           };
         }
-        const primaryPool = preferredTypes[0] ?? 'explicit';
-        return {
-          statId: `${primaryPool}.${subVerifiedHash}`,
-          statText: subText,
-          isManual: false,
-          resolutionTier: 'verified_map',
-          primaryRepoeStatId: subRepoeId,
-          isLocal: subIsLocal,
-        };
+        if (!strictPoolOnly) {
+          const primaryPool = preferredTypes[0] ?? 'explicit';
+          return {
+            statId: `${primaryPool}.${subVerifiedHash}`,
+            statText: subText,
+            isManual: false,
+            resolutionTier: 'verified_map',
+            primaryRepoeStatId: subRepoeId,
+            isLocal: subIsLocal,
+          };
+        }
       }
       const subRepoeCandidates = index.byRepoeId.get(subRepoeId);
       if (subRepoeCandidates && subRepoeCandidates.length > 0) {
-        const picked = pickBestCandidateWithTier(subRepoeCandidates, preferredTypes, subIsLocal);
+        const picked = pickBestCandidateWithTier(
+          subRepoeCandidates,
+          preferredTypes,
+          subIsLocal,
+          strictPoolOnly
+        );
         if (picked) {
           return {
             statId: picked.entry.id,
@@ -1448,7 +1519,13 @@ export function matchModToTradeStat(
       }
     }
 
-    const subHit = matchSingleTemplateWithTier(subText, index, preferredTypes, subIsLocal);
+    const subHit = matchSingleTemplateWithTier(
+      subText,
+      index,
+      preferredTypes,
+      subIsLocal,
+      strictPoolOnly
+    );
     if (subHit) {
       return {
         statId: subHit.entry.id,
@@ -1469,7 +1546,12 @@ export function matchModToTradeStat(
     const tokenKey = tokens.join('|');
     const tokCandidates = index.byTokenKey.get(tokenKey);
     if (tokCandidates && tokCandidates.length > 0) {
-      const picked = pickBestCandidateWithTier(tokCandidates, preferredTypes, effectiveIsLocal);
+      const picked = pickBestCandidateWithTier(
+        tokCandidates,
+        preferredTypes,
+        effectiveIsLocal,
+        strictPoolOnly
+      );
       if (picked) {
         return {
           statId: picked.entry.id,
@@ -1483,8 +1565,9 @@ export function matchModToTradeStat(
     }
   }
 
-  // Preserve pre-bundled tradeStatId if no new index matches (e.g. starter mode)
-  if (mod.tradeStatId) {
+  // Preserve pre-bundled tradeStatId if no new index matches (e.g. starter mode),
+  // strictly rejecting any stale non-`enchant.*`/`implicit.*` ID on VAAL (`corrupted`) mods.
+  if (mod.tradeStatId && isAllowedTradeStatIdForPool(mod.pool, mod.tradeStatId)) {
     return {
       statId: mod.tradeStatId,
       statText: mod.tradeStatText ?? mod.text,
@@ -1543,7 +1626,7 @@ export function findMatchingTradeCandidates(
     (resolvedStatId && resolvedStatId.includes('.')
       ? resolvedStatId.split('.')[0].toLowerCase()
       : mod.pool === 'corrupted'
-        ? 'implicit'
+        ? 'enchant'
         : mod.pool === 'desecrated'
           ? 'desecrated'
           : 'explicit');
@@ -1562,6 +1645,9 @@ export function findMatchingTradeCandidates(
   const addList = (list?: TradeStatEntry[]) => {
     if (!list) return;
     for (const entry of list) {
+      if (mod.pool === 'corrupted' && !isAllowedTradeStatIdForPool('corrupted', entry.id)) {
+        continue;
+      }
       if (!seen.has(entry.id)) {
         seen.set(entry.id, entry);
       }
@@ -1584,7 +1670,11 @@ export function findMatchingTradeCandidates(
     }
   }
 
-  if (resolvedEntry && !seen.has(resolvedEntry.id)) {
+  if (
+    resolvedEntry &&
+    !seen.has(resolvedEntry.id) &&
+    isAllowedTradeStatIdForPool(mod.pool, resolvedEntry.id)
+  ) {
     seen.set(resolvedEntry.id, resolvedEntry);
   }
 

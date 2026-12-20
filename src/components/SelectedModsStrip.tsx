@@ -22,6 +22,7 @@ interface SelectedModsStripProps {
   maxIlvl: number;
   vmaxOverrides: VmaxOverrides;
   pseudoCoveredModIds?: Set<string>;
+  holisticLocalModIds?: Set<string>;
   onMultiplierChange: (modId: string, rawValue: string) => void;
   onCycleMode: (modId: string) => void;
   onReqMinChange: (modId: string, rawValue: string) => void;
@@ -35,6 +36,7 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
   maxIlvl,
   vmaxOverrides,
   pseudoCoveredModIds,
+  holisticLocalModIds,
   onMultiplierChange,
   onCycleMode,
   onReqMinChange,
@@ -216,12 +218,15 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                     : String(multiplier);
 
               const isInPseudo = Boolean(pseudoCoveredModIds && pseudoCoveredModIds.has(mod.id));
+              const isInHolistic = Boolean(holisticLocalModIds && holisticLocalModIds.has(mod.id));
+              const isWeightSuppressed = isInPseudo || isInHolistic;
               const isReqMode = mode === 'req';
               const isNotMode = mode === 'not';
               const isCountMode = mode === 'count';
               const isPseudoSuppressedWeighted = isInPseudo && mode === 'weighted';
-              const isRequiredOnly = isReqMode && (multiplier === 0 || isInPseudo);
-              const isCountOnly = isCountMode && (multiplier === 0 || isInPseudo);
+              const isHolisticSuppressedWeighted = isInHolistic && mode === 'weighted';
+              const isRequiredOnly = isReqMode && (multiplier === 0 || isWeightSuppressed);
+              const isCountOnly = isCountMode && (multiplier === 0 || isWeightSuppressed);
               const showMinInput = isReqMode || isCountMode;
               const countStyle = isCountMode ? getCountGroupStyle(countGroup) : null;
               const modeLabel = getModeButtonLabel(mode, countGroup);
@@ -275,6 +280,15 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                       {mod.text}
                     </span>
 
+                    {isInHolistic && (
+                      <span
+                        className="px-1 py-0.5 rounded text-[8.5px] font-mono font-semibold tracking-wider bg-[#2b2210] text-[#f5c451] border border-[#735720] shrink-0"
+                        title="Covered by active Holistic Target — omitted from Weighted Sum (REQ / NOT / COUNT still apply)"
+                      >
+                        IN HOLISTIC
+                      </span>
+                    )}
+
                     {isInPseudo && (
                       <span
                         className="px-1 py-0.5 rounded text-[8.5px] font-mono font-semibold tracking-wider bg-[#102338] text-[#7dd3fc] border border-[#24517a] shrink-0"
@@ -307,8 +321,8 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                       </button>
                     )}
 
-                    {/* 1. Mult input (dimmed when NOT or IN PSEUDO) */}
-                    <div className={`flex items-center gap-0.5 shrink-0 transition-opacity ${isNotMode || isInPseudo ? 'opacity-45' : ''}`}>
+                    {/* 1. Mult input (dimmed when NOT, IN PSEUDO, or IN HOLISTIC) */}
+                    <div className={`flex items-center gap-0.5 shrink-0 transition-opacity ${isNotMode || isWeightSuppressed ? 'opacity-45' : ''}`}>
                       <span className="text-[10px] text-[#7a7870] font-mono">×</span>
                       <input
                         type="text"
@@ -319,7 +333,9 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                             ? 'Excluded (NOT): omitted from Weighted Sum'
                             : isInPseudo
                               ? 'Covered by active PSEUDO mod — weighted score suppressed (REQ / NOT / COUNT still apply)'
-                              : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
+                              : isInHolistic
+                                ? 'Covered by active Holistic Target — weighted score suppressed (REQ / NOT / COUNT still apply)'
+                                : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
                         }
                         value={displayVal}
                         onChange={(e) => onMultiplierChange(mod.id, e.target.value)}
@@ -418,6 +434,13 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                         title="Covered by active PSEUDO mod — omitted from Weighted Sum"
                       >
                         IN PSEUDO
+                      </span>
+                    ) : isHolisticSuppressedWeighted ? (
+                      <span
+                        className="font-mono text-[9.5px] font-semibold text-[#f5c451]/90 w-[62px] text-right shrink-0 whitespace-nowrap"
+                        title="Covered by active Holistic Target — omitted from Weighted Sum"
+                      >
+                        IN HOLISTIC
                       </span>
                     ) : (
                       <span className="font-mono tabular-nums text-[11px] text-[#e0b455] w-[62px] text-right shrink-0 whitespace-nowrap">

@@ -14,7 +14,7 @@ import {
 } from './metaPresetTextCodec';
 
 test('v1.041 buildMetaPresetAiPrompt: excludes 6 technical count pseudos while preserving raw TSV, uses zero-edit conversational BUILD CONTEXT, >= 0.5 scale, Rarity/utility, smart attributes, slot-aware Holistic & anti-hallucination rules', () => {
-  assert.equal(APP_VERSION, '1.041');
+  assert.equal(APP_VERSION, '1.042');
 
   const starter = createStarterDatabase();
   const activePool = aggregateMetaModPool({
@@ -77,11 +77,12 @@ test('v1.041 buildMetaPresetAiPrompt: excludes 6 technical count pseudos while p
     )
   );
 
-  // Live context + slot-aware Holistic Armour & Weapon instructions
+  // Live context + slot-aware Holistic Armour & Weapon instructions (including v1.042 BASE/DESEC/ESSENCE/VAAL)
   assert.ok(promptWithHolistic.includes('Gear Scope: Gloves, Boots, Ring, Bow'));
   assert.ok(promptWithHolistic.includes('Defense Base: DEX/INT'));
   assert.ok(promptWithHolistic.includes('Auto-Holistic: Armour: On · Weapon: pDPS'));
   assert.ok(promptWithHolistic.includes('Always check the `Slots` column'));
+  assert.ok(promptWithHolistic.includes('`BASE/DESEC/ESSENCE/VAAL`'));
   assert.ok(promptWithHolistic.includes('global or jewellery/jewel defence mods'));
   assert.ok(promptWithHolistic.includes('`Attack Speed` on `Gloves`'));
 

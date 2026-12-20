@@ -178,6 +178,7 @@ import {
   getPrimaryRepoeStatKey,
   getPseudoManualMappingKey,
   getRepoeManualMappingKey,
+  isAllowedTradeStatIdForPool,
   remapAllCategoryMods,
   resolveModTradeStat,
 } from './utils/statMatcher';
@@ -1231,12 +1232,53 @@ export default function App() {
     };
   }, [resolvedSelectedMods, categoryMods]);
 
-  // Mapped selected mods with Mult > 0 (excluding NOT mods and IN PSEUDO suppressed mods) that contribute to Weighted Sum & Top-N Theoretical Max
+  const holisticResult = useMemo(
+    () =>
+      calculateHolisticTarget({
+        categoryId: activeCategory.id,
+        defenseSubtype,
+        selectedBaseType: baseType,
+        maxIlvl,
+        maxReqLvl: quickFilters.maxReqLvl,
+        categoryBases,
+        categoryMods,
+        selectedMods,
+        modMap: categoryModById,
+        countGroupMins,
+        openPrefix: quickFilters.openPrefix,
+        openSuffix: quickFilters.openSuffix,
+        targetMatchedMods: thresholdSettings.targetMatchedMods,
+        state: holisticTarget,
+        categories: database.categories,
+      }),
+    [
+      activeCategory.id,
+      defenseSubtype,
+      baseType,
+      maxIlvl,
+      quickFilters.maxReqLvl,
+      quickFilters.openPrefix,
+      quickFilters.openSuffix,
+      categoryBases,
+      categoryMods,
+      selectedMods,
+      categoryModById,
+      countGroupMins,
+      thresholdSettings.targetMatchedMods,
+      holisticTarget,
+      database.categories,
+    ]
+  );
+
+  // Mapped selected mods with Mult > 0 (excluding NOT mods, IN PSEUDO suppressed mods, and IN HOLISTIC local mods)
+  // that contribute to Weighted Sum & Top-N Theoretical Max
   const mappedSelectedEntries = useMemo(() => {
+    const activeHolisticLocalIds = holisticResult.isActive ? holisticResult.localModIds : null;
     return resolvedSelectedMods
       .map((item) => {
         if (item.mode === 'not' || item.multiplier <= 0) return null;
         if (activePseudoCoverage.coveredModIds.has(item.mod.id)) return null;
+        if (activeHolisticLocalIds && activeHolisticLocalIds.has(item.mod.id)) return null;
         if (item.mod.isPseudo && item.mod.pseudoKind && item.mod.pseudoMeta) {
           const expanded = expandPseudoModFilters({
             mod: item.mod,
@@ -1253,6 +1295,7 @@ export default function App() {
           };
         }
         if (!item.resolvedStatId) return null;
+        if (!isAllowedTradeStatIdForPool(item.mod.pool, item.resolvedStatId)) return null;
         const summary = computeModRollSummary(item.mod, maxIlvl, vmaxOverrides[item.mod.id]);
         const weight = calculateFinalWeight(summary.vMax, item.multiplier);
         if (weight <= 0) return null;
@@ -1275,6 +1318,8 @@ export default function App() {
   }, [
     resolvedSelectedMods,
     activePseudoCoverage.coveredModIds,
+    holisticResult.isActive,
+    holisticResult.localModIds,
     database.tradeStats,
     statLookupIndex,
     manualMappings,
@@ -1292,6 +1337,7 @@ export default function App() {
     let notModCount = 0;
     let countModCount = 0;
     const filterOnlyModIds = new Set<string>();
+    const activeHolisticLocalIds = holisticResult.isActive ? holisticResult.localModIds : null;
 
     const activeMinByGroup = new Map<number, number>();
     for (const info of activeCountGroups) {
@@ -1308,9 +1354,21 @@ export default function App() {
           ? parsedMin
           : undefined;
 
+      const isHolisticSuppressed = Boolean(
+        activeHolisticLocalIds && activeHolisticLocalIds.has(item.mod.id)
+      );
+      const safeNonPseudoStatId =
+        !item.mod.isPseudo &&
+        item.resolvedStatId &&
+        isAllowedTradeStatIdForPool(item.mod.pool, item.resolvedStatId)
+          ? item.resolvedStatId
+          : undefined;
+
       if (item.mode === 'req') {
         const isWeightSuppressed =
-          item.multiplier <= 0 || activePseudoCoverage.coveredModIds.has(item.mod.id);
+          item.multiplier <= 0 ||
+          activePseudoCoverage.coveredModIds.has(item.mod.id) ||
+          isHolisticSuppressed;
         if (item.mod.isPseudo && item.mod.pseudoKind) {
           const constraint = buildPseudoModRequiredConstraint({
             mod: item.mod,
@@ -1327,11 +1385,11 @@ export default function App() {
           } else {
             extraStatGroups.push(constraint.group);
           }
-        } else if (item.resolvedStatId) {
+        } else if (safeNonPseudoStatId) {
           requiredModCount += 1;
           if (isWeightSuppressed) filterOnlyModIds.add(item.mod.id);
           requiredFilters.push({
-            statId: item.resolvedStatId,
+            statId: safeNonPseudoStatId,
             ...(validMin !== undefined ? { min: validMin } : {}),
           });
         }
@@ -1349,15 +1407,17 @@ export default function App() {
           for (const statId of statIds) {
             notFilters.push({ statId });
           }
-        } else if (item.resolvedStatId) {
+        } else if (safeNonPseudoStatId) {
           notModCount += 1;
           filterOnlyModIds.add(item.mod.id);
-          notFilters.push({ statId: item.resolvedStatId });
+          notFilters.push({ statId: safeNonPseudoStatId });
         }
       } else if (item.mode === 'count' && item.countGroup !== undefined) {
         const group = item.countGroup;
         const isWeightSuppressed =
-          item.multiplier <= 0 || activePseudoCoverage.coveredModIds.has(item.mod.id);
+          item.multiplier <= 0 ||
+          activePseudoCoverage.coveredModIds.has(item.mod.id) ||
+          isHolisticSuppressed;
         if (item.mod.isPseudo && item.mod.pseudoKind) {
           const statIds = resolvePseudoModStatIds({
             mod: item.mod,
@@ -1376,12 +1436,12 @@ export default function App() {
             });
           }
           countFiltersByGroup.set(group, list);
-        } else if (item.resolvedStatId) {
+        } else if (safeNonPseudoStatId) {
           countModCount += 1;
           if (isWeightSuppressed) filterOnlyModIds.add(item.mod.id);
           const list = countFiltersByGroup.get(group) ?? [];
           list.push({
-            statId: item.resolvedStatId,
+            statId: safeNonPseudoStatId,
             ...(validMin !== undefined ? { min: validMin } : {}),
           });
           countFiltersByGroup.set(group, list);
@@ -1410,6 +1470,8 @@ export default function App() {
   }, [
     resolvedSelectedMods,
     activePseudoCoverage.coveredModIds,
+    holisticResult.isActive,
+    holisticResult.localModIds,
     activeCountGroups,
     database.tradeStats,
     statLookupIndex,
@@ -1497,44 +1559,6 @@ export default function App() {
       }
     );
   }, [activeCategory, mappedSelectedEntries, thresholdSettings]);
-
-  const holisticResult = useMemo(
-    () =>
-      calculateHolisticTarget({
-        categoryId: activeCategory.id,
-        defenseSubtype,
-        selectedBaseType: baseType,
-        maxIlvl,
-        maxReqLvl: quickFilters.maxReqLvl,
-        categoryBases,
-        categoryMods,
-        selectedMods,
-        modMap: categoryModById,
-        countGroupMins,
-        openPrefix: quickFilters.openPrefix,
-        openSuffix: quickFilters.openSuffix,
-        targetMatchedMods: thresholdSettings.targetMatchedMods,
-        state: holisticTarget,
-        categories: database.categories,
-      }),
-    [
-      activeCategory.id,
-      defenseSubtype,
-      baseType,
-      maxIlvl,
-      quickFilters.maxReqLvl,
-      quickFilters.openPrefix,
-      quickFilters.openSuffix,
-      categoryBases,
-      categoryMods,
-      selectedMods,
-      categoryModById,
-      countGroupMins,
-      thresholdSettings.targetMatchedMods,
-      holisticTarget,
-      database.categories,
-    ]
-  );
 
   const effectiveQuickFilters = useMemo(
     () => applyHolisticEquipmentOverrides(quickFilters, holisticResult.equipmentOverrides),
@@ -5301,6 +5325,7 @@ export default function App() {
                     maxIlvl={maxIlvl}
                     vmaxOverrides={vmaxOverrides}
                     pseudoCoveredModIds={activePseudoCoverage.coveredModIds}
+                    holisticLocalModIds={holisticResult.isActive ? holisticResult.localModIds : undefined}
                     onMultiplierChange={handleMultiplierChange}
                     onCycleMode={handleCycleModMode}
                     onReqMinChange={handleReqMinChange}

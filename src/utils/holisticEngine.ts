@@ -636,9 +636,113 @@ export function classifyWeaponLocalMod(
   return null;
 }
 
+const WEAPON_FLAT_CHAOS_RE = /^adds\s+#\s+to\s+#\s+chaos\s+damage$/i;
+const DISQUALIFYING_WEAPON_SUPPRESSION_LINE_RE =
+  /\b(to attacks|to spells|with bows|with maces|with swords|with axes|with spears|with crossbows|with quarterstaves|while|if you|recently|minions|as extra|elemental damage with|critical)\b/i;
+
+function classifyDefenceLocalModForHolisticSuppression(
+  mod: ModDefinition
+): { touchesAr: boolean; touchesEv: boolean; touchesEs: boolean } | null {
+  if (mod.isPseudo) return null;
+  if (
+    mod.pool !== 'base' &&
+    mod.pool !== 'desecrated' &&
+    mod.pool !== 'essence' &&
+    mod.pool !== 'corrupted'
+  ) {
+    return null;
+  }
+
+  const lines = getModLines(mod);
+  if (lines.length === 0) return null;
+
+  let touchesAr = false;
+  let touchesEv = false;
+  let touchesEs = false;
+
+  for (const line of lines) {
+    if (NON_LOCAL_DEFENCE_LINE_RE.test(line)) {
+      return null;
+    }
+    if (FLAT_AR_RE.test(line) || INC_AR_RE.test(line)) {
+      touchesAr = true;
+    } else if (FLAT_EV_RE.test(line) || INC_EV_RE.test(line)) {
+      touchesEv = true;
+    } else if (FLAT_ES_RE.test(line) || INC_ES_RE.test(line)) {
+      touchesEs = true;
+    } else if (FLAT_AR_EV_RE.test(line) || INC_AR_EV_RE.test(line)) {
+      touchesAr = true;
+      touchesEv = true;
+    } else if (FLAT_AR_ES_RE.test(line) || INC_AR_ES_RE.test(line)) {
+      touchesAr = true;
+      touchesEs = true;
+    } else if (FLAT_EV_ES_RE.test(line) || INC_EV_ES_RE.test(line)) {
+      touchesEv = true;
+      touchesEs = true;
+    } else if (INC_ALL_DEF_RE.test(line)) {
+      touchesAr = true;
+      touchesEv = true;
+      touchesEs = true;
+    } else if (COMPANION_HYBRID_DEFENCE_LINE_RE.test(line)) {
+      // Valid local defence hybrid companion (Life/Mana/Stun/Block)
+    } else {
+      return null;
+    }
+  }
+
+  if (!touchesAr && !touchesEv && !touchesEs) return null;
+  return { touchesAr, touchesEv, touchesEs };
+}
+
+type WeaponHolisticSuppressionRole = WeaponLocalRole | 'flatChaos';
+
+function classifyWeaponLocalModForHolisticSuppression(
+  mod: ModDefinition
+): WeaponHolisticSuppressionRole | null {
+  if (mod.isPseudo) return null;
+  if (
+    mod.pool !== 'base' &&
+    mod.pool !== 'desecrated' &&
+    mod.pool !== 'essence' &&
+    mod.pool !== 'corrupted'
+  ) {
+    return null;
+  }
+
+  const lines = getModLines(mod);
+  if (lines.length === 0) return null;
+
+  if (lines.length === 1) {
+    const line = lines[0];
+    if (DISQUALIFYING_WEAPON_SUPPRESSION_LINE_RE.test(line)) return null;
+    if (WEAPON_INC_AS_RE.test(line)) return 'incAS';
+    if (WEAPON_FLAT_PHYS_RE.test(line)) return 'flatPhys';
+    if (WEAPON_FLAT_FIRE_RE.test(line)) return 'flatFire';
+    if (WEAPON_FLAT_COLD_RE.test(line)) return 'flatCold';
+    if (WEAPON_FLAT_LIGHT_RE.test(line)) return 'flatLight';
+    if (WEAPON_FLAT_CHAOS_RE.test(line)) return 'flatChaos';
+    if (WEAPON_INC_PHYS_RE.test(line)) return 'incPhys';
+    return null;
+  }
+
+  if (lines.length === 2) {
+    let hasPhys = false;
+    let hasAccuracy = false;
+    for (const line of lines) {
+      if (DISQUALIFYING_WEAPON_SUPPRESSION_LINE_RE.test(line)) return null;
+      if (WEAPON_INC_PHYS_RE.test(line)) hasPhys = true;
+      else if (WEAPON_ACCURACY_RE.test(line)) hasAccuracy = true;
+    }
+    if (hasPhys && hasAccuracy) return 'hybridPhys';
+  }
+
+  return null;
+}
+
 /**
- * Returns the set of BASE MODS IDs that belong to the currently active Holistic Target
- * (used for slot-budget exclusion, `IN HOLISTIC` row badges, and `Exclude K local mods`).
+ * Returns the set of local mod IDs across BASE, DESECRATED, ESSENCE, and VAAL pools that belong
+ * to the currently active Holistic Target (used for slot-budget exclusion, `IN HOLISTIC` row badges,
+ * Weighted Sum / Top-N suppression, Auto-Holistic skipping, and `Exclude K local mods`).
  */
 export function getActiveHolisticLocalModIds(
   categoryMods: ModDefinition[],
@@ -664,7 +768,9 @@ export function getActiveHolisticLocalModIds(
 
     for (const mod of categoryMods) {
       if (!isModAllowedForSubtype(mod, categoryId, defenseSubtype)) continue;
-      const contrib = classifyDefenceLocalPrefix(mod, maxIlvl);
+      const contrib =
+        classifyDefenceLocalPrefix(mod, maxIlvl) ??
+        classifyDefenceLocalModForHolisticSuppression(mod);
       if (!contrib) continue;
       if (
         (activeStats.includes('ar') && contrib.touchesAr) ||
@@ -679,26 +785,20 @@ export function getActiveHolisticLocalModIds(
 
   if (kind === 'weapon') {
     for (const mod of categoryMods) {
-      const contrib = classifyWeaponLocalMod(mod, maxIlvl);
-      if (!contrib) continue;
-      if (contrib.role === 'incAS') {
+      const role: WeaponHolisticSuppressionRole | null =
+        classifyWeaponLocalMod(mod, maxIlvl)?.role ??
+        classifyWeaponLocalModForHolisticSuppression(mod);
+      if (!role) continue;
+      if (role === 'incAS') {
         if (includeWeaponAs) result.add(mod.id);
         continue;
       }
       if (mode === 'pdps') {
-        if (
-          contrib.role === 'flatPhys' ||
-          contrib.role === 'incPhys' ||
-          contrib.role === 'hybridPhys'
-        ) {
+        if (role === 'flatPhys' || role === 'incPhys' || role === 'hybridPhys') {
           result.add(mod.id);
         }
       } else if (mode === 'edps') {
-        if (
-          contrib.role === 'flatFire' ||
-          contrib.role === 'flatCold' ||
-          contrib.role === 'flatLight'
-        ) {
+        if (role === 'flatFire' || role === 'flatCold' || role === 'flatLight') {
           result.add(mod.id);
         }
       } else if (mode === 'dps') {

@@ -183,8 +183,10 @@ const ModRowInner: React.FC<ModRowProps> = ({
   const isReqMode = isSelected && mode === 'req';
   const isCountMode = isSelected && mode === 'count';
   const isPseudoSuppressedWeighted = isSelected && isInPseudo && mode === 'weighted';
-  const isRequiredOnly = isReqMode && (multiplier === 0 || isInPseudo);
-  const isCountOnly = isCountMode && (multiplier === 0 || isInPseudo);
+  const isHolisticSuppressedWeighted = isSelected && isInHolistic && mode === 'weighted';
+  const isWeightSuppressed = isInPseudo || isInHolistic;
+  const isRequiredOnly = isReqMode && (multiplier === 0 || isWeightSuppressed);
+  const isCountOnly = isCountMode && (multiplier === 0 || isWeightSuppressed);
   const showMinInput = isReqMode || isCountMode;
   const countStyle = isCountMode ? getCountGroupStyle(countGroup) : null;
   const modeLabel = getModeButtonLabel(mode, countGroup);
@@ -321,7 +323,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
               <span
                 data-testid={`in-holistic-badge-${mod.id}`}
                 className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold tracking-wider bg-[#2b2210] text-[#f5c451] border border-[#735720]"
-                title="Already accounted for by the active Holistic Target ceiling — consider excluding from Weighted Sum to avoid double-counting"
+                title="Covered by active Holistic Target — automatically excluded from Weighted Sum, Top-N Max, and Trade query to prevent double-counting (REQ / NOT / COUNT still apply)"
               >
                 IN HOLISTIC
               </span>
@@ -583,7 +585,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
             data-row-interactive="true"
             onClick={(e) => e.stopPropagation()}
             className={`flex items-center gap-1 shrink-0 cursor-default transition-opacity ${
-              isNotMode || (isSelected && isInPseudo) ? 'opacity-45' : ''
+              isNotMode || (isSelected && isWeightSuppressed) ? 'opacity-45' : ''
             }`}
           >
             <label htmlFor={multId} className="sr-only">
@@ -604,7 +606,9 @@ const ModRowInner: React.FC<ModRowProps> = ({
                   ? 'Excluded (NOT): omitted from Weighted Sum and Top-N Theoretical Max'
                   : isSelected && isInPseudo
                     ? 'Covered by active PSEUDO mod — weighted score suppressed to prevent double-counting (REQ / NOT / COUNT constraints still apply)'
-                    : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
+                    : isSelected && isInHolistic
+                      ? 'Covered by active Holistic Target — weighted score suppressed to prevent double-counting (REQ / NOT / COUNT constraints still apply)'
+                      : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
               }
               className="w-12 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none transition-colors"
             />
@@ -732,6 +736,14 @@ const ModRowInner: React.FC<ModRowProps> = ({
               title="Covered by active PSEUDO mod — omitted from Weighted Sum and Top-N Theoretical Max to avoid double-counting"
             >
               IN PSEUDO
+            </div>
+          ) : isHolisticSuppressedWeighted ? (
+            <div
+              data-testid={`mod-weight-in-holistic-${mod.id}`}
+              className="w-[62px] text-right font-mono tabular-nums text-[9.5px] font-semibold text-[#f5c451]/90 shrink-0 whitespace-nowrap select-none"
+              title="Covered by active Holistic Target — omitted from Weighted Sum, Top-N Theoretical Max, and Trade query to avoid double-counting"
+            >
+              IN HOLISTIC
             </div>
           ) : (
             <div

@@ -215,6 +215,7 @@ export interface PresetEvaluationRow {
   countMatched: boolean | null; // non-null when mode === 'count' (true if present & satisfies optional min)
   isPseudo: boolean;
   isCoveredByPseudo?: boolean;
+  isCoveredByHolistic?: boolean;
 }
 
 export interface PresetEvaluationResult {
@@ -835,13 +836,13 @@ function selectBestCandidateMod(
 ): ModDefinition | null {
   if (candidates.length === 0) return null;
 
-  // For corrupted implicits, restrict strictly to corrupted pool
-  if (tag === 'implicit') {
+  // For corrupted implicits & Vaal corruption enchants, restrict strictly to corrupted (`VAAL`) pool
+  if (tag === 'implicit' || tag === 'enchant') {
     const corruptedOnly = candidates.filter((m) => m.pool === 'corrupted');
     if (corruptedOnly.length === 0) return null;
     candidates = corruptedOnly;
   } else {
-    // Non-implicit lines should not accidentally match Vaal corrupted implicits or virtual pseudo rows
+    // Non-implicit/non-enchant lines must NEVER match Vaal corrupted mods or virtual pseudo rows
     const nonImplicitPool = candidates.filter((m) => !m.isPseudo && m.pool !== 'corrupted');
     if (nonImplicitPool.length > 0) {
       candidates = nonImplicitPool;
@@ -857,7 +858,7 @@ function selectBestCandidateMod(
       if (mod.pool === 'essence') return 40;
       return 20;
     }
-    if (tag === 'implicit') {
+    if (tag === 'implicit' || tag === 'enchant') {
       return mod.pool === 'corrupted' ? 100 : 0;
     }
     // explicit / fractured / crafted
@@ -1091,7 +1092,13 @@ export function parsePoe2ItemText(
   // 2. Scan remaining sections for item metadata (ilvl, sockets, corrupted, quality, defences, weapon DPS) + candidate mod lines
   let itemLevel: number | null = null;
   let sockets = 0;
-  let isCorrupted = false;
+  // Pre-scan for `Corrupted` flag because it appears in the final section of PoE 2 clipboard text,
+  // while Vaal corruption `(enchant)` lines appear near the top.
+  let isCorrupted = rawSections
+    .slice(1)
+    .some((sec) =>
+      sec.some((raw) => /^corrupted$/i.test(raw.replace(/\s*\(augmented\)/gi, '').trim()))
+    );
   let headerQuality = 0;
   let headerArmour = 0;
   let headerEvasion = 0;
@@ -1262,12 +1269,17 @@ export function parsePoe2ItemText(
       }
 
       if (tag === 'enchant') {
-        ignoredLines.push({
-          rawText: rawLine,
-          cleanedText: cleaned,
-          reason: 'enchant',
-          note: 'Enchantment (excluded from explicit weights)',
-        });
+        if (isCorrupted) {
+          // Vaal corruption outcomes on PoE 2 gear are tagged `(enchant)` — route to VAAL pool matching
+          candidateModLines.push({ raw: rawLine, cleaned, tag: 'enchant' });
+        } else {
+          ignoredLines.push({
+            rawText: rawLine,
+            cleanedText: cleaned,
+            reason: 'enchant',
+            note: 'Enchantment (excluded from explicit weights)',
+          });
+        }
         continue;
       }
 
@@ -1335,7 +1347,7 @@ export function parsePoe2ItemText(
       resistances.coldRes = (resistances.coldRes ?? 0) + resContribution.coldRes;
       resistances.lightningRes = (resistances.lightningRes ?? 0) + resContribution.lightningRes;
       resistances.chaosRes = (resistances.chaosRes ?? 0) + resContribution.chaosRes;
-      if (itemLine.tag === 'implicit') {
+      if (itemLine.tag === 'implicit' || itemLine.tag === 'enchant') {
         resistances.implicitEleRes += resContribution.eleRes;
         resistances.implicitChaosRes += resContribution.chaosRes;
         resistances.implicitFireRes = (resistances.implicitFireRes ?? 0) + resContribution.fireRes;
@@ -1376,15 +1388,22 @@ export function parsePoe2ItemText(
       ignoredLines.push({
         rawText: itemLine.raw,
         cleanedText: itemLine.cleaned,
-        reason: itemLine.tag === 'implicit' ? 'implicit' : 'unmatched',
+        reason:
+          itemLine.tag === 'enchant'
+            ? 'enchant'
+            : itemLine.tag === 'implicit'
+              ? 'implicit'
+              : 'unmatched',
         note:
-          itemLine.tag === 'implicit'
-            ? resContribution
-              ? 'Implicit resistance (included in Pseudo Total Res)'
-              : 'Implicit mod (not in Vaal Implicit pool)'
-            : categoryId
-              ? 'No matching template in this category database'
-              : 'Item category could not be detected',
+          itemLine.tag === 'enchant'
+            ? 'Enchantment (not in Vaal corruption pool)'
+            : itemLine.tag === 'implicit'
+              ? resContribution
+                ? 'Implicit resistance (included in Pseudo Total Res)'
+                : 'Implicit mod (not in Vaal Implicit pool)'
+              : categoryId
+                ? 'No matching template in this category database'
+                : 'Item category could not be detected',
       });
       continue;
     }
@@ -1456,18 +1475,18 @@ export function parsePoe2ItemText(
   pseudoTotals.globalEleAttackDmgAvg = round1(pseudoTotals.globalEleAttackDmgAvg);
   pseudoTotals.totalExtraEleDmg = round1(pseudoTotals.totalExtraEleDmg);
 
-  // Modifier & Empty-Slot counts for native PoE 2 modifier-count pseudos (socketed runes are never explicit affixes)
+  // Modifier & Empty-Slot counts for native PoE 2 modifier-count pseudos (socketed runes & enchants are never explicit affixes)
   let implicitLineCount = 0;
   let explicitLineCount = 0;
   for (const itemLine of candidateModLines) {
-    if (itemLine.tag === 'rune') continue;
+    if (itemLine.tag === 'rune' || itemLine.tag === 'enchant') continue;
     if (itemLine.tag === 'implicit') implicitLineCount += 1;
     else explicitLineCount += 1;
   }
   let matchedPrefixCount = 0;
   let matchedSuffixCount = 0;
   for (const matched of matchedByModId.values()) {
-    if (matched.tag === 'implicit' || matched.tag === 'rune') continue;
+    if (matched.tag === 'implicit' || matched.tag === 'enchant' || matched.tag === 'rune') continue;
     if (matched.mod.affixType === 'prefix') matchedPrefixCount += 1;
     else if (matched.mod.affixType === 'suffix') matchedSuffixCount += 1;
   }
@@ -2225,22 +2244,50 @@ export function evaluateItemInPreset(params: {
   const categoryMismatch = Boolean(parsed.categoryId && parsed.categoryId !== activeCategoryId);
   const statIndex = getOrBuildStatLookupIndex(database.tradeStats);
 
-  // Build quick lookup tables for pasted item's matched mods
+  // Strict VAAL / explicit pool isolation:
+  // VAAL (`pool === 'corrupted'`) preset mods MUST ONLY match pasted `(enchant)` or `(implicit)` lines
+  // (never normal explicit, desecrated, fractured, crafted, or rune lines), and vice-versa.
+  const isMatchedModCompatible = (
+    presetMod: ModDefinition,
+    matched: MatchedItemMod | undefined
+  ): matched is MatchedItemMod => {
+    if (!matched) return false;
+    if (presetMod.pool === 'corrupted') {
+      return (
+        matched.mod.pool === 'corrupted' &&
+        (matched.tag === 'enchant' || matched.tag === 'implicit')
+      );
+    }
+    return (
+      matched.mod.pool !== 'corrupted' &&
+      matched.tag !== 'enchant' &&
+      matched.tag !== 'implicit'
+    );
+  };
+
+  // Build quick lookup tables for pasted item's matched mods (strictly bucketed by corrupted vs non-corrupted)
   const byModId = new Map<string, MatchedItemMod>();
-  const byStatId = new Map<string, MatchedItemMod>();
+  const byScopedStatId = new Map<string, MatchedItemMod>();
   const byNormalizedTextAndPool = new Map<string, MatchedItemMod>();
 
   for (const m of parsed.matchedMods) {
     byModId.set(m.mod.id, m);
+    const poolBucket = m.mod.pool === 'corrupted' ? 'corrupted' : 'non_corrupted';
     const resolvedStat = resolveModTradeStat(m.mod, statIndex, manualMappings).statId;
-    if (resolvedStat && !byStatId.has(resolvedStat)) {
-      byStatId.set(resolvedStat, m);
+    if (resolvedStat) {
+      const scopedKey = `${poolBucket}::${resolvedStat}`;
+      if (!byScopedStatId.has(scopedKey)) {
+        byScopedStatId.set(scopedKey, m);
+      }
     }
     const textKey = `${m.mod.pool}::${normalizeModDefKeys(m.mod.text).signAgnosticKey}`;
     if (!byNormalizedTextAndPool.has(textKey)) {
       byNormalizedTextAndPool.set(textKey, m);
     }
   }
+
+  const holisticLocalModIds =
+    activeHolisticResult?.isActive ? activeHolisticResult.localModIds : undefined;
 
   // Compute active PSEUDO coverage over checked weighted rows so covered sub-mods are suppressed cleanly
   const pseudoCoverageInputs = resolvedSelectedMods
@@ -2523,16 +2570,21 @@ export function evaluateItemInPreset(params: {
     const isNotMode = resolvedConstraint.mode === 'not';
     const isReqMode = resolvedConstraint.mode === 'req';
     const isCountMode = resolvedConstraint.mode === 'count';
+    const isCoveredByHolistic = Boolean(holisticLocalModIds && holisticLocalModIds.has(mod.id));
 
-    const suppressWeight = isNotMode || isCoveredByPseudo;
+    const suppressWeight = isNotMode || isCoveredByPseudo || isCoveredByHolistic;
     const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
     const weight = suppressWeight ? 0 : calculateFinalWeight(summary.vMax, effectiveMult);
 
+    const poolBucket = mod.pool === 'corrupted' ? 'corrupted' : 'non_corrupted';
     const textPoolKey = `${mod.pool}::${normalizeModDefKeys(mod.text).signAgnosticKey}`;
-    const matchedItemMod =
+    const rawCandidate =
       byModId.get(mod.id) ??
-      (active.resolvedStatId ? byStatId.get(active.resolvedStatId) : undefined) ??
+      (active.resolvedStatId
+        ? byScopedStatId.get(`${poolBucket}::${active.resolvedStatId}`)
+        : undefined) ??
       byNormalizedTextAndPool.get(textPoolKey);
+    const matchedItemMod = isMatchedModCompatible(mod, rawCandidate) ? rawCandidate : undefined;
 
     const rolledValue = matchedItemMod ? matchedItemMod.rolledValue : null;
     const points =
@@ -2580,6 +2632,7 @@ export function evaluateItemInPreset(params: {
       countMatched,
       isPseudo: false,
       isCoveredByPseudo,
+      isCoveredByHolistic,
     });
   }
 
@@ -2622,7 +2675,12 @@ export function evaluateItemInPreset(params: {
     );
     const activeAffixCaps = getCategoryAffixCaps(activeCatMeta);
     const checkedWeightedRows = rows.filter(
-      (r) => r.checked && r.mode !== 'not' && !r.isCoveredByPseudo && r.multiplier > 0
+      (r) =>
+        r.checked &&
+        r.mode !== 'not' &&
+        !r.isCoveredByPseudo &&
+        !r.isCoveredByHolistic &&
+        r.multiplier > 0
     );
     const checkedMultipliers = checkedWeightedRows.map((r) => r.multiplier);
     const checkedPseudoMultipliers = checkedWeightedRows
@@ -2655,7 +2713,7 @@ export function evaluateItemInPreset(params: {
   const effectiveN = effectiveCalc.effectiveN;
   const perfectionPct = topNMax > 0 ? round1((itemScore / topNMax) * 100) : 0;
   const hasCheckedWeightedRows = rows.some(
-    (r) => r.checked && r.mode !== 'not' && !r.isCoveredByPseudo
+    (r) => r.checked && r.mode !== 'not' && !r.isCoveredByPseudo && !r.isCoveredByHolistic
   );
   const minThreshold = hasCheckedWeightedRows ? effectiveCalc.effectiveMin : undefined;
   const passesThreshold =
