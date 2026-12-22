@@ -213,16 +213,35 @@ export function hydrateUniquePresetAgainstDb(params: {
       ? Math.max(1, Math.min(found.variants.length, uniqueConfig.variant || found.defaultVariant))
       : 1;
   const { rollableImplicits, rollableExplicits } = getActiveUniqueLines(found, safeVariant);
-  const validStatIds = new Set<string>([
-    ...rollableImplicits.map((l) => l.id),
-    ...rollableExplicits.map((l) => l.id),
-  ]);
+  const allRollable = [...rollableImplicits, ...rollableExplicits];
+  const validStatIds = new Set<string>(allRollable.map((l) => l.id));
+  const statIdBySectionTemplate = new Map<string, string>();
+  for (const line of allRollable) {
+    const key = `${line.section === 'implicit' ? 'imp' : 'exp'}::${line.normalizedTemplate.trim().toLowerCase()}`;
+    statIdBySectionTemplate.set(key, line.id);
+  }
 
   const hydratedStats: SavedUniqueConfig['selectedStats'] = [];
+  const seenHydratedIds = new Set<string>();
   let skippedStatCount = 0;
   for (const st of uniqueConfig.selectedStats) {
     if (validStatIds.has(st.statLineId)) {
-      hydratedStats.push(st);
+      if (!seenHydratedIds.has(st.statLineId)) {
+        seenHydratedIds.add(st.statLineId);
+        hydratedStats.push(st);
+      }
+      continue;
+    }
+    // Fallback when line ordinal shifted after legacy `{version:...}` removal (e.g. `exp::3::+# to stun threshold` -> `exp::1::+# to stun threshold`)
+    const parts = st.statLineId.split('::');
+    const fallbackKey =
+      parts.length >= 3 ? `${parts[0]}::${parts.slice(2).join('::').trim().toLowerCase()}` : '';
+    const remappedId = fallbackKey ? statIdBySectionTemplate.get(fallbackKey) : undefined;
+    if (remappedId) {
+      if (!seenHydratedIds.has(remappedId)) {
+        seenHydratedIds.add(remappedId);
+        hydratedStats.push({ ...st, statLineId: remappedId });
+      }
     } else {
       skippedStatCount += 1;
     }

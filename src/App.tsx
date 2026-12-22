@@ -237,6 +237,7 @@ import {
   buildBaseTypeCategoryMap,
   buildCategoryBaseModLookup,
   buildUniqueNameIndex,
+  deduplicateUniqueLinesByTradeId,
   getActiveUniqueBaseType,
   getActiveUniqueLines,
   getUniqueStatMappingKey,
@@ -1700,7 +1701,7 @@ export default function App() {
     };
   }, [selectedUnique, activeUniqueBaseType, baseTypeCategoryMap, database.categories, activeCategory]);
 
-  const activeUniqueLines = useMemo(() => {
+  const rawActiveUniqueLines = useMemo(() => {
     if (!selectedUnique) {
       return {
         rollableImplicits: [] as UniqueStatLine[],
@@ -1710,11 +1711,6 @@ export default function App() {
     }
     return getActiveUniqueLines(selectedUnique, selectedUniqueVariant);
   }, [selectedUnique, selectedUniqueVariant]);
-
-  const allActiveRollableUniqueStats = useMemo(
-    () => [...activeUniqueLines.rollableImplicits, ...activeUniqueLines.rollableExplicits],
-    [activeUniqueLines]
-  );
 
   // Memoized O(1) category BASE MODS map so Local vs Global Trade stat IDs resolve accurately
   const uniqueCategoryBaseModLookup = useMemo(
@@ -1728,7 +1724,10 @@ export default function App() {
   const resolvedUniqueStatByLineId = useMemo(() => {
     const map = new Map<string, ResolvedUniqueStatTradeResult>();
     if (!selectedUnique) return map;
-    for (const stat of allActiveRollableUniqueStats) {
+    for (const stat of [
+      ...rawActiveUniqueLines.rollableImplicits,
+      ...rawActiveUniqueLines.rollableExplicits,
+    ]) {
       map.set(
         stat.id,
         resolveUniqueStatTradeId(
@@ -1744,11 +1743,31 @@ export default function App() {
   }, [
     selectedUnique,
     uniqueActiveCategory.id,
-    allActiveRollableUniqueStats,
+    rawActiveUniqueLines,
     uniqueCategoryBaseModLookup,
     statLookupIndex,
     manualMappings,
   ]);
+
+  const activeUniqueLines = useMemo(() => {
+    if (!selectedUnique) return rawActiveUniqueLines;
+    return {
+      rollableImplicits: deduplicateUniqueLinesByTradeId(
+        rawActiveUniqueLines.rollableImplicits,
+        resolvedUniqueStatByLineId
+      ),
+      rollableExplicits: deduplicateUniqueLinesByTradeId(
+        rawActiveUniqueLines.rollableExplicits,
+        resolvedUniqueStatByLineId
+      ),
+      fixedLines: rawActiveUniqueLines.fixedLines,
+    };
+  }, [selectedUnique, rawActiveUniqueLines, resolvedUniqueStatByLineId]);
+
+  const allActiveRollableUniqueStats = useMemo(
+    () => [...activeUniqueLines.rollableImplicits, ...activeUniqueLines.rollableExplicits],
+    [activeUniqueLines]
+  );
 
   const selectedUniqueStatMap = useMemo(() => {
     const map = new Map<string, SelectedUniqueStatConfig>();

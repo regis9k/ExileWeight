@@ -11,6 +11,8 @@ import {
   ExternalLink,
   FolderPlus,
   GripVertical,
+  LayoutGrid,
+  LayoutList,
   PanelLeftClose,
   Pencil,
   Pin,
@@ -22,6 +24,7 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   FolderColorId,
@@ -44,6 +47,17 @@ import { getFolderColorTheme, getFolderIconComponent } from '../utils/folderThem
 import { PinnedItemEvaluation, isPresetPinnable } from '../utils/equippedEvaluator';
 import { formatDefenseBasesSummary } from '../utils/metaPresetEngine';
 import { replaceTradeUrlLeague } from '../utils/tradeUrlBuilder';
+import {
+  COMPACT_GRID_MIN_TILE_PX,
+  DEFAULT_PRESETS_SIDEBAR_WIDTH,
+  DETAILED_GRID_MIN_TILE_PX,
+  PresetsSidebarViewMode,
+  clampPresetsSidebarWidth,
+  loadPresetsSidebarViewMode,
+  loadPresetsSidebarWidth,
+  savePresetsSidebarViewMode,
+  savePresetsSidebarWidth,
+} from '../utils/sidebarLayout';
 import { FolderCustomizeModal } from './FolderCustomizeModal';
 import { DeleteFolderModal } from './DeleteFolderModal';
 import { DuplicatePresetModal } from './DuplicatePresetModal';
@@ -153,31 +167,100 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
   const [duplicatingPresetId, setDuplicatingPresetId] = useState<string | null>(null);
 
-  const [hoveredNoteTooltip, setHoveredNoteTooltip] = useState<{
+  const [hoveredTooltip, setHoveredTooltip] = useState<{
     presetId: string;
     top: number;
     left: number;
   } | null>(null);
 
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    loadPresetsSidebarWidth(typeof window !== 'undefined' ? window.innerWidth : undefined)
+  );
+  const [viewMode, setViewMode] = useState<PresetsSidebarViewMode>(() =>
+    loadPresetsSidebarViewMode()
+  );
+  const [isResizing, setIsResizing] = useState(false);
+
   const [dragItem, setDragItem] = useState<DragItem | null>(null);
   const dragItemRef = useRef<DragItem | null>(null);
   const [dropIndicator, setDropIndicator] = useState<ActiveDropIndicator | null>(null);
 
+  const asideRef = useRef<HTMLElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
-  const hoveredNotePreset = useMemo(() => {
-    if (!hoveredNoteTooltip) return null;
-    const found = presets.find((p) => p.id === hoveredNoteTooltip.presetId);
-    if (!found || !found.note?.trim()) return null;
+  const hoveredPreset = useMemo(() => {
+    if (!hoveredTooltip) return null;
+    const found = presets.find((p) => p.id === hoveredTooltip.presetId);
+    if (!found) return null;
+    if (viewMode === 'detailed' && !found.note?.trim()) return null;
     return found;
-  }, [hoveredNoteTooltip, presets]);
+  }, [hoveredTooltip, presets, viewMode]);
 
   useEffect(() => {
-    if (!hoveredNoteTooltip) return;
-    const handleDismiss = () => setHoveredNoteTooltip(null);
+    if (!hoveredTooltip) return;
+    const handleDismiss = () => setHoveredTooltip(null);
     window.addEventListener('resize', handleDismiss);
     return () => window.removeEventListener('resize', handleDismiss);
-  }, [hoveredNoteTooltip]);
+  }, [hoveredTooltip]);
+
+  useEffect(() => {
+    const handleWindowResize = () => {
+      setSidebarWidth((curr) => clampPresetsSidebarWidth(curr, window.innerWidth));
+    };
+    window.addEventListener('resize', handleWindowResize);
+    return () => window.removeEventListener('resize', handleWindowResize);
+  }, []);
+
+  const handleToggleViewMode = () => {
+    setHoveredTooltip(null);
+    setViewMode((prev) => {
+      const next: PresetsSidebarViewMode = prev === 'compact' ? 'detailed' : 'compact';
+      savePresetsSidebarViewMode(next);
+      return next;
+    });
+  };
+
+  const handleResizeMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    setHoveredTooltip(null);
+    setIsResizing(true);
+
+    const asideLeft = asideRef.current?.getBoundingClientRect().left ?? 0;
+    let latestWidth = sidebarWidth;
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const candidate = moveEvent.clientX - asideLeft;
+      const clamped = clampPresetsSidebarWidth(candidate, window.innerWidth);
+      latestWidth = clamped;
+      setSidebarWidth(clamped);
+    };
+
+    const handleMouseUp = () => {
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      setIsResizing(false);
+      savePresetsSidebarWidth(latestWidth);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
+
+  const handleResizeDoubleClick = () => {
+    const resetWidth = clampPresetsSidebarWidth(
+      DEFAULT_PRESETS_SIDEBAR_WIDTH,
+      typeof window !== 'undefined' ? window.innerWidth : undefined
+    );
+    setSidebarWidth(resetWidth);
+    savePresetsSidebarWidth(resetWidth);
+  };
 
   const folderCounts = useMemo(
     () => getFolderPresetCounts(folders, presets),
@@ -253,7 +336,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
 
   const handleStartDrag = (e: React.DragEvent, item: DragItem) => {
     e.stopPropagation();
-    setHoveredNoteTooltip(null);
+    setHoveredTooltip(null);
     dragItemRef.current = item;
     setDragItem(item);
     setDropIndicator(null);
@@ -477,20 +560,20 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
     e: React.MouseEvent<HTMLDivElement>,
     preset: SavedPreset
   ) => {
-    if (dragItemRef.current) return;
+    if (dragItemRef.current || isResizing) return;
     const cleanNote = preset.note?.trim();
-    if (!cleanNote) {
-      setHoveredNoteTooltip(null);
+    if (viewMode === 'detailed' && !cleanNote) {
+      setHoveredTooltip(null);
       return;
     }
     const cardRect = e.currentTarget.getBoundingClientRect();
     const asideRect = e.currentTarget.closest('aside')?.getBoundingClientRect();
-    const tooltipWidth = 264;
-    const estimatedHeight = 148;
+    const tooltipWidth = 276;
+    const estimatedHeight = viewMode === 'compact' ? 168 : 148;
     const rawLeft = Math.max(cardRect.right, asideRect?.right ?? cardRect.right) + 10;
     const left = Math.max(12, Math.min(rawLeft, window.innerWidth - tooltipWidth - 12));
     const top = Math.max(12, Math.min(cardRect.top, window.innerHeight - estimatedHeight - 12));
-    setHoveredNoteTooltip({
+    setHoveredTooltip({
       presetId: preset.id,
       top,
       left,
@@ -498,7 +581,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
   };
 
   const handlePresetMouseLeave = (presetId: string) => {
-    setHoveredNoteTooltip((curr) => (curr?.presetId === presetId ? null : curr));
+    setHoveredTooltip((curr) => (curr?.presetId === presetId ? null : curr));
   };
 
   const renderPresetItem = (preset: SavedPreset) => {
@@ -514,11 +597,178 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       dropIndicator?.kind === 'preset-before' && dropIndicator.targetId === preset.id;
     const isDropAfter =
       dropIndicator?.kind === 'preset-after' && dropIndicator.targetId === preset.id;
+    const isActive = activePresetId === preset.id;
+    const tradeUrl =
+      presetTradeUrlById?.get(preset.id) ??
+      replaceTradeUrlLeague(preset.tradeUrl, activeLeague);
+
+    if (viewMode === 'compact') {
+      return (
+        <div
+          key={preset.id}
+          data-preset-id={preset.id}
+          data-preset-view="compact"
+          draggable
+          onDragStart={(e) => handleStartDrag(e, { kind: 'preset', id: preset.id })}
+          onDragEnd={clearDragState}
+          onDragOver={(e) => handlePresetDragOver(e, preset)}
+          onDrop={(e) => handlePresetDrop(e, preset)}
+          onMouseEnter={(e) => handlePresetMouseEnter(e, preset)}
+          onMouseLeave={() => handlePresetMouseLeave(preset.id)}
+          onClick={() =>
+            isMetaPreset
+              ? onEditMetaPreset
+                ? onEditMetaPreset(preset)
+                : onLoadPreset(preset)
+              : onLoadPreset(preset)
+          }
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              if (isMetaPreset) {
+                if (onEditMetaPreset) onEditMetaPreset(preset);
+                else onLoadPreset(preset);
+              } else {
+                onLoadPreset(preset);
+              }
+            }
+          }}
+          aria-label={isMetaPreset ? `Edit meta-preset ${preset.name}` : `Load preset ${preset.name}`}
+          className={`relative group/preset flex items-center gap-1.5 min-w-0 rounded-md border px-2 py-1.5 transition-colors cursor-pointer select-none ${
+            isMetaPreset ? 'border-l-2 border-l-[#8b5cf6]' : ''
+          } ${
+            isActive
+              ? 'border-[#c89b3c]/75 bg-[#1a1814]'
+              : 'border-[#24242f] bg-[#16161d] hover:border-[#363648] hover:bg-[#1a1a23]'
+          } ${
+            isDraggingThis ? 'opacity-45 border-dashed border-[#c89b3c]/60' : ''
+          }`}
+        >
+          {isDropBefore && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-[3px] left-1 right-1 h-[2px] rounded-full bg-[#e0b455] shadow-[0_0_6px_rgba(224,180,85,0.8)] z-10"
+            />
+          )}
+          {isDropAfter && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -bottom-[3px] left-1 right-1 h-[2px] rounded-full bg-[#e0b455] shadow-[0_0_6px_rgba(224,180,85,0.8)] z-10"
+            />
+          )}
+
+          {isMetaPreset && (
+            <span
+              data-testid={`preset-meta-dot-${preset.id}`}
+              aria-hidden="true"
+              className="w-1.5 h-1.5 rounded-full bg-[#a78bfa] shrink-0"
+            />
+          )}
+
+          <span className="text-[11.5px] font-medium text-[#ecebe6] truncate flex-1 min-w-0 leading-tight">
+            {preset.name}
+          </span>
+
+          {/* Hover-only secondary management icons (kept hidden at rest so tile stays ultra-clean) */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-6 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded bg-[#14141b]/95 pl-1.5 pr-0.5 py-0.5 shadow-[-8px_0_10px_#14141b] opacity-0 pointer-events-none group-hover/preset:opacity-100 group-hover/preset:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setHoveredTooltip(null);
+                onEditPreset(preset);
+              }}
+              aria-label={`Edit preset ${preset.name}`}
+              title="Edit name, folder & note"
+              className="p-0.5 text-[#8f8c83] hover:text-[#e0b455] transition-colors cursor-pointer"
+            >
+              <Pencil className="w-2.5 h-2.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHoveredTooltip(null);
+                onOverwritePreset(preset.id);
+              }}
+              aria-label={`Update preset ${preset.name} with current setup`}
+              title="Update preset with current editor setup"
+              className="p-0.5 text-[#8f8c83] hover:text-[#34d399] transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-2.5 h-2.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHoveredTooltip(null);
+                setDuplicatingPresetId(preset.id);
+              }}
+              aria-label={`Duplicate preset ${preset.name}`}
+              title="Duplicate preset"
+              className="p-0.5 text-[#8f8c83] hover:text-[#60a5fa] transition-colors cursor-pointer"
+            >
+              <Copy className="w-2.5 h-2.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHoveredTooltip(null);
+                onDeletePreset(preset.id);
+              }}
+              aria-label={`Delete preset ${preset.name}`}
+              title="Delete preset"
+              className="p-0.5 text-[#8f8c83] hover:text-[#f87171] transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-2.5 h-2.5" />
+            </button>
+          </div>
+
+          {/* Right-edge primary quick-action icon (Open Trade for Rare/Unique, Apply for Meta) */}
+          {isMetaPreset ? (
+            <button
+              type="button"
+              data-testid={`preset-apply-meta-${preset.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onApplyMetaPreset) onApplyMetaPreset(preset);
+                else onLoadPreset(preset);
+              }}
+              aria-label={`Apply meta-preset ${preset.name}`}
+              title={
+                activeRareCategoryLabel
+                  ? `Apply Meta-Preset onto ${activeRareCategoryLabel}`
+                  : 'Apply Meta-Preset onto active Rare / Craft category'
+              }
+              className="p-0.5 rounded text-[#7e7894] group-hover/preset:text-[#c4b5fd] hover:!text-[#f5d88e] hover:bg-[#242038] transition-colors cursor-pointer shrink-0"
+            >
+              <Zap className="w-3 h-3" />
+            </button>
+          ) : (
+            <a
+              href={tradeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid={`preset-compact-trade-${preset.id}`}
+              onClick={(e) => e.stopPropagation()}
+              aria-label={`Open Trade for preset ${preset.name}`}
+              title={`Open in PoE 2 Trade (${activeLeague})`}
+              className="p-0.5 rounded text-[#6f6d66] group-hover/preset:text-[#c89b3c] hover:!text-[#f5d88e] hover:bg-[#232018] transition-colors shrink-0"
+            >
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+      );
+    }
 
     return (
       <div
         key={preset.id}
         data-preset-id={preset.id}
+        data-preset-view="detailed"
         draggable
         onDragStart={(e) => handleStartDrag(e, { kind: 'preset', id: preset.id })}
         onDragEnd={clearDragState}
@@ -527,7 +777,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
         onMouseEnter={(e) => handlePresetMouseEnter(e, preset)}
         onMouseLeave={() => handlePresetMouseLeave(preset.id)}
         className={`relative group/preset rounded-md border bg-[#16161d] p-2 space-y-1.5 transition-colors ${
-          activePresetId === preset.id
+          isActive
             ? 'border-[#c89b3c]/70 bg-[#1a1814]'
             : 'border-[#24242f] hover:border-[#343445]'
         } ${
@@ -675,7 +925,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             <button
               type="button"
               onClick={() => {
-                setHoveredNoteTooltip(null);
+                setHoveredTooltip(null);
                 onEditPreset(preset);
               }}
               aria-label={`Edit preset ${preset.name}`}
@@ -687,7 +937,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             <button
               type="button"
               onClick={() => {
-                setHoveredNoteTooltip(null);
+                setHoveredTooltip(null);
                 onOverwritePreset(preset.id);
               }}
               aria-label={`Update preset ${preset.name} with current setup`}
@@ -699,7 +949,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             <button
               type="button"
               onClick={() => {
-                setHoveredNoteTooltip(null);
+                setHoveredTooltip(null);
                 setDuplicatingPresetId(preset.id);
               }}
               aria-label={`Duplicate preset ${preset.name}`}
@@ -711,7 +961,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             <button
               type="button"
               onClick={() => {
-                setHoveredNoteTooltip(null);
+                setHoveredTooltip(null);
                 onDeletePreset(preset.id);
               }}
               aria-label={`Delete preset ${preset.name}`}
@@ -766,10 +1016,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             </button>
 
             <a
-              href={
-                presetTradeUrlById?.get(preset.id) ??
-                replaceTradeUrlLeague(preset.tradeUrl, activeLeague)
-              }
+              href={tradeUrl}
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Open Trade for preset ${preset.name}`}
@@ -1024,7 +1271,16 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             {childFolders.map((child) => renderFolderNode(child, depth + 1))}
 
             {directPresets.length > 0 && (
-              <div className="space-y-1.5 pt-0.5">
+              <div
+                data-testid={`folder-presets-grid-${folder.id}`}
+                className={viewMode === 'compact' ? 'grid gap-1.5 pt-0.5' : 'grid gap-2 pt-0.5'}
+                style={{
+                  gridTemplateColumns:
+                    viewMode === 'compact'
+                      ? `repeat(auto-fill, minmax(min(100%, ${COMPACT_GRID_MIN_TILE_PX}px), 1fr))`
+                      : `repeat(auto-fill, minmax(min(100%, ${DETAILED_GRID_MIN_TILE_PX}px), 1fr))`,
+                }}
+              >
                 {directPresets.map(renderPresetItem)}
               </div>
             )}
@@ -1069,8 +1325,8 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
       </div>
 
       {/* Saved Presets Section Header */}
-      <div className="flex items-center justify-between gap-1 px-2.5 py-2 border-b border-[#22222c]">
-        <h2 className="font-display text-[10px] font-semibold tracking-normal text-[#e5d8b8] uppercase whitespace-nowrap">
+      <div className="flex items-center justify-between gap-1 px-2 py-2 border-b border-[#22222c]">
+        <h2 className="font-display text-[10px] font-semibold tracking-normal text-[#e5d8b8] uppercase whitespace-nowrap truncate min-w-0">
           Saved Presets
         </h2>
         <div className="flex items-center gap-0.5 shrink-0">
@@ -1080,7 +1336,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
               data-testid="sidebar-equipped-overview-btn"
               onClick={onOpenEquippedOverview}
               title="Open Equipped Overview (Upgrade Radar)"
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-1 py-0.5 rounded border text-[9.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 totalPinnedCount > 0
                   ? 'bg-[#1f1b11] border-[#6b5320] text-[#f0d084] hover:border-[#c89b3c] hover:bg-[#2a2415]'
                   : 'bg-[#171720] border-[#2c2c3a] text-[#a8a49a] hover:text-[#f0e6cc] hover:border-[#c89b3c]/50'
@@ -1090,6 +1346,33 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
               <span>Equipped ({totalPinnedCount})</span>
             </button>
           )}
+          <button
+            type="button"
+            data-testid="sidebar-view-mode-toggle"
+            onClick={handleToggleViewMode}
+            aria-pressed={viewMode === 'detailed'}
+            aria-label={
+              viewMode === 'compact'
+                ? 'Switch to Detailed preset cards'
+                : 'Switch to Compact preset tiles'
+            }
+            title={
+              viewMode === 'compact'
+                ? 'Compact view (title-only tiles) — Click for Detailed cards'
+                : 'Detailed view (full cards) — Click for Compact tiles'
+            }
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              viewMode === 'detailed'
+                ? 'text-[#e0b455] bg-[#1e1b13] hover:bg-[#262217]'
+                : 'text-[#a8a49a] hover:text-[#e0b455] hover:bg-[#1c1c25]'
+            }`}
+          >
+            {viewMode === 'compact' ? (
+              <LayoutGrid className="w-3.5 h-3.5" />
+            ) : (
+              <LayoutList className="w-3.5 h-3.5" />
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setIsCreatingRootFolder((prev) => !prev)}
@@ -1143,7 +1426,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
 
       {/* Folders & Presets Tree */}
       <div
-        onScroll={() => setHoveredNoteTooltip(null)}
+        onScroll={() => setHoveredTooltip(null)}
         className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5"
       >
         {/* Top Root Drop Zone (visible only when dragging a nested subfolder) */}
@@ -1215,7 +1498,18 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
               )}
             </div>
             {unfiledPresets.length > 0 && (
-              <div className="space-y-1.5">{unfiledPresets.map(renderPresetItem)}</div>
+              <div
+                data-testid="unfiled-presets-grid"
+                className={viewMode === 'compact' ? 'grid gap-1.5' : 'grid gap-2'}
+                style={{
+                  gridTemplateColumns:
+                    viewMode === 'compact'
+                      ? `repeat(auto-fill, minmax(min(100%, ${COMPACT_GRID_MIN_TILE_PX}px), 1fr))`
+                      : `repeat(auto-fill, minmax(min(100%, ${DETAILED_GRID_MIN_TILE_PX}px), 1fr))`,
+                }}
+              >
+                {unfiledPresets.map(renderPresetItem)}
+              </div>
             )}
           </div>
         )}
@@ -1285,11 +1579,36 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
 
       {/* Single Mounted Responsive Sidebar / Drawer (full viewport height from top-0 on lg+) */}
       <aside
+        ref={asideRef}
         aria-label="Saved Presets and Folders"
         data-testid="presets-sidebar"
-        className="fixed inset-y-0 left-0 z-50 w-[264px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-30 lg:sticky lg:top-0 lg:h-screen lg:w-[220px] shrink-0"
+        data-sidebar-view={viewMode}
+        style={{ ['--presets-sidebar-w' as string]: `${sidebarWidth}px` }}
+        className="fixed inset-y-0 left-0 z-50 w-[264px] max-w-[85vw] shadow-2xl lg:shadow-none lg:z-30 lg:sticky lg:top-0 lg:h-screen lg:w-[var(--presets-sidebar-w)] shrink-0"
       >
-        {sidebarContent}
+        <div className="relative h-full w-full">
+          {sidebarContent}
+          {/* Draggable Horizontal Resize Handle (desktop lg+ only) */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Saved Presets sidebar"
+            aria-valuenow={sidebarWidth}
+            data-testid="sidebar-resize-handle"
+            onMouseDown={handleResizeMouseDown}
+            onDoubleClick={handleResizeDoubleClick}
+            title="Drag to resize Saved Presets sidebar · Double-click to reset"
+            className="hidden lg:flex items-center justify-center absolute top-0 -right-[3px] bottom-0 w-1.5 cursor-col-resize z-30 group/resizer select-none"
+          >
+            <div
+              className={`h-full w-[2px] transition-colors ${
+                isResizing
+                  ? 'bg-[#e0b455] shadow-[0_0_8px_rgba(224,180,85,0.65)]'
+                  : 'bg-transparent group-hover/resizer:bg-[#c89b3c]/75'
+              }`}
+            />
+          </div>
+        </div>
       </aside>
 
       {/* Customize Folder Modal (Rename + Icon + Color) */}
@@ -1321,31 +1640,97 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
         }
       />
 
-      {/* Portaled Floating Hover Tooltip Card for Preset Note */}
-      {hoveredNoteTooltip &&
-        hoveredNotePreset &&
-        hoveredNotePreset.note?.trim() &&
+      {/* Portaled Floating Hover Tooltip Card (Rich summary in Compact view; Note card in Detailed view) */}
+      {hoveredTooltip &&
+        hoveredPreset &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div
-            role="tooltip"
-            data-testid="preset-note-tooltip"
-            style={{
-              top: hoveredNoteTooltip.top,
-              left: hoveredNoteTooltip.left,
-            }}
-            className="fixed pointer-events-none z-[9999] w-[264px] max-w-[calc(100vw-24px)] rounded-lg border border-[#c89b3c]/45 bg-[#121218]/98 shadow-[0_14px_38px_rgba(0,0,0,0.78)] p-3"
-          >
-            <div className="flex items-center gap-1.5 pb-1.5 border-b border-[#24242f]">
-              <StickyNote className="w-3.5 h-3.5 text-[#c89b3c] shrink-0" />
-              <span className="text-xs font-semibold text-[#f0e6cc] truncate">
-                {hoveredNotePreset.name}
-              </span>
-            </div>
-            <p className="pt-1.5 text-[11.5px] leading-relaxed text-[#d4d1c8] whitespace-pre-wrap break-words">
-              {hoveredNotePreset.note.trim()}
-            </p>
-          </div>,
+          (() => {
+            const isMeta =
+              (hoveredPreset.presetType === 'meta' || hoveredPreset.itemMode === 'meta') &&
+              Boolean(hoveredPreset.metaConfig);
+            const isUnique =
+              !isMeta &&
+              hoveredPreset.itemMode === 'unique' &&
+              Boolean(hoveredPreset.uniqueConfig);
+            const cleanNote = hoveredPreset.note?.trim() ?? '';
+            const ev = !isMeta ? pinnedEvaluationsByPresetId?.get(hoveredPreset.id) : undefined;
+            const summaryLine = isMeta && hoveredPreset.metaConfig
+              ? `${hoveredPreset.metaConfig.selectedMods.length} ${hoveredPreset.metaConfig.selectedMods.length === 1 ? 'mod' : 'mods'} · ${hoveredPreset.metaConfig.gearScopeCategories.length} ${hoveredPreset.metaConfig.gearScopeCategories.length === 1 ? 'slot' : 'slots'} · ${formatDefenseBasesSummary(hoveredPreset.metaConfig.defenseBases, '/')}`
+              : isUnique && hoveredPreset.uniqueConfig
+                ? `${hoveredPreset.uniqueConfig.uniqueName} (${hoveredPreset.uniqueConfig.baseType}) · ${hoveredPreset.uniqueConfig.selectedStats.length} ${hoveredPreset.uniqueConfig.selectedStats.length === 1 ? 'stat' : 'stats'} · ${hoveredPreset.uniqueConfig.perfectionPct}%`
+                : `${getCategoryLabel(hoveredPreset.categoryId)}${hoveredPreset.baseType?.trim() ? ` · ${hoveredPreset.baseType.trim()}` : ''} · iLvl ${hoveredPreset.maxIlvl} · ${hoveredPreset.selectedMods.length} ${hoveredPreset.selectedMods.length === 1 ? 'mod' : 'mods'}`;
+
+            return (
+              <div
+                role="tooltip"
+                data-testid={viewMode === 'compact' ? 'preset-compact-tooltip' : 'preset-note-tooltip'}
+                style={{
+                  top: hoveredTooltip.top,
+                  left: hoveredTooltip.left,
+                }}
+                className="fixed pointer-events-none z-[9999] w-[276px] max-w-[calc(100vw-24px)] rounded-lg border border-[#c89b3c]/45 bg-[#121218]/98 shadow-[0_14px_38px_rgba(0,0,0,0.78)] p-3 space-y-1.5"
+              >
+                <div className="flex items-center gap-1.5 pb-1.5 border-b border-[#24242f]">
+                  {viewMode === 'compact' ? (
+                    isMeta ? (
+                      <span className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#241a3d] border border-[#7c5cc2]/70 text-[#ddd6fe] shrink-0">
+                        META
+                      </span>
+                    ) : isUnique ? (
+                      <span className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#2b170c] border border-[#ea580c]/60 text-[#fb923c] shrink-0">
+                        UNIQUE
+                      </span>
+                    ) : (
+                      <span className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#1d1c16] border border-[#c89b3c]/50 text-[#e5d8b8] shrink-0">
+                        RARE
+                      </span>
+                    )
+                  ) : (
+                    <StickyNote className="w-3.5 h-3.5 text-[#c89b3c] shrink-0" />
+                  )}
+                  <span className="text-xs font-semibold text-[#f0e6cc] truncate">
+                    {hoveredPreset.name}
+                  </span>
+                </div>
+
+                {viewMode === 'compact' && (
+                  <div className="text-[11px] text-[#a8a49a] leading-snug">
+                    {summaryLine}
+                  </div>
+                )}
+
+                {viewMode === 'compact' && !isMeta && hoveredPreset.pinnedItem && (
+                  <div className="flex items-center justify-between gap-2 rounded bg-[#181713] border border-[#3a321d] px-2 py-1 text-[10.5px]">
+                    <span className="inline-flex items-center gap-1 min-w-0 text-[#e0c27d]">
+                      <Pin className="w-2.5 h-2.5 text-[#c89b3c] shrink-0" />
+                      <span className="truncate">{ev?.itemSummary.name ?? 'Pinned Item'}</span>
+                    </span>
+                    <span className="font-mono tabular-nums font-semibold text-[#f0c76b] shrink-0">
+                      {ev?.weightedPerfectionPct !== null && ev?.weightedPerfectionPct !== undefined
+                        ? `${Math.round(ev.weightedPerfectionPct)}%`
+                        : ''}
+                      {ev?.weightedPerfectionPct !== null &&
+                      ev?.weightedPerfectionPct !== undefined &&
+                      ev?.holisticPerfectionPct !== null &&
+                      ev?.holisticPerfectionPct !== undefined
+                        ? ' · '
+                        : ''}
+                      {ev?.holisticPerfectionPct !== null && ev?.holisticPerfectionPct !== undefined
+                        ? `${Math.round(ev.holisticPerfectionPct)}%`
+                        : ''}
+                    </span>
+                  </div>
+                )}
+
+                {cleanNote && (
+                  <p className="text-[11.5px] leading-relaxed text-[#d4d1c8] whitespace-pre-wrap break-words">
+                    {cleanNote}
+                  </p>
+                )}
+              </div>
+            );
+          })(),
           document.body
         )}
     </>

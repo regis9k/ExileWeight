@@ -70,6 +70,7 @@ import {
   ResolvedUniqueStatTradeResult,
   buildCategoryBaseModLookup,
   buildUniqueNameIndex,
+  deduplicateUniqueLinesByTradeId,
   getActiveUniqueBaseType,
   getActiveUniqueLines,
   normalizeUniqueNameKey,
@@ -428,14 +429,14 @@ export function evaluatePinnedItemAgainstPreset(
     const activeLines = savedUniqueRecord
       ? getActiveUniqueLines(savedUniqueRecord, variant)
       : { rollableImplicits: [], rollableExplicits: [], fixedLines: [] };
-    const rollableStats = [...activeLines.rollableImplicits, ...activeLines.rollableExplicits];
+    const rawRollableStats = [...activeLines.rollableImplicits, ...activeLines.rollableExplicits];
 
     const categoryMods = savedUniqueRecord
       ? database.modsByCategory[savedUniqueRecord.categoryId] ?? []
       : [];
     const categoryBaseModLookup = buildCategoryBaseModLookup(categoryMods);
     const resolvedStatByLineId = new Map<string, ResolvedUniqueStatTradeResult>();
-    for (const st of rollableStats) {
+    for (const st of rawRollableStats) {
       resolvedStatByLineId.set(
         st.id,
         resolveUniqueStatTradeId(
@@ -447,6 +448,10 @@ export function evaluatePinnedItemAgainstPreset(
         )
       );
     }
+    const rollableStats = [
+      ...deduplicateUniqueLinesByTradeId(activeLines.rollableImplicits, resolvedStatByLineId),
+      ...deduplicateUniqueLinesByTradeId(activeLines.rollableExplicits, resolvedStatByLineId),
+    ];
 
     const selectedStatMap = new Map<string, SelectedUniqueStatConfig>(
       preset.uniqueConfig.selectedStats.map((s) => [s.statLineId, s])
@@ -844,17 +849,21 @@ export function buildUpgradePlus10TradeUrl(
     const activeLines = savedUnique
       ? getActiveUniqueLines(savedUnique, variant)
       : { rollableImplicits: [], rollableExplicits: [], fixedLines: [] };
-    const rollableStats = [...activeLines.rollableImplicits, ...activeLines.rollableExplicits];
+    const rawRollableStats = [...activeLines.rollableImplicits, ...activeLines.rollableExplicits];
 
     const categoryMods = database.modsByCategory[category.id] ?? [];
     const categoryBaseModLookup = buildCategoryBaseModLookup(categoryMods);
     const resolvedStatByLineId = new Map<string, ResolvedUniqueStatTradeResult>();
-    for (const st of rollableStats) {
+    for (const st of rawRollableStats) {
       resolvedStatByLineId.set(
         st.id,
         resolveUniqueStatTradeId(st, category.id, categoryBaseModLookup, statIndex, manualMappings)
       );
     }
+    const rollableStats = [
+      ...deduplicateUniqueLinesByTradeId(activeLines.rollableImplicits, resolvedStatByLineId),
+      ...deduplicateUniqueLinesByTradeId(activeLines.rollableExplicits, resolvedStatByLineId),
+    ];
 
     const selectedStatMap = new Map<string, SelectedUniqueStatConfig>(
       preset.uniqueConfig.selectedStats.map((s) => [s.statLineId, s])
@@ -1193,17 +1202,21 @@ export function buildSavedPresetTradeOverlayContext(
     const activeLines = savedUnique
       ? getActiveUniqueLines(savedUnique, variant)
       : { rollableImplicits: [], rollableExplicits: [], fixedLines: [] };
-    const rollableStats = [...activeLines.rollableImplicits, ...activeLines.rollableExplicits];
+    const rawRollableStats = [...activeLines.rollableImplicits, ...activeLines.rollableExplicits];
 
     const categoryMods = database.modsByCategory[category.id] ?? [];
     const categoryBaseModLookup = buildCategoryBaseModLookup(categoryMods);
     const resolvedStatByLineId = new Map<string, ResolvedUniqueStatTradeResult>();
-    for (const st of rollableStats) {
+    for (const st of rawRollableStats) {
       resolvedStatByLineId.set(
         st.id,
         resolveUniqueStatTradeId(st, category.id, categoryBaseModLookup, statIndex, manualMappings)
       );
     }
+    const rollableStats = [
+      ...deduplicateUniqueLinesByTradeId(activeLines.rollableImplicits, resolvedStatByLineId),
+      ...deduplicateUniqueLinesByTradeId(activeLines.rollableExplicits, resolvedStatByLineId),
+    ];
 
     const selectedStatMap = new Map<string, SelectedUniqueStatConfig>(
       preset.uniqueConfig.selectedStats.map((s) => [s.statLineId, s])

@@ -158,7 +158,8 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   const isUniqueQuery = cleanUniqueName.length > 0;
   const activeParetoBand = !isUniqueQuery ? paretoBandOverride : undefined;
 
-  // Deduplicate by stat_id so the same Trade stat is never sent twice in Weighted Sum
+  // Deduplicate by stat_id so the same Trade stat is never sent twice in Weighted Sum.
+  // For Unique queries, keep the latest/single entry without double-summing duplicate IDs.
   const deduplicatedFilters = new Map<string, number>();
   for (const wf of weightedFilters) {
     if (!wf.statId || !Number.isFinite(wf.weight)) continue;
@@ -167,16 +168,20 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     } else if (wf.weight <= 0) {
       continue;
     }
+    const roundedW = Math.round(wf.weight * 1000) / 1000;
     const prev = deduplicatedFilters.get(wf.statId);
     if (prev !== undefined) {
-      const summed = Math.round((prev + wf.weight) * 1000) / 1000;
+      if (isUniqueQuery) {
+        continue;
+      }
+      const summed = Math.round((prev + roundedW) * 1000) / 1000;
       if (summed === 0) {
         deduplicatedFilters.delete(wf.statId);
       } else {
         deduplicatedFilters.set(wf.statId, summed);
       }
     } else {
-      deduplicatedFilters.set(wf.statId, Math.round(wf.weight * 1000) / 1000);
+      deduplicatedFilters.set(wf.statId, roundedW);
     }
   }
 

@@ -19,7 +19,7 @@ import {
 } from './rarePresetTextCodec';
 
 test('v1.043: APP_VERSION is 1.043 and isFarmingUtilityCategory classifies all categories accurately', () => {
-  assert.equal(APP_VERSION, '1.043');
+  assert.equal(APP_VERSION, '1.044');
 
   for (const id of ['map.tablet', 'sanctum.relic', 'flask.charm', 'flask.life', 'flask.mana']) {
     assert.equal(isFarmingUtilityCategory(id), true, `Expected ${id} to be farming/utility`);

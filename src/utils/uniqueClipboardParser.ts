@@ -25,11 +25,12 @@ import {
   ResolvedUniqueStatTradeResult,
   buildBaseTypeCategoryMap,
   buildCategoryBaseModLookup,
+  deduplicateUniqueLinesByTradeId,
   detectUniqueStatDefaultDirection,
   formatFixedUniqueLineDisplay,
   getActiveUniqueBaseType,
   getActiveUniqueLines,
-  isForcedFixedUniqueLine,
+  isGrantsSkillStatTemplate,
   makeUniqueItemId,
   normalizeUniqueNameKey,
   resolveUniqueCategory,
@@ -877,13 +878,11 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
         continue;
       }
 
-      if (isForcedFixedUniqueLine(rawLine)) {
+      if (/(?:[—–-]|\s)\s*Unscalable\s+Value\b/i.test(rawLine)) {
         ignoredLines.push({
           rawText: rawLine,
           reason: 'fixed',
-          note: /^Grants\s+Skill\s*:/i.test(rawLine)
-            ? 'Granted skill scales with ilvl (unscalable fixed stat)'
-            : 'Unscalable fixed value',
+          note: 'Unscalable fixed value',
         });
         blockHadStatLine = true;
         continue;
@@ -915,7 +914,28 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
   if (dbUnique) {
     const matchedVariant = selectBestUniqueVariant(dbUnique, extractedCandidateLines);
     const activeLines = getActiveUniqueLines(dbUnique, matchedVariant);
-    const rollableLines = [...activeLines.rollableImplicits, ...activeLines.rollableExplicits];
+    const resolvedTradeByLineId = new Map<string, ResolvedUniqueStatTradeResult>();
+    for (const statLine of [...activeLines.rollableImplicits, ...activeLines.rollableExplicits]) {
+      resolvedTradeByLineId.set(
+        statLine.id,
+        resolveUniqueStatTradeId(
+          statLine,
+          dbUnique.categoryId,
+          categoryBaseModLookup,
+          statIndex,
+          manualMappings
+        )
+      );
+    }
+    const dedupedImplicits = deduplicateUniqueLinesByTradeId(
+      activeLines.rollableImplicits,
+      resolvedTradeByLineId
+    );
+    const dedupedExplicits = deduplicateUniqueLinesByTradeId(
+      activeLines.rollableExplicits,
+      resolvedTradeByLineId
+    );
+    const rollableLines = [...dedupedImplicits, ...dedupedExplicits];
 
     const fixedKeySet = new Set(
       activeLines.fixedLines.map((l) => normalizeSignAgnosticKey(l.normalizedTemplate))
@@ -968,13 +988,15 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
 
     const matchedStats: ParsedUniqueStatMatch[] = rollableLines.map((statLine) => {
       const found = findMatchingCandidate(statLine);
-      const tradeStat = resolveUniqueStatTradeId(
-        statLine,
-        dbUnique!.categoryId,
-        categoryBaseModLookup,
-        statIndex,
-        manualMappings
-      );
+      const tradeStat =
+        resolvedTradeByLineId.get(statLine.id) ??
+        resolveUniqueStatTradeId(
+          statLine,
+          dbUnique!.categoryId,
+          categoryBaseModLookup,
+          statIndex,
+          manualMappings
+        );
 
       const fallbackMin = statLine.min ?? 0;
       const fallbackMax = statLine.max ?? 0;
@@ -1045,6 +1067,14 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
           rawText: cand.cleanedLine,
           rolledValue: cand.rolledValue,
           matchedMod: matchedVaal,
+        });
+        continue;
+      }
+      if (isGrantsSkillStatTemplate(cand.cleanedLine)) {
+        ignoredLines.push({
+          rawText: cand.rawLine,
+          reason: 'fixed',
+          note: 'Fixed granted skill (not a rollable stat on this Unique)',
         });
         continue;
       }
@@ -1119,12 +1149,14 @@ export function parsePastedUniqueItem(input: ParsePastedUniqueInput): ParsedPast
           )
         : cand.normalizedTemplate.replace(/#/, `(${min}-${max})`);
 
+      const isGrantsSkill = isGrantsSkillStatTemplate(cand.normalizedTemplate);
       const statLine: UniqueStatLine = {
         id: `${section === 'implicit' ? 'imp' : 'exp'}::${lineOrdinal}::${cand.normalizedTemplate.toLowerCase()}`,
         rawText: rawTextRange,
         normalizedTemplate: cand.normalizedTemplate,
         section,
         isFixed: false,
+        ...(isGrantsSkill ? { ilvlScaled: true } : {}),
         isDualRange: cand.isDualRange,
         min,
         max,

@@ -386,6 +386,8 @@ export interface UniqueStatLine {
   max?: number; // Single range max, or (b + d) / 2 for dual range
   rawRanges?: [[number, number], [number, number]]; // Original [[a, b], [c, d]] for dual-range display
   defaultDirection: UniqueRollDirection;
+  /** True when the stat scales with item level (e.g. `Grants Skill: Level (1-20) Rend`) */
+  ilvlScaled?: boolean;
 }
 
 export interface UniqueItemRecord {

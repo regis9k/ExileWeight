@@ -120,6 +120,8 @@ export function calculateUniqueDeltaWeights(
   let notStatCount = 0;
   let countStatCount = 0;
   const activeMappedKeys = new Set<string>();
+  const seenUniqueWeightStatIds = new Set<string>();
+  const seenUniqueReqStatIds = new Set<string>();
 
   // 1. Unique rollable implicit & explicit stats
   for (const stat of rollableStats) {
@@ -154,7 +156,8 @@ export function calculateUniqueDeltaWeights(
     const statId = resolved?.statId;
     if (!statId) continue;
 
-    if (mult > 0 && roundedWeight !== 0) {
+    if (mult > 0 && roundedWeight !== 0 && !seenUniqueWeightStatIds.has(statId)) {
+      seenUniqueWeightStatIds.add(statId);
       weightedFilters.push({ statId, weight: roundedWeight });
       sMin += worst;
       sMax += best;
@@ -162,7 +165,8 @@ export function calculateUniqueDeltaWeights(
       activeMappedKeys.add(`u:${stat.id}`);
     }
 
-    if (sel.required) {
+    if (sel.required && !seenUniqueReqStatIds.has(statId)) {
+      seenUniqueReqStatIds.add(statId);
       const trimmedReq = (sel.reqValue ?? '').trim();
       const parsedReq = trimmedReq !== '' ? parseLocaleDecimal(trimmedReq) : null;
       if (direction === 'down') {

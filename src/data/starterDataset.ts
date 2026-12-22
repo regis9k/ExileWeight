@@ -141,6 +141,14 @@ export const STARTER_TRADE_STATS: TradeStatEntry[] = [
   { id: 'explicit.stat_280731498', text: '#% increased bonuses gained from Equipped Right Ring', type: 'explicit' },
   { id: 'explicit.stat_3544800472', text: '#% increased Bonuses gained from Equipped Quiver', type: 'explicit' },
   { id: 'explicit.stat_3759663284', text: '#% increased Damage taken', type: 'explicit' },
+  { id: 'explicit.stat_915769802', text: '+# to Stun Threshold', type: 'explicit' },
+  { id: 'explicit.stat_3484657501', text: '+# to Armour', type: 'explicit' },
+  { id: 'explicit.stat_2447209493', text: '#% increased Flammability Magnitude', type: 'explicit' },
+  { id: 'explicit.stat_293638271', text: '#% increased chance to Shock', type: 'explicit' },
+
+  // Granted Skill stats (official PoE 2 Trade API `skill.*` pool)
+  { id: 'skill.rend', text: 'Grants Skill: Level # Rend', type: 'skill' },
+  { id: 'skill.crushing_fear', text: 'Grants Skill: Level # Crushing Fear', type: 'skill' },
 
   // Implicit Resistances, Life, Mana, Attributes, Rarity & Spirit
   { id: 'implicit.stat_3372524247', text: '+#% to Fire Resistance', type: 'implicit' },
@@ -2260,6 +2268,37 @@ const STARTER_BASES_BY_CATEGORY: Record<string, BaseItemEntry[]> = {
 };
 
 const STARTER_UNIQUES_LUA = `
+[[
+Fellflight
+Stellar Amulet
+League: Conquerors of Wraeclast
+Requires Level 42
+Implicits: 2
+Grants Skill: Level (1-20) Rend
+{tags:attribute}+(5-7) to all Attributes
+{tags:elemental_damage,damage,elemental,fire,attack}Adds (5-8) to (11-15) Fire damage to Attacks
+{tags:elemental_damage,damage,elemental,lightning,attack}Adds 1 to (17-21) Lightning damage to Attacks
+{tags:elemental,fire,ailment}(30-40)% increased Flammability Magnitude
+{tags:elemental,lightning,ailment}(20-30)% increased chance to Shock
+{tags:power_charge}Gain a Power Charge every 3 seconds while Sprinting
+Gain 2 Rage per second while Sprinting
+Feral
+]],
+[[
+Legionstride
+Rough Greaves
+Version: Pre 0.1.1
+Version: Pre 1.0.0
+Version: Current
+{version:2,3}{tags:defences,armour}+(50-70) to Armour
+{version:1}{tags:defences,armour}(50-80)% increased Armour
+{version:1}+(30-50) to Stun Threshold
+{version:2,3}+(50-70) to Stun Threshold
+{tags:block}+10% to Block chance
+{tags:physical,attack}-10 Physical damage taken from Projectile Attacks
+{version:3}100% increased Block chance while Sprinting
+{version:3}{tags:speed}20% increased Movement Speed while Sprinting
+]],
 [[
 Horror's Flight
 Spined Bracers

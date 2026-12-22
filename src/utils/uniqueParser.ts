@@ -104,7 +104,7 @@ const FILENAME_CATEGORY_FALLBACK: Record<string, { categoryId: string; categoryL
 };
 
 const METADATA_LINE_RE =
-  /^(?:League|Source|Version|Requires(?:\s+Level)?|LevelReq|Has\s+Alt\s+Variant(?:\s+(?:Two|Three|Four|Five))?|Selected\s+Variant|Selected\s+Alt\s+Variant(?:\s+(?:Two|Three|Four|Five))?|Allow\s+Duplicate\s+Variants|Alt\s+Variant|Variant|Implicits|Armour|Evasion(?:\s+Rating)?|Energy\s+Shield|Ward|Sockets|Quality|Item\s+Level|Item\s+Class|Rarity|Radius|Limited\s+to|Crafted|Prefix|Suffix|Catalyst|CatalystQuality|Unique\s+ID|Upgrade|Upgrades\s+from|Upgrades\s+to|Flavour\s+Text|Note|BasePercentile|ArmourBasePercentile|EvasionBasePercentile|EnergyShieldBasePercentile|Block\s+Chance|Physical\s+Damage|Critical\s+Strike\s+Chance|Attacks\s+per\s+Second|Weapon\s+Range|Spirit|Charges|Lasts|Talisman\s+Tier)\s*:/i;
+  /^(?:League|Source|Requires(?:\s+Level)?|LevelReq|Has\s+Alt\s+Variant(?:\s+(?:Two|Three|Four|Five))?|Selected\s+Variant(?:\s+Group)?|Selected\s+Alt\s+Variant(?:\s+(?:Two|Three|Four|Five))?|Allow\s+Duplicate\s+Variants|Alt\s+Variant|Variant|Implicits|Armour|Evasion(?:\s+Rating)?|Energy\s+Shield|Ward|Sockets|Quality|Item\s+Level|Item\s+Class|Rarity|Radius|Limited\s+to|Crafted|Prefix|Suffix|Catalyst|CatalystQuality|Unique\s+ID|Upgrade|Upgrades\s+from|Upgrades\s+to|Flavour\s+Text|Note|BasePercentile|ArmourBasePercentile|EvasionBasePercentile|EnergyShieldBasePercentile|Block\s+Chance|Physical\s+Damage|Critical\s+Strike\s+Chance|Attacks\s+per\s+Second|Weapon\s+Range|Spirit|Charges|Lasts|Talisman\s+Tier)\s*:/i;
 
 const STANDALONE_METADATA_RE =
   /^(?:Shaper\s+Item|Elder\s+Item|Fractured\s+Item|Synthesised\s+Item|Corrupted|Mirrored|Split|Unidentified|Relic|Foil\s+Unique|Requires\s+Level\s+\d+.*)$/i;
@@ -385,42 +385,81 @@ interface ExtractedRangeInfo {
   max?: number;
   rawRanges?: [[number, number], [number, number]];
   hasNegativeLeadingRange: boolean;
+  ilvlScaled?: boolean;
+  displayRawText?: string;
 }
 
 const NUM_RE = '-?\\d+(?:\\.\\d+)?';
 const PAREN_RANGE_INNER = `(${NUM_RE})\\s*(?:-|to)\\s*(${NUM_RE})`;
 
 const GRANTS_SKILL_LINE_RE = /^Grants\s+Skill\s*:/i;
+const SCALABLE_GRANTS_SKILL_RE =
+  /^Grants\s+Skill\s*:\s*Level\s+(?:\((\d+)\s*(?:-|–|—|to)\s*(\d+)\)|(\d+)\s*(?:-|–|—|to)\s*(\d+))\s+(.+?)(?:\s*\(scales\s+with\s+ilvl\))?$/i;
 const UNSCALABLE_VALUE_TAG_RE = /(?:[—–-]|\s)\s*Unscalable\s+Value\b/i;
 
 /**
+ * Returns true if a Unique stat template or raw line is a `Grants Skill:` stat.
+ */
+export function isGrantsSkillStatTemplate(text: string): boolean {
+  return GRANTS_SKILL_LINE_RE.test((text ?? '').trim());
+}
+
+/**
+ * Parses a scalable `Grants Skill: Level (1-20) <Skill>` or cached
+ * `Grants Skill: Level 1–20 <Skill> (scales with ilvl)` line into rollable min/max metadata.
+ * Returns null for fixed/non-scalable Grants Skill lines (e.g. `Grants Skill: Raise Shield` or `Level 19 Blink`).
+ */
+export function parseScalableGrantsSkillLine(text: string): {
+  min: number;
+  max: number;
+  skillName: string;
+  rawText: string;
+  normalizedTemplate: string;
+} | null {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed || UNSCALABLE_VALUE_TAG_RE.test(trimmed)) return null;
+  const match = trimmed.match(SCALABLE_GRANTS_SKILL_RE);
+  if (!match) return null;
+  const rawA = Number(match[1] ?? match[3]);
+  const rawB = Number(match[2] ?? match[4]);
+  const skillName = (match[5] ?? '').replace(/\s+/g, ' ').trim();
+  if (!skillName || !Number.isFinite(rawA) || !Number.isFinite(rawB)) return null;
+  const min = Math.min(rawA, rawB);
+  const max = Math.max(rawA, rawB);
+  if (!(max > min)) return null;
+  return {
+    min,
+    max,
+    skillName,
+    rawText: `Grants Skill: Level (${min}-${max}) ${skillName}`,
+    normalizedTemplate: `Grants Skill: Level # ${skillName}`,
+  };
+}
+
+/**
  * Returns true for PoB2 / PoE 2 Unique stat lines that MUST ALWAYS be classified as
- * `FIXED / UNSCALABLE STATS` even if they contain parenthesized ranges like `(1-20)`:
- *  - `Grants Skill: Level (1-20) ...` (scales with item level, never Divine-rollable)
+ * `FIXED / UNSCALABLE STATS` even if they contain parenthesized ranges:
  *  - Any line tagged `— Unscalable Value` / `- Unscalable Value`
+ *  - Non-scalable `Grants Skill:` lines without a level range (e.g. `Grants Skill: Raise Shield`,
+ *    `Grants Skill: Level 19 Blink`)
+ *
+ * Scalable `Grants Skill: Level (1-20) <Skill>` lines are promoted to rollable stats (`ilvlScaled: true`).
  */
 export function isForcedFixedUniqueLine(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  return GRANTS_SKILL_LINE_RE.test(trimmed) || UNSCALABLE_VALUE_TAG_RE.test(trimmed);
+  if (UNSCALABLE_VALUE_TAG_RE.test(trimmed)) return true;
+  if (GRANTS_SKILL_LINE_RE.test(trimmed)) {
+    return parseScalableGrantsSkillLine(trimmed) === null;
+  }
+  return false;
 }
 
 /**
  * Formats forced-fixed / unscalable lines cleanly for display inside `FIXED / UNSCALABLE STATS`.
- * E.g. `Grants Skill: Level (1-20) Crushing Fear` ->
- *      `Grants Skill: Level 1–20 Crushing Fear (scales with ilvl)`
  */
 export function formatFixedUniqueLineDisplay(rawText: string): string {
-  const trimmed = rawText.trim();
-  if (GRANTS_SKILL_LINE_RE.test(trimmed)) {
-    const rangeRe = new RegExp(`\\(${PAREN_RANGE_INNER}\\)`, 'i');
-    if (rangeRe.test(trimmed)) {
-      const replaced = trimmed.replace(rangeRe, '$1–$2').replace(/\s+/g, ' ').trim();
-      return /\(scales with ilvl\)/i.test(replaced) ? replaced : `${replaced} (scales with ilvl)`;
-    }
-    return trimmed;
-  }
-  return trimmed;
+  return rawText.trim();
 }
 
 /**
@@ -457,7 +496,23 @@ export function buildUniqueNameIndex(
 export function extractUniqueStatRange(cleanedText: string): ExtractedRangeInfo {
   const trimmed = cleanedText.trim();
 
-  // 0. Forced fixed / unscalable lines (`Grants Skill: Level (1-20) ...`, `— Unscalable Value`)
+  // 0a. Scalable `Grants Skill: Level (1-20) <Skill>` (or cached `Level 1–20 <Skill> (scales with ilvl)`)
+  //     Promoted to a normal rollable stat (`ilvlScaled: true`) resolving to PoE 2 Trade `skill.*`.
+  const scalableSkill = parseScalableGrantsSkillLine(trimmed);
+  if (scalableSkill) {
+    return {
+      normalizedTemplate: scalableSkill.normalizedTemplate,
+      isFixed: false,
+      isDualRange: false,
+      min: scalableSkill.min,
+      max: scalableSkill.max,
+      hasNegativeLeadingRange: false,
+      ilvlScaled: true,
+      displayRawText: scalableSkill.rawText,
+    };
+  }
+
+  // 0b. Forced fixed / unscalable lines (`— Unscalable Value`, fixed non-range `Grants Skill:`)
   if (isForcedFixedUniqueLine(trimmed)) {
     return {
       normalizedTemplate: formatFixedUniqueLineDisplay(trimmed),
@@ -632,14 +687,16 @@ export function extractUniqueStatRange(cleanedText: string): ExtractedRangeInfo 
 }
 
 /**
- * Strips PoB curly-brace tags (e.g., `{tags:attack}`, `{range:0.5}`, `{variant:1,2}`, `{fractured}`)
- * and returns `{ cleanedText, variantNumbers }`.
+ * Strips PoB curly-brace tags (e.g., `{tags:attack}`, `{range:0.5}`, `{variant:1,2}`, `{version:2,3}`, `{fractured}`)
+ * and returns `{ cleanedText, variantNumbers, versionNumbers }`.
  */
 function stripPobTagsAndExtractVariants(rawLine: string): {
   cleanedText: string;
   variantNumbers?: number[];
+  versionNumbers?: number[];
 } {
   let variantNumbers: number[] | undefined;
+  let versionNumbers: number[] | undefined;
 
   // Match `{variant:1,2,3}` (ignoring `{altvariant:...}` which is PoB alternate-variant metadata)
   const variantMatch = rawLine.match(/\{variant:([\d,\s]+)\}/i);
@@ -653,13 +710,25 @@ function stripPobTagsAndExtractVariants(rawLine: string): {
     }
   }
 
+  // Match `{version:1,2,3}` (PoB2 patch-history version tags: Pre 0.1.1 / Pre 1.0.0 / Current)
+  const versionMatch = rawLine.match(/\{version:([\d,\s]+)\}/i);
+  if (versionMatch) {
+    const nums = versionMatch[1]
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 1);
+    if (nums.length > 0) {
+      versionNumbers = nums;
+    }
+  }
+
   // Remove all `{...}` PoB directive tags
   const cleanedText = rawLine
     .replace(/\{[^}]*\}/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  return { cleanedText, variantNumbers };
+  return { cleanedText, variantNumbers, versionNumbers };
 }
 
 /**
@@ -752,19 +821,26 @@ export function parsePob2UniquesLua(
     const bodyLines = rawLines.slice(cursor + 1);
     if (bodyLines.length === 0) continue;
 
-    // Step A — Extract ALL `Variant:` & metadata directives across the block first,
-    // preserving exact 1-based variant numbering and locating `Implicits: <N>`.
-    type BodyLineKind = 'variant_def' | 'implicits_header' | 'metadata' | 'content';
+    // Step A — Extract ALL `Version:`, `Variant:`, & metadata directives across the block first,
+    // preserving exact 1-based version/variant numbering and locating `Implicits: <N>`.
+    type BodyLineKind = 'version_def' | 'variant_def' | 'implicits_header' | 'metadata' | 'content';
     interface ClassifiedLine {
       raw: string;
       kind: BodyLineKind;
     }
 
+    const versions: string[] = [];
     const variants: string[] = [];
     let implicitsLineIdx = -1;
     let implicitsCount = 0;
 
     const classified: ClassifiedLine[] = bodyLines.map((line, idx) => {
+      const versionDefMatch = line.match(/^Version\s*:\s*(.+)$/i);
+      if (versionDefMatch) {
+        versions.push(versionDefMatch[1].trim());
+        return { raw: line, kind: 'version_def' };
+      }
+
       const varDefMatch = line.match(/^Variant\s*:\s*(.+)$/i);
       if (varDefMatch) {
         variants.push(varDefMatch[1].trim());
@@ -787,6 +863,7 @@ export function parsePob2UniquesLua(
       return { raw: line, kind: 'content' };
     });
 
+    const activeVersion = resolveDefaultVariantIndex(versions);
     const totalVariants = Math.max(variants.length, 1);
     const defaultVariant = resolveDefaultVariantIndex(variants);
 
@@ -795,8 +872,19 @@ export function parsePob2UniquesLua(
     const candidateBases: Array<{ cleanedText: string; variantNumbers?: number[] }> = [];
 
     const addBaseCandidate = (idx: number) => {
-      const { cleanedText, variantNumbers } = stripPobTagsAndExtractVariants(classified[idx].raw);
+      const { cleanedText, variantNumbers, versionNumbers } = stripPobTagsAndExtractVariants(
+        classified[idx].raw
+      );
       baseLineIndices.add(idx);
+      // Exclude legacy patch-version base types when a newer `Version: Current` exists
+      if (
+        versions.length > 0 &&
+        versionNumbers &&
+        versionNumbers.length > 0 &&
+        !versionNumbers.includes(activeVersion)
+      ) {
+        return;
+      }
       if (cleanedText && !CORRUPTED_UNIQUE_BASE_TYPE_RE.test(cleanedText)) {
         candidateBases.push({ cleanedText, variantNumbers });
       }
@@ -811,9 +899,9 @@ export function parsePob2UniquesLua(
       }
     } else {
       // No `Implicits:` header: first check content lines appearing before the first directive
-      // (`Variant:`, `League:`, `Source:`, `Requires Level`, etc.).
+      // (`Version:`, `Variant:`, `League:`, `Source:`, `Requires Level`, etc.).
       const firstDirectiveIdx = classified.findIndex(
-        (c) => c.kind === 'variant_def' || c.kind === 'metadata'
+        (c) => c.kind === 'version_def' || c.kind === 'variant_def' || c.kind === 'metadata'
       );
 
       if (firstDirectiveIdx > 0) {
@@ -903,7 +991,9 @@ export function parsePob2UniquesLua(
 
     if (!baseType || CORRUPTED_UNIQUE_BASE_TYPE_RE.test(baseType)) continue;
 
-    // Step C — Parse remaining mod lines with `Implicits: N` section slicing (variant filtering happens in getActiveUniqueLines)
+    // Step C — Parse remaining mod lines with `Implicits: N` section slicing.
+    // IMPORTANT: `Implicits: N` in PoB2 counts ALL N content lines after the header (including legacy `{version:...}` lines),
+    // so we MUST decrement `implicitLinesRemaining` BEFORE skipping superseded `{version:...}` lines!
     let implicitLinesRemaining = implicitsLineIdx !== -1 ? implicitsCount : 0;
     const modStartIdx = implicitsLineIdx !== -1 ? implicitsLineIdx + 1 : 0;
 
@@ -914,7 +1004,9 @@ export function parsePob2UniquesLua(
       if (classified[i].kind !== 'content') continue;
       if (baseLineIndices.has(i)) continue;
 
-      const { cleanedText, variantNumbers } = stripPobTagsAndExtractVariants(classified[i].raw);
+      const { cleanedText, variantNumbers, versionNumbers } = stripPobTagsAndExtractVariants(
+        classified[i].raw
+      );
       if (!cleanedText) continue;
 
       const section: 'implicit' | 'explicit' =
@@ -923,10 +1015,20 @@ export function parsePob2UniquesLua(
         implicitLinesRemaining -= 1;
       }
 
+      // Strictly exclude legacy / historical patch-version mods (`{version:1}` when Current is `3`, etc.)
+      if (
+        versions.length > 0 &&
+        versionNumbers &&
+        versionNumbers.length > 0 &&
+        !versionNumbers.includes(activeVersion)
+      ) {
+        continue;
+      }
+
       const rangeInfo = extractUniqueStatRange(cleanedText);
       const displayRawText = rangeInfo.isFixed
         ? formatFixedUniqueLineDisplay(cleanedText)
-        : cleanedText;
+        : (rangeInfo.displayRawText ?? cleanedText);
       const defaultDirection = rangeInfo.isFixed
         ? 'up'
         : detectUniqueStatDefaultDirection(cleanedText, rangeInfo.hasNegativeLeadingRange);
@@ -946,6 +1048,7 @@ export function parsePob2UniquesLua(
         ...(rangeInfo.max !== undefined ? { max: rangeInfo.max } : {}),
         ...(rangeInfo.rawRanges ? { rawRanges: rangeInfo.rawRanges } : {}),
         defaultDirection,
+        ...(rangeInfo.ilvlScaled ? { ilvlScaled: true } : {}),
       });
     }
 
@@ -999,7 +1102,65 @@ export function parseAllPob2UniquesFiles(
 }
 
 /**
- * Returns the active implicit & explicit lines for a given Unique item and 1-based variant index.
+ * Strictly deduplicates UniqueStatLine entries within a single section (`implicit`, `explicit`, or `fixed`)
+ * by normalized `#` template, keeping ONLY the single latest/active entry when duplicates occur.
+ */
+function deduplicateSectionLinesByTemplate(lines: UniqueStatLine[]): UniqueStatLine[] {
+  if (lines.length <= 1) return lines;
+  const deduped: UniqueStatLine[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const line of lines) {
+    const key = normalizeSignAgnosticText(line.normalizedTemplate || line.rawText);
+    if (!key) {
+      deduped.push(line);
+      continue;
+    }
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      // Keep ONLY the latest/active entry (replacing the superseded earlier entry in place)
+      deduped[existingIdx] = line;
+    } else {
+      indexByKey.set(key, deduped.length);
+      deduped.push(line);
+    }
+  }
+  return deduped;
+}
+
+/**
+ * Strictly deduplicates rollable UniqueStatLine entries within a single section by BOTH
+ * normalized template AND resolved PoE 2 Trade `statId`, keeping ONLY the single latest/active entry.
+ */
+export function deduplicateUniqueLinesByTradeId(
+  lines: UniqueStatLine[],
+  resolvedStatByLineId: Map<string, ResolvedUniqueStatTradeResult>
+): UniqueStatLine[] {
+  if (lines.length <= 1) return lines;
+  const deduped: UniqueStatLine[] = [];
+  const indexByStatId = new Map<string, number>();
+  for (const line of lines) {
+    const statId = resolvedStatByLineId.get(line.id)?.statId;
+    if (!statId) {
+      deduped.push(line);
+      continue;
+    }
+    const existingIdx = indexByStatId.get(statId);
+    if (existingIdx !== undefined) {
+      deduped[existingIdx] = line;
+    } else {
+      indexByStatId.set(statId, deduped.length);
+      deduped.push(line);
+    }
+  }
+  return deduped;
+}
+
+/**
+ * Returns the active implicit & explicit lines for a given Unique item and 1-based variant index:
+ *  - Promotes scalable `Grants Skill: Level X–Y <Skill>` lines (including stale cached `(scales with ilvl)` lines)
+ *    into rollable `IMPLICIT ROLLS` / `EXPLICIT ROLLS` with `ilvlScaled: true`.
+ *  - Runs a strict per-section deduplication pass so no two entries in the same section share
+ *    the same normalized `#` template (keeping only the latest/active entry).
  */
 export function getActiveUniqueLines(
   unique: UniqueItemRecord,
@@ -1027,6 +1188,37 @@ export function getActiveUniqueLines(
     ) {
       continue;
     }
+
+    // Auto-promote stale cached `Grants Skill: Level 1–20 <Skill> (scales with ilvl)` lines to rollable
+    const scalableSkill = parseScalableGrantsSkillLine(line.rawText);
+    if (scalableSkill) {
+      const promoted: UniqueStatLine =
+        !line.isFixed &&
+        line.ilvlScaled &&
+        line.min === scalableSkill.min &&
+        line.max === scalableSkill.max &&
+        line.normalizedTemplate === scalableSkill.normalizedTemplate
+          ? line
+          : {
+              ...line,
+              rawText: scalableSkill.rawText,
+              normalizedTemplate: scalableSkill.normalizedTemplate,
+              isFixed: false,
+              isDualRange: false,
+              min: scalableSkill.min,
+              max: scalableSkill.max,
+              rawRanges: undefined,
+              defaultDirection: 'up',
+              ilvlScaled: true,
+            };
+      if (promoted.section === 'implicit') {
+        rollableImplicits.push(promoted);
+      } else {
+        rollableExplicits.push(promoted);
+      }
+      continue;
+    }
+
     if (line.isFixed || isForcedFixedUniqueLine(line.rawText)) {
       const formattedRaw = formatFixedUniqueLineDisplay(line.rawText);
       if (line.isFixed && formattedRaw === line.rawText && line.min === undefined && line.max === undefined) {
@@ -1040,6 +1232,7 @@ export function getActiveUniqueLines(
           min: undefined,
           max: undefined,
           rawRanges: undefined,
+          ilvlScaled: undefined,
         });
       }
     } else if (line.section === 'implicit') {
@@ -1049,7 +1242,11 @@ export function getActiveUniqueLines(
     }
   }
 
-  return { rollableImplicits, rollableExplicits, fixedLines };
+  return {
+    rollableImplicits: deduplicateSectionLinesByTemplate(rollableImplicits),
+    rollableExplicits: deduplicateSectionLinesByTemplate(rollableExplicits),
+    fixedLines: deduplicateSectionLinesByTemplate(fixedLines),
+  };
 }
 
 /**
@@ -1113,6 +1310,7 @@ function getUniqueStatCandidates(
 ): TradeStatEntry[] {
   const signAgnostic = normalizeSignAgnosticText(statLine.normalizedTemplate);
   const norm = normalizeStatText(statLine.normalizedTemplate);
+  const isGrantsSkill = isGrantsSkillStatTemplate(statLine.normalizedTemplate);
   const preferredType = statLine.section === 'implicit' ? 'implicit' : 'explicit';
 
   const candidates: TradeStatEntry[] = [];
@@ -1127,12 +1325,21 @@ function getUniqueStatCandidates(
     }
   };
 
+  if (isGrantsSkill) {
+    push(statIndex.byTypeAndNormalizedText.get(`skill::${signAgnostic}`));
+    push(statIndex.byTypeAndNorm.get(`skill::${norm}`));
+    push(statIndex.byTypeAndStem.get(`skill::${signAgnostic}`));
+  }
+
   push(statIndex.byTypeAndNormalizedText.get(`${preferredType}::${signAgnostic}`));
   push(statIndex.byTypeAndNorm.get(`${preferredType}::${norm}`));
   push(statIndex.byTypeAndStem.get(`${preferredType}::${signAgnostic}`));
   if (preferredType === 'implicit') {
     push(statIndex.byTypeAndNormalizedText.get(`explicit::${signAgnostic}`));
     push(statIndex.byTypeAndStem.get(`explicit::${signAgnostic}`));
+  } else if (isGrantsSkill) {
+    push(statIndex.byTypeAndNormalizedText.get(`implicit::${signAgnostic}`));
+    push(statIndex.byTypeAndStem.get(`implicit::${signAgnostic}`));
   }
   push(statIndex.byNormalizedText.get(signAgnostic));
   push(statIndex.byStrippedNorm.get(norm));
@@ -1223,8 +1430,12 @@ export function resolveUniqueStatTradeId(
   }
 
   // 3. Pre-indexed O(1) StatLookupIndex lookup
-  const preferredTypes: string[] =
-    statLine.section === 'implicit'
+  const isGrantsSkill = isGrantsSkillStatTemplate(statLine.normalizedTemplate);
+  const preferredTypes: string[] = isGrantsSkill
+    ? statLine.section === 'implicit'
+      ? ['skill', 'implicit', 'explicit']
+      : ['skill', 'explicit', 'implicit']
+    : statLine.section === 'implicit'
       ? ['implicit']
       : categoryId === 'sanctum.relic'
         ? ['sanctum', 'explicit']

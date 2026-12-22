@@ -100,6 +100,15 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] leading-snug text-[#ecebe6] break-words">
               {renderHighlightedStatText(stat.rawText)}
+              {stat.ilvlScaled && (
+                <span
+                  data-testid={`unique-ilvl-badge-${stat.id}`}
+                  title="Granted skill level scales with item level (ilvl)"
+                  className="ml-1.5 inline-flex items-center px-1 py-0 rounded text-[9.5px] font-mono uppercase tracking-wide bg-[#182132] border border-[#324669] text-[#93c5fd] align-middle"
+                >
+                  ilvl
+                </span>
+              )}
               {stat.isDualRange && stat.min !== undefined && stat.max !== undefined && (
                 <span
                   className="ml-1.5 text-[10.5px] font-mono text-[#9c9990]"
