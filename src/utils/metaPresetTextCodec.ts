@@ -119,7 +119,7 @@ export const AI_PROMPT_EXCLUDED_PSEUDO_MOD_TEXTS = [
   '# Empty Modifiers',
 ] as const;
 
-const AI_PROMPT_EXCLUDED_PSEUDO_NORM_SET = new Set<string>(
+export const AI_PROMPT_EXCLUDED_PSEUDO_NORM_SET = new Set<string>(
   AI_PROMPT_EXCLUDED_PSEUDO_MOD_TEXTS.map((t) => normalizeMetaModDisplayText(t))
 );
 
@@ -161,7 +161,7 @@ export function getMetaExportSectionCode(entry: AggregatedMetaModEntry): MetaExp
   return 'VAAL';
 }
 
-function sanitizeTsvCell(raw: string): string {
+export function sanitizeTsvCell(raw: string): string {
   return raw
     .replace(/[\t\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -342,13 +342,13 @@ export function buildMetaPresetTsvFilename(presetName?: string | null): string {
 // Omnivorous Import Parser (TSV, Markdown Pipe Tables, Semicolon & Quoted CSV)
 // ============================================================================
 
-interface ParsedSectionToken {
+export interface ParsedSectionToken {
   exactCode: MetaExportSectionCode | null;
   family: MetaPresetSection | null;
   recognized: boolean;
 }
 
-function parseSectionToken(raw: string): ParsedSectionToken {
+export function parseSectionToken(raw: string): ParsedSectionToken {
   const cleaned = stripCellDecorators(raw)
     .toUpperCase()
     .replace(/[\s\-/]+/g, '_')
@@ -421,7 +421,7 @@ function parseSectionToken(raw: string): ParsedSectionToken {
   }
 }
 
-function stripCellDecorators(raw: string): string {
+export function stripCellDecorators(raw: string): string {
   let s = raw.trim();
   // Strip outer markdown bold / italic / inline code wrappers like `**NOT**` or `` `BASE_PRE` ``
   for (let i = 0; i < 3; i += 1) {
@@ -505,7 +505,7 @@ function parseMarkdownPipeLine(line: string): string[] {
   return cells;
 }
 
-interface ExtractedRawLine {
+export interface ExtractedRawLine {
   lineNumber: number;
   text: string;
 }
@@ -514,7 +514,7 @@ interface ExtractedRawLine {
  * Extracts table lines from raw user paste, preferring fenced code blocks when present
  * (so conversational Gemini intro/outro prose is cleanly ignored).
  */
-function extractCandidateLines(rawText: string): ExtractedRawLine[] {
+export function extractCandidateLines(rawText: string): ExtractedRawLine[] {
   const allLines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const fencedBlocks: ExtractedRawLine[][] = [];
   let currentBlock: ExtractedRawLine[] | null = null;
@@ -555,7 +555,7 @@ function extractCandidateLines(rawText: string): ExtractedRawLine[] {
   return allLines.map((text, idx) => ({ lineNumber: idx + 1, text }));
 }
 
-function detectFormatAndSplitRows(
+export function detectFormatAndSplitRows(
   lines: ExtractedRawLine[]
 ): { format: MetaDetectedFormat; rows: Array<{ lineNumber: number; rawText: string; cells: string[] }> } {
   const nonEmpty = lines.filter((l) => l.text.trim().length > 0 && !isMarkdownDividerLine(l.text));
@@ -625,17 +625,17 @@ interface ColumnMap {
   hasHeader: boolean;
 }
 
-function normalizeHeaderCell(cell: string): string {
+export function normalizeHeaderCell(cell: string): string {
   return stripCellDecorators(cell)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '');
 }
 
-const SECTION_HEADERS = new Set(['section', 'pool', 'category', 'group', 'type', 'sec']);
-const MOD_HEADERS = new Set(['mod', 'stat', 'modifier', 'affix', 'text', 'name', 'modtext']);
-const MULT_HEADERS = new Set(['mult', 'multiplier', 'weight', 'priority', 'score', 'w']);
-const MODE_HEADERS = new Set(['mode', 'status', 'action', 'flag', 'not', 'exclude']);
-const SLOTS_HEADERS = new Set(['slots', 'slot', 'categories', 'gearslots']);
+export const SECTION_HEADERS = new Set(['section', 'pool', 'category', 'group', 'type', 'sec']);
+export const MOD_HEADERS = new Set(['mod', 'stat', 'modifier', 'affix', 'text', 'name', 'modtext']);
+export const MULT_HEADERS = new Set(['mult', 'multiplier', 'weight', 'priority', 'score', 'w']);
+export const MODE_HEADERS = new Set(['mode', 'status', 'action', 'flag', 'not', 'exclude']);
+export const SLOTS_HEADERS = new Set(['slots', 'slot', 'categories', 'gearslots']);
 
 function detectColumnMap(
   firstRowCells: string[],
@@ -710,7 +710,7 @@ function parseImportModeCell(raw: string): { mode: 'weighted' | 'not' | null; in
   return { mode: null, invalidToken: raw.trim() };
 }
 
-function parseImportMultCell(raw: string): {
+export function parseImportMultCell(raw: string): {
   kind: 'empty' | 'zero' | 'positive' | 'invalid';
   value: number;
   reason?: string;

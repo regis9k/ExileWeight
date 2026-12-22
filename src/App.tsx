@@ -8,6 +8,7 @@ import {
   Copy,
   Database,
   ExternalLink,
+  FileSpreadsheet,
   HelpCircle,
   Layers,
   PanelLeft,
@@ -280,6 +281,11 @@ import { ModListSections } from './components/ModListSections';
 import { PasteItemModal } from './components/PasteItemModal';
 import { PresetsSidebar } from './components/PresetsSidebar';
 import { PresetModalMode, SavePresetModal } from './components/SavePresetModal';
+import { RarePresetTextModal } from './components/RarePresetTextModal';
+import {
+  RarePresetImportResult,
+  buildRarePresetExportPool,
+} from './utils/rarePresetTextCodec';
 import { ResistTunerModal } from './components/ResistTunerModal';
 import { ResolvedSelectedMod, SelectedModsStrip } from './components/SelectedModsStrip';
 import { StatIdMapperModal } from './components/StatIdMapperModal';
@@ -493,6 +499,7 @@ export default function App() {
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [equippedOverviewOpen, setEquippedOverviewOpen] = useState(false);
   const [metaTextModalOpen, setMetaTextModalOpen] = useState(false);
+  const [rareTextModalOpen, setRareTextModalOpen] = useState(false);
   const [resistTunerProfile, setResistTunerProfile] = useState<ResistTunerProfile>(() =>
     loadResistTunerProfile()
   );
@@ -2325,6 +2332,7 @@ export default function App() {
     pasteItemModalOpen ||
     equippedOverviewOpen ||
     metaTextModalOpen ||
+    rareTextModalOpen ||
     resistTunerModalOpen ||
     Boolean(mappingMod) ||
     Boolean(pendingImportBackup) ||
@@ -3156,6 +3164,23 @@ export default function App() {
           : `${result.weightedCount} weighted`;
       showTransientToast(
         `Imported ${result.totalActiveCount} ${result.totalActiveCount === 1 ? 'mod' : 'mods'} (${breakdown})`
+      );
+    },
+    [showTransientToast]
+  );
+
+  const handleApplyRareTextImport = useCallback(
+    (result: RarePresetImportResult) => {
+      setSelectedMods(result.nextSelectedMods);
+      setRareTextModalOpen(false);
+      const parts: string[] = [];
+      if (result.weightedCount > 0) parts.push(`${result.weightedCount} weighted`);
+      if (result.reqCount > 0) parts.push(`${result.reqCount} REQ`);
+      if (result.notCount > 0) parts.push(`${result.notCount} NOT`);
+      if (result.countModeCount > 0) parts.push(`${result.countModeCount} COUNT`);
+      const breakdown = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+      showTransientToast(
+        `Imported ${result.totalActiveCount} ${result.totalActiveCount === 1 ? 'mod' : 'mods'}${breakdown}`
       );
     },
     [showTransientToast]
@@ -4418,6 +4443,53 @@ export default function App() {
     statLookupIndex,
   ]);
 
+  // Lazy narrowed pool for Rare / Craft Export / Import modal — computed ONLY while open
+  // so normal affix click latency remains strictly < 2ms.
+  const rareTextExportPool = useMemo(() => {
+    if (!rareTextModalOpen) return null;
+    const holisticStatNames: Record<string, string> = {
+      ar: 'Armour',
+      ev: 'Evasion',
+      es: 'Energy Shield',
+      pdps: 'pDPS',
+      edps: 'eDPS',
+      dps: 'Total DPS',
+    };
+    const holisticSummaryLabel =
+      holisticResult.isActive && holisticResult.stats.length > 0
+        ? holisticResult.stats
+            .map((s) => holisticStatNames[s.key] ?? s.shortLabel)
+            .join(' + ')
+        : null;
+    return buildRarePresetExportPool({
+      category: activeCategory,
+      baseType,
+      defenseSubtype,
+      maxIlvl,
+      categoryMods,
+      selectedMods,
+      vmaxOverrides,
+      holisticLocalModIds: holisticResult.isActive ? holisticResult.localModIds : null,
+      holisticSummaryLabel,
+      allCategoryMods: database.modsByCategory[activeCategory.id] ?? categoryMods,
+      categoryBases,
+    });
+  }, [
+    rareTextModalOpen,
+    activeCategory,
+    baseType,
+    defenseSubtype,
+    maxIlvl,
+    categoryMods,
+    selectedMods,
+    vmaxOverrides,
+    holisticResult.isActive,
+    holisticResult.localModIds,
+    holisticResult.stats,
+    database.modsByCategory,
+    categoryBases,
+  ]);
+
   // Group categories for clean <optgroup> selector (includes Flasks & Charms, Endgame / Farming, and dynamic Patch 1.0 'other' group)
   const groupedCategories = useMemo(() => {
     const groups: Array<{ group: ItemCategoryMeta['group']; label: string; items: ItemCategoryMeta[] }> = [
@@ -5204,18 +5276,31 @@ export default function App() {
                       </span>
                     )}
 
-                    <button
-                      type="button"
-                      data-testid="paste-item-open-btn"
-                      onClick={() => {
-                        setPasteItemInitialText('');
-                        setPasteItemModalOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-[#1b1b25] border border-[#c89b3c]/45 text-[#f0e6cc] hover:bg-[#c89b3c]/20 hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap ml-auto"
-                    >
-                      <ClipboardPaste className="w-3.5 h-3.5 text-[#c89b3c]" />
-                      <span>Paste Item (Ctrl+C)</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                      <button
+                        type="button"
+                        data-testid="rare-text-io-btn"
+                        onClick={() => setRareTextModalOpen(true)}
+                        title="Export / Import Text (Excel TSV & AI Prompt)"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-[#171722] border border-[#323246] text-[#dad7ce] hover:bg-[#20202e] hover:border-[#c89b3c]/60 hover:text-[#f5f3ec] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-[#c4b5fd]" />
+                        <span>Export / Import</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="paste-item-open-btn"
+                        onClick={() => {
+                          setPasteItemInitialText('');
+                          setPasteItemModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-[#1b1b25] border border-[#c89b3c]/45 text-[#f0e6cc] hover:bg-[#c89b3c]/20 hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5 text-[#c89b3c]" />
+                        <span>Paste Item (Ctrl+C)</span>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -5767,6 +5852,27 @@ export default function App() {
           }}
           onApplyImport={handleApplyMetaTextImport}
         />
+      </ErrorBoundary>
+      <ErrorBoundary
+        variant="modal"
+        title="Rare / Craft Text Modal Error"
+        onResetView={() => setRareTextModalOpen(false)}
+      >
+        {rareTextExportPool && (
+          <RarePresetTextModal
+            isOpen={rareTextModalOpen}
+            onClose={() => setRareTextModalOpen(false)}
+            pool={rareTextExportPool}
+            selectedMods={selectedMods}
+            presetName={(() => {
+              if (!activePresetId) return null;
+              const activePreset = presets.find((p) => p.id === activePresetId);
+              if (!activePreset || activePreset.categoryId !== activeCategory.id) return null;
+              return activePreset.name;
+            })()}
+            onApplyImport={handleApplyRareTextImport}
+          />
+        )}
       </ErrorBoundary>
       <ErrorBoundary
         variant="modal"

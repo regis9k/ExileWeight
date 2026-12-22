@@ -207,9 +207,10 @@ const GUIDE_TABS: GuideTabConfig[] = [
             <span className="text-[#ecebe6]">Auto-Holistic</span>,{' '}
             <span className="font-mono text-[#e0b455]">Mult</span>, and{' '}
             <span className="font-mono text-[#fda4af]">NOT</span> — 1-click{' '}
-            <span className="font-mono text-[#6ee7b7]">Apply</span> per slot or use{' '}
+            <span className="font-mono text-[#6ee7b7]">Apply</span> per slot. Use{' '}
             <span className="font-mono text-[#ecebe6]">Export / Import</span> (Excel TSV &amp; AI
-            Prompt).
+            Prompt) in both <span className="text-[#ecebe6]">Meta-Preset</span> and{' '}
+            <span className="text-[#ecebe6]">Rare / Craft</span>.
           </>
         ),
       },
