@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { SelectedModConfig } from '../types/poe2';
-import { getDefenseSubtypeShortLabel } from '../data/categories';
+import { getDefenseSubtypeShortLabel, isWaystoneCategory } from '../data/categories';
 import { formatExportMultiplier } from '../utils/metaPresetTextCodec';
 import {
   RareDecimalSeparator,
@@ -37,6 +37,8 @@ interface RarePresetTextModalProps {
   pool: RarePresetExportPool;
   selectedMods: SelectedModConfig[];
   presetName?: string | null;
+  waystoneTierMin?: string;
+  waystoneTierMax?: string;
   onApplyImport: (result: RarePresetImportResult) => void;
 }
 
@@ -93,6 +95,8 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
   pool,
   selectedMods,
   presetName,
+  waystoneTierMin,
+  waystoneTierMax,
   onApplyImport,
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>('export');
@@ -143,6 +147,7 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
 
   const holisticActive = pool.holisticLocalModIds.size > 0;
   const farmingUtility = isFarmingUtilityCategory(pool.category);
+  const isWaystone = isWaystoneCategory(pool.category);
 
   const aiContext = useMemo<RarePresetAiPromptContext>(() => {
     const holisticExcludedModTexts: string[] = [];
@@ -162,6 +167,8 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
       holisticActive,
       holisticSummaryLabel: pool.holisticSummaryLabel,
       holisticExcludedModTexts,
+      waystoneTierMin,
+      waystoneTierMax,
     };
   }, [
     pool.category,
@@ -172,6 +179,8 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
     pool.holisticSummaryLabel,
     presetName,
     holisticActive,
+    waystoneTierMin,
+    waystoneTierMax,
   ]);
 
   const exportResult = useMemo(() => {
@@ -469,7 +478,11 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
             <p className="text-[11px] text-[#8f8c83] leading-snug">
               Tip: <span className="text-[#dad7ce]">Copy with AI Prompt (Gemini)</span> uses the{' '}
               <span className="text-[#e0b455]">
-                {farmingUtility ? 'Farming / Utility' : 'Combat Gear & Jewels'}
+                {isWaystone
+                  ? 'Waystone (Anti-Brick + Farming)'
+                  : farmingUtility
+                    ? 'Farming / Utility'
+                    : 'Combat Gear & Jewels'}
               </span>{' '}
               prompt profile (always <span className="font-mono text-[#e0b455]">.</span> decimals
               {holisticActive ? ', auto-excluding IN HOLISTIC local mods' : ''}) so Gemini returns a 1-click importable table with{' '}

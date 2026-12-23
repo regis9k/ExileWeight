@@ -27,6 +27,7 @@ import {
   hasCategoryPseudoMods,
   isCategoryEligibleForMetaPreset,
   isTimeLostJewelCategory,
+  isWaystoneCategory,
 } from './data/categories';
 import { createStarterDatabase } from './data/starterDataset';
 import {
@@ -2464,6 +2465,20 @@ export default function App() {
     uniqueNameIndex,
   ]);
 
+  const hasActiveWaystoneFilters =
+    itemMode === 'rare' &&
+    isWaystoneCategory(activeCategory) &&
+    Boolean(
+      (effectiveQuickFilters.waystoneTierMin ?? '').trim() ||
+        (effectiveQuickFilters.waystoneTierMax ?? '').trim() ||
+        (effectiveQuickFilters.waystoneDropChanceMin ?? '').trim() ||
+        (effectiveQuickFilters.waystonePackSizeMin ?? '').trim() ||
+        (effectiveQuickFilters.waystoneItemRarityMin ?? '').trim() ||
+        (effectiveQuickFilters.waystoneRareMonstersMin ?? '').trim() ||
+        (effectiveQuickFilters.waystoneMagicMonstersMin ?? '').trim() ||
+        (effectiveQuickFilters.waystoneRevivesMin ?? '').trim()
+    );
+
   const activeMappedCount =
     itemMode === 'unique'
       ? selectedUnique
@@ -2519,6 +2534,9 @@ export default function App() {
     setSearchQuery('');
     setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
     setThresholdSettings((prev) => {
+      if (isWaystoneCategory(newCategoryId)) {
+        return prev.targetMatchedMods === 4 ? prev : { ...prev, targetMatchedMods: 4 };
+      }
       if (nextCaps.maxExplicitMods <= 2) {
         return prev.targetMatchedMods === nextCaps.maxExplicitMods
           ? prev
@@ -2576,6 +2594,9 @@ export default function App() {
     setQuickFilters((prev) => ({
       ...prev,
       minSockets: plan.targetMinSockets,
+      ...(isWaystoneCategory(plan.targetCategoryId) && parsed.waystoneTier != null
+        ? { waystoneTierMin: String(parsed.waystoneTier) }
+        : {}),
       sort: adaptSortOptionForContext(
         prev.sort,
         plan.targetCategoryId,
@@ -4791,7 +4812,7 @@ export default function App() {
                       : 'Open in PoE 2 Trade (Shortcut: Enter)'
                   }
                   className={`h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    activeMappedCount > 0
+                    activeMappedCount > 0 || hasActiveWaystoneFilters
                       ? 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c]'
                       : 'bg-[#2a2720] text-[#b4a075] border border-[#4a3d24] hover:bg-[#332e24] hover:text-[#e5d8b8]'
                   }`}
@@ -5889,6 +5910,8 @@ export default function App() {
               if (!activePreset || activePreset.categoryId !== activeCategory.id) return null;
               return activePreset.name;
             })()}
+            waystoneTierMin={effectiveQuickFilters.waystoneTierMin}
+            waystoneTierMax={effectiveQuickFilters.waystoneTierMax}
             onApplyImport={handleApplyRareTextImport}
           />
         )}

@@ -38,9 +38,9 @@ import {
 } from './sidebarLayout';
 import { UniqueStatLine } from '../types/poe2';
 
-test('v1.044: APP_VERSION is 1.044 and CURRENT_REPOE_SCHEMA_VERSION is 14', () => {
-  assert.equal(APP_VERSION, '1.044');
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 14);
+test('v1.044: APP_VERSION is 1.045 and CURRENT_REPOE_SCHEMA_VERSION is 15', () => {
+  assert.equal(APP_VERSION, '1.045');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 15);
 });
 
 test('v1.044: Fellflight promotes scalable Grants Skill: Level (1-20) Rend to rollable IMPLICIT ROLLS with skill.rend, Delta Math, Overlay & Clipboard scoring', () => {

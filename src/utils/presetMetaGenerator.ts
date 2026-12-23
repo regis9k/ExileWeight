@@ -1,4 +1,8 @@
-import { getDefenseSubtypeShortLabel, POE2_CATEGORIES } from '../data/categories';
+import {
+  getDefenseSubtypeShortLabel,
+  isWaystoneCategory,
+  POE2_CATEGORIES,
+} from '../data/categories';
 import {
   AppItemMode,
   CountGroupMins,
@@ -19,7 +23,7 @@ import {
 import { HolisticCalculationResult, HolisticStatResult } from './holisticEngine';
 import { formatDefenseBasesSummary, isAllDefenseBasesSelected } from './metaPresetEngine';
 import { getActiveCountGroups, resolveModConstraintMode } from './modConstraintMode';
-import { resolveSafeModifiersRange } from './numberInput';
+import { resolveSafeModifiersRange, resolveSafeWaystoneTierRange } from './numberInput';
 import { MAX_PRESET_NOTE_LENGTH } from './presetsStorage';
 import { WeightedSumTierEstimate } from './tierEstimator';
 
@@ -286,13 +290,45 @@ function formatHolisticFloorLabel(holistic: HolisticCalculationResult): string |
   return `${min0}/${min1}+ ${pairShort}`;
 }
 
+function formatWaystoneTierBadge(filters: QuickTradeFilters): string | null {
+  const tierRange = resolveSafeWaystoneTierRange(
+    filters.waystoneTierMin,
+    filters.waystoneTierMax
+  );
+  if (tierRange.min !== undefined && tierRange.max !== undefined) {
+    return tierRange.min === tierRange.max
+      ? `T${tierRange.min}`
+      : `T${tierRange.min}–${tierRange.max}`;
+  }
+  if (tierRange.min !== undefined) return `T${tierRange.min}+`;
+  if (tierRange.max !== undefined) return `≤T${tierRange.max}`;
+  return null;
+}
+
 function buildQuickFilterNoteSegments(
   filters: QuickTradeFilters,
-  itemMode: AppItemMode
+  itemMode: AppItemMode,
+  category?: ItemCategoryMeta
 ): string[] {
   const segments: string[] = [];
 
   if (itemMode === 'rare') {
+    if (category && isWaystoneCategory(category)) {
+      const tierBadge = formatWaystoneTierBadge(filters);
+      if (tierBadge) segments.push(tierBadge);
+      const dropMin = (filters.waystoneDropChanceMin ?? '').trim();
+      if (dropMin) segments.push(`Drop ${dropMin}%+`);
+      const packMin = (filters.waystonePackSizeMin ?? '').trim();
+      if (packMin) segments.push(`Pack ${packMin}%+`);
+      const rarityMin = (filters.waystoneItemRarityMin ?? '').trim();
+      if (rarityMin) segments.push(`Rarity ${rarityMin}%+`);
+      const rareMin = (filters.waystoneRareMonstersMin ?? '').trim();
+      if (rareMin) segments.push(`Rare ${rareMin}%+`);
+      const magicMin = (filters.waystoneMagicMonstersMin ?? '').trim();
+      if (magicMin) segments.push(`Magic ${magicMin}%+`);
+      const revivesMin = (filters.waystoneRevivesMin ?? '').trim();
+      if (revivesMin) segments.push(`Revives ${revivesMin}+`);
+    }
     if (filters.openPrefix) segments.push('Open Prefix');
     if (filters.openSuffix) segments.push('Open Suffix');
     const modRange = resolveSafeModifiersRange(filters.modifiersMin, filters.modifiersMax);
@@ -455,6 +491,8 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
 
   const holistic = input.holisticResult;
   const holisticFloor = holistic && holistic.isActive ? formatHolisticFloorLabel(holistic) : null;
+  const isWaystone = isWaystoneCategory(input.category);
+  const waystoneTierBadge = isWaystone ? formatWaystoneTierBadge(input.filters) : null;
 
   // 1. Default Name (<= 48 chars)
   let nameSuffix = '';
@@ -465,6 +503,21 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
       nameSuffix = withPct;
     } else {
       nameSuffix = ` · ${holisticFloor}`;
+    }
+  } else if (isWaystone) {
+    const tierPart = waystoneTierBadge ? ` · ${waystoneTierBadge}` : '';
+    if (weightedCount > 0) {
+      if (pct > 0 && !isMinCleared) {
+        nameSuffix = `${tierPart} · ${pct}% (${selectedCount}m)`;
+      } else {
+        nameSuffix = `${tierPart} · Sorted (${selectedCount}m)`;
+      }
+    } else if (notEntries.length > 0 && reqEntries.length === 0 && countBuckets.size === 0) {
+      nameSuffix = `${tierPart} (${notEntries.length} NOT)`;
+    } else if (selectedCount > 0) {
+      nameSuffix = `${tierPart} (${selectedCount}m)`;
+    } else {
+      nameSuffix = tierPart;
     }
   } else if (weightedCount > 0) {
     if (pct > 0 && !isMinCleared) {
@@ -535,7 +588,7 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
     }
   }
 
-  noteSegments.push(...buildQuickFilterNoteSegments(input.filters, 'rare'));
+  noteSegments.push(...buildQuickFilterNoteSegments(input.filters, 'rare', input.category));
 
   const defaultNote = truncateWithEllipsis(
     noteSegments.join(' · '),

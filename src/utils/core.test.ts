@@ -4270,7 +4270,7 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
   }
 
   // 3. APP_VERSION bumped to 1.044 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.044');
+  assert.equal(APP_VERSION, '1.045');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -5768,7 +5768,7 @@ test('Paste Item Tab 1 (Evaluate in Current Preset) and Tab 2 (Load Item, Base &
 });
 
 test('v1.009 Caster Base Type Summaries: Wand, Staff & Sceptre skills_granted, grants_effects, Spirit properties, Shrine Sceptre variants, debug samples & schema migration', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 14);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 15);
   assert.equal(humanizeGrantedEffectId('SkillGemSkeletalWarriorWeaponSkill'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('WeaponSkillSkeletalWarrior'), 'Skeletal Warrior');
   assert.equal(humanizeGrantedEffectId('PlayerChaosBolt'), 'Chaos Bolt');
@@ -7738,7 +7738,7 @@ test('v1.016 Dynamic Sort Order payloads, category/defense adaptation, and Holis
 });
 
 test('v1.017 Strip non-rare & unique-only bases (Runeforged/Runemastered/unique_only/domain/tags), diagnostics samples & schema v7', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 14);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 15);
   assert.equal(isNormalRareDroppableBase({ name: 'Conqueror Plate' }), true);
   assert.equal(isNormalRareDroppableBase({ name: 'Runeforged Conqueror Plate' }), false);
   assert.equal(isNormalRareDroppableBase({ name: 'Runemastered Stocky Mitts' }), false);
@@ -11181,7 +11181,7 @@ test('v1.026 Native PSEUDO Catalog, Modifier-Count Option A Scoring, Automatic I
 test('v1.027 Dynamic Category Discovery (Traps & Patch 1.0 Classes), Live Trade Category Slugs, Paste Fallback & Holistic Capabilities', () => {
   // 1. Non-equipment clutter classes are strictly excluded while Traps & new equippable classes pass
   assert.equal(isExcludedNonEquippableItemClass('Currency'), true);
-  assert.equal(isExcludedNonEquippableItemClass('Waystone'), true);
+  assert.equal(isExcludedNonEquippableItemClass('Waystone'), false);
   assert.equal(isExcludedNonEquippableItemClass('StackableCurrency'), true);
   assert.equal(isExcludedNonEquippableItemClass('SoulCore'), true);
   assert.equal(isExcludedNonEquippableItemClass('Rune'), true);
@@ -12212,7 +12212,7 @@ test('v1.028 Deep Math Edge-Case Safety (tierEstimator, holisticEngine, weightCa
 });
 
 test('v1.029 RePoE Patch 1.0 mods.min.json pre-rendered text recovery & per_minute scaling when stat_translations English is empty', () => {
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 14);
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 15);
 
   // 1. Direct parseRepoeModText unit cases
   const fireRes = parseRepoeModText('+(6-10)% to [Resistances|Fire Resistance]', [
@@ -15613,8 +15613,8 @@ test('v1.038 Holistic overlay emission across ALL modes (single/dual defence & w
 });
 
 test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affix caps, base-type tag filtering, global vs (Local) stat audit, Trade payload, clipboard, uniques & overlay', () => {
-  assert.equal(APP_VERSION, '1.044');
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 14);
+  assert.equal(APP_VERSION, '1.045');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 15);
 
   // 1. Category registry & dynamic affix caps
   const jewelCat = POE2_CATEGORIES.find((c) => c.id === 'jewel.standard');
@@ -16219,7 +16219,7 @@ test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affi
 });
 
 test('v1.040: Charm, Life Flask, Mana Flask, Precursor Tablet & Relic — caps, RePoE, Sanctum stats, base-tag filtering, clipboard, uniques & Meta-Preset isolation', () => {
-  assert.equal(APP_VERSION, '1.044');
+  assert.equal(APP_VERSION, '1.045');
 
   // 1. Category registry, dynamic affix caps, Trade slugs, requirements/sockets/pseudos/Meta isolation
   const charmCat = POE2_CATEGORIES.find((c) => c.id === 'flask.charm')!;
@@ -16786,8 +16786,8 @@ test('v1.040: Charm, Life Flask, Mana Flask, Precursor Tablet & Relic — caps, 
 });
 
 test('v1.042: Strict enchant-only VAAL stat isolation, Pandemonium Sanctuary clipboard/equipped regression, IN HOLISTIC / Auto-Holistic / IN PSEUDO VAAL coverage & schema v13', () => {
-  assert.equal(APP_VERSION, '1.044');
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 14);
+  assert.equal(APP_VERSION, '1.045');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 15);
 
   // 1. Strict enchant.* / implicit.* Trade stat isolation for VAAL (pool === 'corrupted') mods
   assert.equal(isAllowedTradeStatIdForPool('corrupted', 'enchant.stat_124859000'), true);

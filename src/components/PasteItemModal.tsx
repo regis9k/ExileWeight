@@ -15,7 +15,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { getDefenseSubtypeShortLabel } from '../data/categories';
+import { getDefenseSubtypeShortLabel, isWaystoneCategory } from '../data/categories';
 import {
   AppItemMode,
   CountGroupMins,
@@ -978,6 +978,17 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                       <span className="text-[#a8a49a]">{parsed.categoryLabel}</span>
                     </>
                   )}
+                  {parsed.waystoneTier != null && (
+                    <>
+                      <span className="text-[#5e5c56]">·</span>
+                      <span
+                        data-testid="parsed-waystone-tier"
+                        className="font-mono font-semibold text-[#e0b455]"
+                      >
+                        Tier {parsed.waystoneTier}
+                      </span>
+                    </>
+                  )}
                   {parsed.itemLevel !== null && (
                     <>
                       <span className="text-[#5e5c56]">·</span>
@@ -1098,16 +1109,17 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      {canSimulateEquipment(parsed.holisticStats) && (
-                        <QualityRunesSimulatorCard
-                          itemKey={rawText}
-                          holisticStats={parsed.holisticStats}
-                          parsedSockets={parsed.sockets}
-                          categoryId={parsed.categoryId}
-                          holisticBenchmark={null}
-                          showBaselineSummary
-                        />
-                      )}
+                      {!isWaystoneCategory(parsed.categoryId) &&
+                        canSimulateEquipment(parsed.holisticStats) && (
+                          <QualityRunesSimulatorCard
+                            itemKey={rawText}
+                            holisticStats={parsed.holisticStats}
+                            parsedSockets={parsed.sockets}
+                            categoryId={parsed.categoryId}
+                            holisticBenchmark={null}
+                            showBaselineSummary
+                          />
+                        )}
                     </div>
                   ) : (
                     <>
@@ -1163,7 +1175,11 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                 evaluation.overallPassed ? 'text-[#6ee7b7]' : 'text-[#fca5a5]'
                               }`}
                             >
-                              {evaluation.overallPassed ? 'Passes Preset' : 'Failing Preset'}
+                              {evaluation.overallPassed
+                                ? 'Passes Preset'
+                                : !evaluation.allNotsPassed
+                                  ? 'FAIL · Bricking mod'
+                                  : 'Failing Preset'}
                             </span>
                           </div>
                           <div className="text-[11px] text-[#b7b4aa] mt-0.5">
@@ -1172,7 +1188,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                               : (() => {
                                   const reasons: string[] = [];
                                   if (!evaluation.holisticPassed) reasons.push('Failed Holistic floor');
-                                  if (!evaluation.allNotsPassed) reasons.push('Excluded (NOT) mod present');
+                                  if (!evaluation.allNotsPassed) reasons.push('Bricking mod (NOT) present');
                                   if (!evaluation.allCountsPassed) reasons.push('Failed COUNT group');
                                   if (!evaluation.allReqsPassed) reasons.push('Failed REQ check');
                                   if (!evaluation.passesThreshold) {
@@ -1187,6 +1203,33 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                           </div>
                         </div>
                       </div>
+
+                      {/* Prominent Bricking / Excluded NOT Mod Alert Banner */}
+                      {!evaluation.allNotsPassed && (() => {
+                        const violatedNotRows = evaluation.rows.filter(
+                          (r) => r.checked && r.mode === 'not' && r.notViolated
+                        );
+                        if (violatedNotRows.length === 0) return null;
+                        return (
+                          <div
+                            data-testid="eval-not-bricking-banner"
+                            className="rounded-md border border-[#8f2d38] bg-[#2a1216] px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#fecdd3]"
+                          >
+                            <XCircle className="w-4 h-4 text-[#fb7185] shrink-0 mt-0.5" />
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="font-semibold text-[#fda4af]">
+                                FAIL — Bricking mod detected ({violatedNotRows.length} excluded{' '}
+                                {violatedNotRows.length === 1 ? 'mod' : 'mods'})
+                              </div>
+                              <div className="text-[11px] text-[#f5c2c7] leading-snug">
+                                {violatedNotRows
+                                  .map((r) => `${r.mod.text} (${r.rolledDisplay})`)
+                                  .join(' · ')}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {/* Holistic Benchmark Card (20% Quality, 0 Runes) */}
                       {evaluation.holisticBenchmark && (
@@ -1280,16 +1323,17 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                       )}
 
                       {/* Interactive Quality & Runes What-If Simulator (Weapons & Armours, even when Holistic is Off) */}
-                      {canSimulateEquipment(parsed.holisticStats) && (
-                        <QualityRunesSimulatorCard
-                          itemKey={rawText}
-                          holisticStats={parsed.holisticStats}
-                          parsedSockets={parsed.sockets}
-                          categoryId={parsed.categoryId}
-                          holisticBenchmark={evaluation.holisticBenchmark}
-                          showBaselineSummary={!evaluation.holisticBenchmark}
-                        />
-                      )}
+                      {!isWaystoneCategory(parsed.categoryId) &&
+                        canSimulateEquipment(parsed.holisticStats) && (
+                          <QualityRunesSimulatorCard
+                            itemKey={rawText}
+                            holisticStats={parsed.holisticStats}
+                            parsedSockets={parsed.sockets}
+                            categoryId={parsed.categoryId}
+                            holisticBenchmark={evaluation.holisticBenchmark}
+                            showBaselineSummary={!evaluation.holisticBenchmark}
+                          />
+                        )}
 
                       {/* COUNT Group Evaluation Badges (shown only when preset has active COUNT groups) */}
                       {evaluation.countGroupResults.length > 0 && (
@@ -1500,7 +1544,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                           data-testid={`eval-not-violated-${row.mod.id}`}
                                           className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#3b151b] border border-[#8f2d38] text-[#fda4af] text-[10px] font-semibold"
                                         >
-                                          EXCLUDED (NOT)
+                                          FAIL · Bricking mod
                                         </span>
                                       ) : (
                                         <span className="text-[#7a7870] text-[10px]">NOT · OK</span>

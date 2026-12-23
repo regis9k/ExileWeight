@@ -130,3 +130,32 @@ export function resolveSafeModifiersRange(
   };
 }
 
+/**
+ * Validates PoE 2 Waystone Tier Min / Max inputs (`1..16`).
+ * Detects `min > max` conflict and omits impossible `max < min` from Trade payloads.
+ */
+export function resolveSafeWaystoneTierRange(
+  minRaw: string | undefined,
+  maxRaw: string | undefined
+): {
+  min?: number;
+  max?: number;
+  hasConflict: boolean;
+} {
+  const minVal = parseBoundedInt(minRaw, 1, 16);
+  const maxVal = parseBoundedInt(maxRaw, 1, 16);
+  if (minVal !== null && maxVal !== null && minVal > maxVal) {
+    return {
+      min: minVal,
+      max: undefined,
+      hasConflict: true,
+    };
+  }
+  return {
+    min: minVal ?? undefined,
+    max: maxVal ?? undefined,
+    hasConflict: false,
+  };
+}
+
+

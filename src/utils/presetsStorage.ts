@@ -170,6 +170,14 @@ export const DEFAULT_QUICK_FILTERS: QuickTradeFilters = {
   maxReqStr: '',
   maxReqDex: '',
   maxReqInt: '',
+  waystoneTierMin: '',
+  waystoneTierMax: '',
+  waystoneDropChanceMin: '',
+  waystonePackSizeMin: '',
+  waystoneItemRarityMin: '',
+  waystoneRareMonstersMin: '',
+  waystoneMagicMonstersMin: '',
+  waystoneRevivesMin: '',
   sort: 'weight_desc',
 };
 
@@ -211,6 +219,20 @@ export function normalizeQuickTradeFilters(
     maxReqStr: typeof raw?.maxReqStr === 'string' ? raw.maxReqStr : '',
     maxReqDex: typeof raw?.maxReqDex === 'string' ? raw.maxReqDex : '',
     maxReqInt: typeof raw?.maxReqInt === 'string' ? raw.maxReqInt : '',
+    waystoneTierMin: typeof raw?.waystoneTierMin === 'string' ? raw.waystoneTierMin : '',
+    waystoneTierMax: typeof raw?.waystoneTierMax === 'string' ? raw.waystoneTierMax : '',
+    waystoneDropChanceMin:
+      typeof raw?.waystoneDropChanceMin === 'string' ? raw.waystoneDropChanceMin : '',
+    waystonePackSizeMin:
+      typeof raw?.waystonePackSizeMin === 'string' ? raw.waystonePackSizeMin : '',
+    waystoneItemRarityMin:
+      typeof raw?.waystoneItemRarityMin === 'string' ? raw.waystoneItemRarityMin : '',
+    waystoneRareMonstersMin:
+      typeof raw?.waystoneRareMonstersMin === 'string' ? raw.waystoneRareMonstersMin : '',
+    waystoneMagicMonstersMin:
+      typeof raw?.waystoneMagicMonstersMin === 'string' ? raw.waystoneMagicMonstersMin : '',
+    waystoneRevivesMin:
+      typeof raw?.waystoneRevivesMin === 'string' ? raw.waystoneRevivesMin : '',
   };
 }
 

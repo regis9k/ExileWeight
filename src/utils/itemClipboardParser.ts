@@ -169,6 +169,7 @@ export interface ParsedPoe2Item {
   matchedBaseEntry: BaseItemEntry | null;
   defenseSubtype: Exclude<DefenseSubtype, 'all'> | null;
   itemLevel: number | null;
+  waystoneTier?: number | null;
   sockets: number;
   socketedRuneCount?: number;
   isCorrupted: boolean;
@@ -323,12 +324,24 @@ const EXTRA_ITEM_CLASS_ALIASES: Record<string, string> = {
   'precursor tablet': 'map.tablet',
   relics: 'sanctum.relic',
   relic: 'sanctum.relic',
+  waystones: 'map.waystone',
+  waystone: 'map.waystone',
+  maps: 'map.waystone',
+  map: 'map.waystone',
 };
 
 const HEADER_METADATA_PREFIXES = [
   'item class:',
   'rarity:',
   'quality:',
+  'waystone tier:',
+  'waystone drop chance:',
+  'monster pack size:',
+  'item rarity:',
+  'rare monsters:',
+  'magic monsters:',
+  'revives available:',
+  'delirious:',
   'armour:',
   'evasion rating:',
   'energy shield:',
@@ -1089,8 +1102,16 @@ export function parsePoe2ItemText(
       POE2_CATEGORIES.find((c) => c.id === categoryId)
     : undefined;
 
-  // 2. Scan remaining sections for item metadata (ilvl, sockets, corrupted, quality, defences, weapon DPS) + candidate mod lines
+  // 2. Scan remaining sections for item metadata (ilvl, waystone tier, sockets, corrupted, quality, defences, weapon DPS) + candidate mod lines
   let itemLevel: number | null = null;
+  let waystoneTier: number | null = null;
+  if (baseType) {
+    const baseTierMatch = baseType.match(/\bWaystone\s*\(\s*Tier\s*(\d+)\s*\)/i);
+    if (baseTierMatch) {
+      const t = Number(baseTierMatch[1]);
+      if (Number.isInteger(t) && t >= 1 && t <= 16) waystoneTier = t;
+    }
+  }
   let sockets = 0;
   // Pre-scan for `Corrupted` flag because it appears in the final section of PoE 2 clipboard text,
   // while Vaal corruption `(enchant)` lines appear near the top.
@@ -1152,6 +1173,19 @@ export function parsePoe2ItemText(
       if (qualityMatch) {
         const qVal = Number(qualityMatch[1]);
         if (Number.isFinite(qVal) && qVal >= 0) headerQuality = qVal;
+        continue;
+      }
+
+      // Waystone Tier: 15
+      const waystoneTierMatch = cleanedNoAug.match(/^Waystone\s+Tier:\s*(\d+)/i);
+      if (waystoneTierMatch) {
+        const t = Number(waystoneTierMatch[1]);
+        if (Number.isInteger(t) && t >= 1 && t <= 16) {
+          waystoneTier = t;
+          if (!categoryId) {
+            categoryId = 'map.waystone';
+          }
+        }
         continue;
       }
 
@@ -1269,8 +1303,8 @@ export function parsePoe2ItemText(
       }
 
       if (tag === 'enchant') {
-        if (isCorrupted) {
-          // Vaal corruption outcomes on PoE 2 gear are tagged `(enchant)` — route to VAAL pool matching
+        if (isCorrupted || categoryId === 'map.waystone') {
+          // Vaal corruption outcomes (and Instilled Delirium enchants on Waystones) route to the `corrupted` / `enchant` pool
           candidateModLines.push({ raw: rawLine, cleaned, tag: 'enchant' });
         } else {
           ignoredLines.push({
@@ -1540,6 +1574,7 @@ export function parsePoe2ItemText(
     matchedBaseEntry,
     defenseSubtype,
     itemLevel,
+    ...(waystoneTier !== null ? { waystoneTier } : {}),
     sockets,
     socketedRuneCount: computeEffectiveSocketedRuneCount(sockets, runeLines.length),
     isCorrupted,

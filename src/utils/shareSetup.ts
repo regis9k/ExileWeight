@@ -192,6 +192,27 @@ function compactQuickFilters(filters: QuickTradeFilters): Partial<QuickTradeFilt
   if (filters.maxReqStr.trim()) out.maxReqStr = filters.maxReqStr.trim();
   if (filters.maxReqDex.trim()) out.maxReqDex = filters.maxReqDex.trim();
   if (filters.maxReqInt.trim()) out.maxReqInt = filters.maxReqInt.trim();
+  const cleanTierMin = parseBoundedInt(filters.waystoneTierMin, 1, 16);
+  const cleanTierMax = parseBoundedInt(filters.waystoneTierMax, 1, 16);
+  if (cleanTierMin !== null) out.waystoneTierMin = String(cleanTierMin);
+  if (cleanTierMax !== null) out.waystoneTierMax = String(cleanTierMax);
+  if ((filters.waystoneDropChanceMin ?? '').trim()) {
+    out.waystoneDropChanceMin = (filters.waystoneDropChanceMin ?? '').trim();
+  }
+  if ((filters.waystonePackSizeMin ?? '').trim()) {
+    out.waystonePackSizeMin = (filters.waystonePackSizeMin ?? '').trim();
+  }
+  if ((filters.waystoneItemRarityMin ?? '').trim()) {
+    out.waystoneItemRarityMin = (filters.waystoneItemRarityMin ?? '').trim();
+  }
+  if ((filters.waystoneRareMonstersMin ?? '').trim()) {
+    out.waystoneRareMonstersMin = (filters.waystoneRareMonstersMin ?? '').trim();
+  }
+  if ((filters.waystoneMagicMonstersMin ?? '').trim()) {
+    out.waystoneMagicMonstersMin = (filters.waystoneMagicMonstersMin ?? '').trim();
+  }
+  const cleanRevives = parseBoundedInt(filters.waystoneRevivesMin, 1, 6);
+  if (cleanRevives !== null) out.waystoneRevivesMin = String(cleanRevives);
   return out;
 }
 
@@ -470,12 +491,25 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       }
       return '';
     };
+    const sanitizeSharedBoundedInt = (val: unknown, min: number, max: number): string => {
+      if (typeof val === 'number') {
+        return Number.isSafeInteger(val) && val >= min && val <= max ? String(val) : '';
+      }
+      if (typeof val === 'string') {
+        const parsedInt = parseBoundedInt(val, min, max);
+        return parsedInt !== null ? String(parsedInt) : '';
+      }
+      return '';
+    };
     const filters: Partial<QuickTradeFilters> = rawSharedFilters
       ? normalizeQuickTradeFilters({
           ...DEFAULT_QUICK_FILTERS,
           ...(rawSharedFilters as Partial<QuickTradeFilters>),
           modifiersMin: sanitizeSharedModBound(rawSharedFilters.modifiersMin),
           modifiersMax: sanitizeSharedModBound(rawSharedFilters.modifiersMax),
+          waystoneTierMin: sanitizeSharedBoundedInt(rawSharedFilters.waystoneTierMin, 1, 16),
+          waystoneTierMax: sanitizeSharedBoundedInt(rawSharedFilters.waystoneTierMax, 1, 16),
+          waystoneRevivesMin: sanitizeSharedBoundedInt(rawSharedFilters.waystoneRevivesMin, 1, 6),
         })
       : { ...DEFAULT_QUICK_FILTERS };
 

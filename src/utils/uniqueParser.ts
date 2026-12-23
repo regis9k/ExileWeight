@@ -99,6 +99,8 @@ const FILENAME_CATEGORY_FALLBACK: Record<string, { categoryId: string; categoryL
   'flask.lua': { categoryId: 'flask.life', categoryLabel: 'Life Flask' },
   'relic.lua': { categoryId: 'sanctum.relic', categoryLabel: 'Relic' },
   'tablet.lua': { categoryId: 'map.tablet', categoryLabel: 'Precursor Tablet' },
+  'map.lua': { categoryId: 'map.waystone', categoryLabel: 'Waystone' },
+  'waystone.lua': { categoryId: 'map.waystone', categoryLabel: 'Waystone' },
   'talisman.lua': { categoryId: 'other.talisman', categoryLabel: 'Talisman' },
   'special.lua': { categoryId: 'other.special', categoryLabel: 'Unique' },
 };
@@ -291,6 +293,9 @@ export function resolveUniqueCategory(
   }
   if (/\bmana\s+flask\b|\banemic\s+flask\b/i.test(cleanBase)) {
     return { categoryId: 'flask.mana', categoryLabel: 'Mana Flask' };
+  }
+  if (/\bwaystone\b/i.test(cleanBase)) {
+    return { categoryId: 'map.waystone', categoryLabel: 'Waystone' };
   }
   if (/\btablet\b/i.test(cleanBase)) {
     return { categoryId: 'map.tablet', categoryLabel: 'Precursor Tablet' };

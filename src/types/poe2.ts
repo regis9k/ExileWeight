@@ -533,6 +533,14 @@ export interface QuickTradeFilters {
   maxReqStr: string;
   maxReqDex: string;
   maxReqInt: string;
+  waystoneTierMin?: string;
+  waystoneTierMax?: string;
+  waystoneDropChanceMin?: string;
+  waystonePackSizeMin?: string;
+  waystoneItemRarityMin?: string;
+  waystoneRareMonstersMin?: string;
+  waystoneMagicMonstersMin?: string;
+  waystoneRevivesMin?: string;
   sort: SortOption;
 }
 
@@ -746,6 +754,17 @@ export interface Poe2TradePayload {
           str?: { max: number };
           dex?: { max: number };
           int?: { max: number };
+        };
+      };
+      map_filters?: {
+        filters: {
+          map_tier?: { min?: number; max?: number };
+          map_bonus?: { min?: number; max?: number };
+          map_packsize?: { min?: number; max?: number };
+          map_iir?: { min?: number; max?: number };
+          map_rare_monsters?: { min?: number; max?: number };
+          map_magic_monsters?: { min?: number; max?: number };
+          map_revives?: { min?: number; max?: number };
         };
       };
     };

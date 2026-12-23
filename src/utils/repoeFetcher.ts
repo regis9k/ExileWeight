@@ -115,10 +115,14 @@ const SUBFOLDER_TRANSLATION_GROUPS: string[][] = [
     'stat_translations/advanced_mod_stat_descriptions.min.json',
     'stat_translations/advanced_mod_stat_descriptions.json',
   ],
+  [
+    'stat_translations/map_stat_descriptions.min.json',
+    'stat_translations/map_stat_descriptions.json',
+  ],
 ];
 
 const EXCLUDED_SPECIALTY_FILE_RX =
-  /(?:^|_)(?:passive|atlas|monster|gem|skill|heist|sanctum|buff|curse|minion|sentinel|expedition|talisman|vendor|quest|graft|endgame|map|strongbox|chest|shrine|necropolis|expedition|sentinel)/i;
+  /(?:^|_)(?:passive|atlas|monster|gem|skill|heist|sanctum|buff|curse|minion|sentinel|expedition|talisman|vendor|quest|graft|endgame|strongbox|chest|shrine|necropolis)/i;
 
 const MATCHING_TRANSLATION_FILE_RX =
   /(?:stat.*description|stat[_-]?translation).*\.json$/i;

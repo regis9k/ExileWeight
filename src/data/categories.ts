@@ -205,7 +205,36 @@ export const POE2_CATEGORIES: ItemCategoryMeta[] = [
     hasPseudoMods: false,
     excludeFromMetaPreset: true,
   },
-  // Endgame / Farming (Precursor Tablet 2+2=4, Trial of the Sekhemas Relic 1+1=2)
+  // Endgame / Farming (Waystone 3+3=6, Precursor Tablet 2+2=4, Trial of the Sekhemas Relic 1+1=2)
+  {
+    id: 'map.waystone',
+    label: 'Waystone',
+    group: 'endgame',
+    hasDefenseSubtypes: false,
+    isWeapon: false,
+    defaultTags: [
+      'map',
+      'map_key_low',
+      'map_key_medium',
+      'map_key_high',
+      'map_key_highest',
+      'high_level_map',
+      'default',
+    ],
+    itemClass: 'Map',
+    tradeCategorySlug: 'map.waystone',
+    hasArmourDefense: false,
+    hasWeaponDamage: false,
+    hasSpirit: false,
+    hasSockets: false,
+    hasRequirements: false,
+    maxPrefixes: 3,
+    maxSuffixes: 3,
+    maxExplicitMods: 6,
+    hasBaseTypeTagFiltering: true,
+    hasPseudoMods: false,
+    excludeFromMetaPreset: true,
+  },
   {
     id: 'map.tablet',
     label: 'Precursor Tablet',
@@ -477,12 +506,24 @@ export function isRelicCategory(
   return id === 'sanctum.relic' || id === 'other.relic';
 }
 
+export function isWaystoneCategory(
+  categoryOrId: ItemCategoryMeta | string | undefined | null
+): boolean {
+  if (!categoryOrId) return false;
+  const id = typeof categoryOrId === 'string' ? categoryOrId : categoryOrId.id;
+  return id === 'map.waystone' || id === 'map' || id === 'other.waystone';
+}
+
 export function isEndgameFarmingCategory(
   categoryOrId: ItemCategoryMeta | string | undefined | null
 ): boolean {
   if (!categoryOrId) return false;
   if (typeof categoryOrId !== 'string' && categoryOrId.group === 'endgame') return true;
-  return isTabletCategory(categoryOrId) || isRelicCategory(categoryOrId);
+  return (
+    isWaystoneCategory(categoryOrId) ||
+    isTabletCategory(categoryOrId) ||
+    isRelicCategory(categoryOrId)
+  );
 }
 
 export function getCategoryAffixCaps(
@@ -714,6 +755,10 @@ const STATIC_CATEGORY_SLUG_ALIASES: Record<string, string> = {
   'mana flask': 'flask.mana',
   'mana flasks': 'flask.mana',
   manaflask: 'flask.mana',
+  waystone: 'map.waystone',
+  waystones: 'map.waystone',
+  map: 'map.waystone',
+  maps: 'map.waystone',
   tablet: 'map.tablet',
   tablets: 'map.tablet',
   'precursor tablet': 'map.tablet',

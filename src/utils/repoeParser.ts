@@ -46,7 +46,7 @@ import {
 } from './statMatcher';
 import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 14;
+export const CURRENT_REPOE_SCHEMA_VERSION = 15;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -189,6 +189,10 @@ const ITEM_CLASS_TO_CATEGORY: Record<string, string> = {
   ManaFlask: 'flask.mana',
   'Mana Flask': 'flask.mana',
   'Mana Flasks': 'flask.mana',
+  Map: 'map.waystone',
+  Maps: 'map.waystone',
+  Waystone: 'map.waystone',
+  Waystones: 'map.waystone',
   TowerAugmentation: 'map.tablet',
   'Tower Augmentation': 'map.tablet',
   Tablet: 'map.tablet',
@@ -274,6 +278,10 @@ const NORMALIZED_CLASS_TO_CATEGORY: Record<string, string> = {
   manaflask: 'flask.mana',
   'mana flask': 'flask.mana',
   'mana flasks': 'flask.mana',
+  map: 'map.waystone',
+  maps: 'map.waystone',
+  waystone: 'map.waystone',
+  waystones: 'map.waystone',
   toweraugmentation: 'map.tablet',
   'tower augmentation': 'map.tablet',
   tablet: 'map.tablet',
@@ -347,6 +355,7 @@ const VALID_DOMAINS = new Set([
   'jewel',
   'misc',
   'flask',
+  'area',
   'tablet',
   'sanctum_relic',
   'desecrated',
@@ -356,6 +365,14 @@ const VALID_DOMAINS = new Set([
   'corrupted',
   'essence',
 ]);
+
+/**
+ * Internal Waystone header-scaling / ground-visual stats attached alongside every
+ * RePoE `area` / Waystone mod that feed the Waystone's top properties (Drop %, Rarity %,
+ * Pack Size %) rather than separate tradeable explicit mod lines.
+ */
+const WAYSTONE_INTERNAL_STAT_RE =
+  /_final_from_map$|^dummy_stat_display_nothing$|^ground_.*_art_variation$|^map_ground_effect_(?:patches_per_100_tiles|radius)$|^map_abyss_tower_augment_quantity_|^map_ground_.*(?:mana_degeneration|base_[a-z_]+_damage)(?:_to_deal)?_per_minute$/i;
 
 /**
  * Safety-net descriptions for core PoE 2 local weapon/armour stats in case a custom RePoE mirror
@@ -1159,6 +1176,7 @@ function buildCategoryBaseProfiles(
     const isJewelCat = catId === 'jewel.standard' || catId === 'jewel.timelost';
     const isFlaskCat =
       catId === 'flask.charm' || catId === 'flask.life' || catId === 'flask.mana';
+    const isWaystoneCat = catId === 'map.waystone';
     const isTabletCat = catId === 'map.tablet';
     const isRelicCat = catId === 'sanctum.relic';
     // Only equippable item-domain bases (or exact category-specific PoE 2 domains)
@@ -1167,6 +1185,8 @@ function buildCategoryBaseProfiles(
         if (item.domain !== 'item' && item.domain !== 'jewel' && item.domain !== 'misc') continue;
       } else if (isFlaskCat) {
         if (item.domain !== 'flask') continue;
+      } else if (isWaystoneCat) {
+        if (item.domain !== 'area') continue;
       } else if (isTabletCat) {
         if (item.domain !== 'tablet') continue;
       } else if (isRelicCat) {
@@ -1289,6 +1309,7 @@ export function checkNormalRareDroppableRepoeBase(
   const rawClassTrimmed = item.item_class.trim();
   const isJewelClass = /^jewels?$/i.test(rawClassTrimmed);
   const isFlaskClass = /^(?:life\s*flasks?|mana\s*flasks?|utility\s*flasks?|charms?)$/i.test(rawClassTrimmed);
+  const isWaystoneClass = /^(?:maps?|waystones?)$/i.test(rawClassTrimmed);
   const isTabletClass = /^(?:tower\s*augmentation|precursor\s*tablets?|tablets?)$/i.test(rawClassTrimmed);
   const isRelicClass = /^relics?$/i.test(rawClassTrimmed);
   if (item.domain !== undefined) {
@@ -1298,6 +1319,10 @@ export function checkNormalRareDroppableRepoeBase(
       }
     } else if (isFlaskClass) {
       if (item.domain !== 'flask') {
+        return { ok: false, reason: `domain=${item.domain}` };
+      }
+    } else if (isWaystoneClass) {
+      if (item.domain !== 'area') {
         return { ok: false, reason: `domain=${item.domain}` };
       }
     } else if (isTabletClass) {
@@ -2059,6 +2084,11 @@ export function extractCategoryBaseItems(
             ? 'Large Relic'
             : 'Relic';
       summary = sizeLabel;
+    } else if (catId === 'map.waystone') {
+      const tierMatch = name.match(/\bTier\s*(\d+)\b/i);
+      const tierNum = tierMatch ? parseInt(tierMatch[1], 10) : 0;
+      sortPower = tierNum;
+      summary = tierNum > 0 ? `Tier ${tierNum} · Area Lvl ${64 + tierNum}` : 'Waystone';
     } else if (catId === 'map.tablet') {
       const lowerTags = new Set(tags.map((t) => t.toLowerCase()));
       const mechLabel = lowerTags.has('tower_augment_breach')
@@ -2163,6 +2193,9 @@ export function extractCategoryBaseItems(
     const entries = Array.from(map.values())
       .map((item) => item.entry)
       .sort((a, b) => {
+        if (catId === 'map.waystone' && a.sortPower !== b.sortPower) {
+          return a.sortPower - b.sortPower;
+        }
         if (a.dropLevel !== b.dropLevel) return a.dropLevel - b.dropLevel;
         if (a.sortPower !== b.sortPower) return a.sortPower - b.sortPower;
         return a.name.localeCompare(b.name);
@@ -2525,6 +2558,12 @@ function classifyModPool(modId: string, mod: RepoeMod): { pool: ModPoolType; poo
 
   if (mod.generation_type === 'corrupted') {
     return { pool: 'corrupted', poolLabel: 'Vaal Implicit' };
+  }
+  if (lowerDomain === 'area' && mod.generation_type === 'instilled') {
+    return { pool: 'corrupted', poolLabel: 'Instilled Delirium' };
+  }
+  if (lowerDomain === 'area') {
+    return { pool: 'base' };
   }
   // Dedicated non-gear domains (Flasks/Charms, Precursor Tablets, Sanctum Relics) keep all
   // natural prefixes & suffixes cleanly in the Base pool (e.g. Breach/Delirium/Ritual/Abyss tablets).
@@ -3200,10 +3239,23 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       return { added: false, skipReason: 'Mod has no stats array' };
     }
 
+    const effectiveStats =
+      cat.id === 'map.waystone'
+        ? mod.stats.filter(
+            (s) =>
+              Boolean(s.id) &&
+              !WAYSTONE_INTERNAL_STAT_RE.test(s.id) &&
+              !(s.min === 0 && s.max === 0)
+          )
+        : mod.stats;
+    if (effectiveStats.length === 0) {
+      return { added: false, skipReason: 'Waystone mod has only internal header/art stats' };
+    }
+
     const { text, statTexts, isRangeMod, isHybrid, isFallbackText, values } = formatModTextAndScale(
-      mod.stats,
+      effectiveStats,
       translations,
-      mod.text,
+      cat.id === 'map.waystone' ? undefined : mod.text,
       fallbackTemplatesByStatId
     );
     if (!text) {
@@ -3213,7 +3265,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       return { added: false, skipReason: 'All stat roll values are 0' };
     }
 
-    const statIds = mod.stats.map((s) => s.id);
+    const statIds = effectiveStats.map((s) => s.id);
     const isLocal = detectIsLocalMod(statIds, text, cat);
     const group = (Array.isArray(mod.groups) && mod.groups[0]) || mod.group || modId;
 
@@ -3329,6 +3381,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     if (mod.generation_type === 'prefix') affixType = 'prefix';
     else if (mod.generation_type === 'suffix') affixType = 'suffix';
     else if (mod.generation_type === 'corrupted') affixType = 'implicit';
+    else if (domain === 'area' && mod.generation_type === 'instilled') affixType = 'implicit';
     else continue;
 
     const { pool, poolLabel } = classifyModPool(modId, mod);
@@ -3342,6 +3395,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     for (const cat of allCategories) {
       const isJewelCategoryGroup = cat.group === 'jewel';
       const isFlaskCategoryGroup = cat.group === 'flask';
+      const isWaystoneCat = cat.id === 'map.waystone';
       const isTabletCat = cat.id === 'map.tablet';
       const isRelicCat = cat.id === 'sanctum.relic';
 
@@ -3349,6 +3403,12 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       if (domain === 'flask') {
         if (!isFlaskCategoryGroup) continue;
       } else if (isFlaskCategoryGroup) {
+        continue;
+      }
+
+      if (domain === 'area') {
+        if (!isWaystoneCat) continue;
+      } else if (isWaystoneCat && domain !== 'desecrated') {
         continue;
       }
 
@@ -3374,7 +3434,13 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       const eligibleDefenses: DefenseSubtype[] = [];
       const eligibleBaseNames: string[] = [];
 
-      if (cat.hasDefenseSubtypes) {
+      if (isWaystoneCat && domain === 'area' && mod.generation_type === 'instilled') {
+        // Distilled Emotion / Delirium Waystone enchants apply across all Waystone tiers
+        eligible = true;
+        for (const baseName of profile.byBaseName.keys()) {
+          eligibleBaseNames.push(baseName);
+        }
+      } else if (cat.hasDefenseSubtypes) {
         let hasAnyTypedDefenseBase = false;
         for (const [defId, defBaseTagSets] of profile.byDefense.entries()) {
           if (defBaseTagSets.length === 0) continue;

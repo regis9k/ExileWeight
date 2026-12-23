@@ -15,6 +15,7 @@ import {
   isArmourDefenseCategory,
   isAttackWeaponCategory,
   isSocketableCategory,
+  isWaystoneCategory,
 } from '../data/categories';
 import {
   AppItemMode,
@@ -34,7 +35,11 @@ import {
   getAvailableSortOptions,
 } from '../utils/holisticEngine';
 import { ActiveCountGroupInfo, getCountGroupStyle } from '../utils/modConstraintMode';
-import { resolveSafeModifiersRange, resolveSafeSocketRange } from '../utils/numberInput';
+import {
+  resolveSafeModifiersRange,
+  resolveSafeSocketRange,
+  resolveSafeWaystoneTierRange,
+} from '../utils/numberInput';
 import { WeightedSumTierEstimate } from '../utils/tierEstimator';
 import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
 import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
@@ -218,6 +223,13 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
     parsedReqLvl !== null && derivedIlvlFromReqLvl !== null && maxIlvl === derivedIlvlFromReqLvl;
   const socketRange = resolveSafeSocketRange(filters.minSockets, filters.maxSockets);
   const modifiersRange = resolveSafeModifiersRange(filters.modifiersMin, filters.modifiersMax);
+  const waystoneTierRange = resolveSafeWaystoneTierRange(
+    filters.waystoneTierMin,
+    filters.waystoneTierMax
+  );
+  const isWaystone = isWaystoneCategory(category);
+  const isNotOnlyQuery =
+    weightedModCount === 0 && notModCount > 0 && requiredModCount === 0 && countModCount === 0;
 
   const minInputDisplayValue =
     isFilterOnlyQuery || thresholdSettings.isMinCleared
@@ -636,7 +648,11 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
 
           <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-[#7a7870]">
             <span className="truncate flex items-center gap-1 min-w-0">
-              {isFilterOnlyQuery ? (
+              {isNotOnlyQuery ? (
+                <span data-testid="not-only-query-hint" className="text-[#fca5a5]">
+                  NOT-only filter · Price (Asc)
+                </span>
+              ) : isFilterOnlyQuery ? (
                 <span>Filter-only (Weighted Sum omitted)</span>
               ) : thresholdSettings.isMinCleared ? (
                 <span>Min omitted from Trade query</span>
@@ -1063,6 +1079,203 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                   value={filters.modifiersMax ?? ''}
                   onChange={(e) => onFiltersChange({ modifiersMax: e.target.value })}
                   className={`${modifiersRange.hasConflict ? COMPACT_SOCKET_CONFLICT_INPUT : COMPACT_SOCKET_INPUT} ${!hasModifiersStat ? 'opacity-50' : ''}`}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Waystone Filters (official PoE 2 Trade `map_filters` — compact 2-row block, zero 1080p scrollbar) */}
+        {isWaystone && (
+          <div
+            data-testid="waystone-filters-section"
+            className="pt-1.5 border-t border-[#22222c] space-y-1"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11.5px] font-medium text-[#e5d8b8]">Waystone Filters</span>
+              {waystoneTierRange.hasConflict && (
+                <span
+                  data-testid="waystone-tier-conflict-hint"
+                  className="text-[9.5px] font-mono text-[#fbbf24]"
+                >
+                  Tier Min&gt;Max
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-[1.45fr_1fr_0.9fr] gap-1">
+              <div>
+                <label
+                  htmlFor="waystone-tier-min-input"
+                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                >
+                  Tier (1–16)
+                </label>
+                <div className="grid grid-cols-2 gap-0.5">
+                  <input
+                    id="waystone-tier-min-input"
+                    data-testid="waystone-tier-min-input"
+                    aria-label="Min Waystone Tier"
+                    type="number"
+                    min="1"
+                    max="16"
+                    step="1"
+                    placeholder="Min"
+                    title="Minimum Waystone Tier (1–16)"
+                    value={filters.waystoneTierMin ?? ''}
+                    onChange={(e) => onFiltersChange({ waystoneTierMin: e.target.value })}
+                    className={COMPACT_SOCKET_INPUT}
+                  />
+                  <input
+                    id="waystone-tier-max-input"
+                    data-testid="waystone-tier-max-input"
+                    aria-label="Max Waystone Tier"
+                    type="number"
+                    min="1"
+                    max="16"
+                    step="1"
+                    placeholder="Max"
+                    title={
+                      waystoneTierRange.hasConflict
+                        ? 'Max Tier is below Min Tier and will be omitted from Trade payload'
+                        : 'Maximum Waystone Tier (1–16)'
+                    }
+                    value={filters.waystoneTierMax ?? ''}
+                    onChange={(e) => onFiltersChange({ waystoneTierMax: e.target.value })}
+                    className={
+                      waystoneTierRange.hasConflict
+                        ? COMPACT_SOCKET_CONFLICT_INPUT
+                        : COMPACT_SOCKET_INPUT
+                    }
+                  />
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="waystone-drop-min-input"
+                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                >
+                  Drop %
+                </label>
+                <input
+                  id="waystone-drop-min-input"
+                  data-testid="waystone-drop-min-input"
+                  aria-label="Min Waystone Drop Chance %"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="Min"
+                  title="Minimum Waystone Drop Chance % (map_bonus)"
+                  value={filters.waystoneDropChanceMin ?? ''}
+                  onChange={(e) => onFiltersChange({ waystoneDropChanceMin: e.target.value })}
+                  className={COMPACT_NUM_INPUT}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="waystone-revives-min-input"
+                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                >
+                  Revives
+                </label>
+                <input
+                  id="waystone-revives-min-input"
+                  data-testid="waystone-revives-min-input"
+                  aria-label="Min Revives Available"
+                  type="number"
+                  min="1"
+                  max="6"
+                  step="1"
+                  placeholder="Min"
+                  title="Minimum Revives Available (1–6)"
+                  value={filters.waystoneRevivesMin ?? ''}
+                  onChange={(e) => onFiltersChange({ waystoneRevivesMin: e.target.value })}
+                  className={COMPACT_NUM_INPUT}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              <div>
+                <label
+                  htmlFor="waystone-pack-min-input"
+                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                >
+                  Pack %
+                </label>
+                <input
+                  id="waystone-pack-min-input"
+                  data-testid="waystone-pack-min-input"
+                  aria-label="Min Pack Size %"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="Min"
+                  title="Minimum Monster Pack Size % (map_packsize)"
+                  value={filters.waystonePackSizeMin ?? ''}
+                  onChange={(e) => onFiltersChange({ waystonePackSizeMin: e.target.value })}
+                  className={COMPACT_NUM_INPUT}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="waystone-rarity-min-input"
+                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                >
+                  Rarity %
+                </label>
+                <input
+                  id="waystone-rarity-min-input"
+                  data-testid="waystone-rarity-min-input"
+                  aria-label="Min Item Rarity %"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="Min"
+                  title="Minimum Item Rarity % (map_iir)"
+                  value={filters.waystoneItemRarityMin ?? ''}
+                  onChange={(e) => onFiltersChange({ waystoneItemRarityMin: e.target.value })}
+                  className={COMPACT_NUM_INPUT}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="waystone-rare-min-input"
+                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                >
+                  Rare %
+                </label>
+                <input
+                  id="waystone-rare-min-input"
+                  data-testid="waystone-rare-min-input"
+                  aria-label="Min Rare Monsters %"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="Min"
+                  title="Minimum Rare Monsters % (map_rare_monsters)"
+                  value={filters.waystoneRareMonstersMin ?? ''}
+                  onChange={(e) => onFiltersChange({ waystoneRareMonstersMin: e.target.value })}
+                  className={COMPACT_NUM_INPUT}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="waystone-magic-min-input"
+                  className="block text-[10px] text-[#9c9990] mb-0.5"
+                >
+                  Magic %
+                </label>
+                <input
+                  id="waystone-magic-min-input"
+                  data-testid="waystone-magic-min-input"
+                  aria-label="Min Magic Monsters %"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="Min"
+                  title="Minimum Magic Monsters % (map_magic_monsters)"
+                  value={filters.waystoneMagicMonstersMin ?? ''}
+                  onChange={(e) => onFiltersChange({ waystoneMagicMonstersMin: e.target.value })}
+                  className={COMPACT_NUM_INPUT}
                 />
               </div>
             </div>

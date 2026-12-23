@@ -15,7 +15,9 @@ import {
   isFlaskOrCharmCategory,
   isRelicCategory,
   isTabletCategory,
+  isWaystoneCategory,
 } from '../data/categories';
+import { resolveSafeWaystoneTierRange } from './numberInput';
 import { normalizeMetaModDisplayText } from './metaPresetEngine';
 import {
   AI_PROMPT_EXCLUDED_PSEUDO_NORM_SET,
@@ -92,6 +94,9 @@ export interface RarePresetAiPromptContext {
    * local mods to strip automatically from the AI prompt TSV when Holistic is active.
    */
   holisticExcludedModTexts?: ReadonlyArray<string>;
+  /** Active Waystone Tier Min/Max filter values (when Category is `map.waystone`). */
+  waystoneTierMin?: string;
+  waystoneTierMax?: string;
 }
 
 export interface RareImportWarning {
@@ -403,6 +408,9 @@ function filterRareTsvForAiPrompt(
 }
 
 function getFarmingSynergyHint(category: ItemCategoryMeta, baseType?: string): string {
+  if (isWaystoneCategory(category)) {
+    return 'Mark build-bricking Waystone danger mods (e.g. reduced Maximum Resistances, Elemental/Physical Reflect, Less Recovery Rate, Monster Critical / Penetration / Curse / Ground hazards that brick the build in chat) with `Mode = NOT` (blank `Mult`), and weight rewarding farming mods (Item Rarity, Pack Size, Rare/Magic Monsters, Waystone Drop Chance, Experience, Gold, Extra Essences/Shrines/Strongboxes, Abyss/Delirium rewards) with `Mult >= 0.5`.';
+  }
   if (isTabletCategory(category)) {
     const baseHint = baseType ? ` for \`${baseType}\`` : '';
     return `Focus on high-impact Atlas farming synergies${baseHint} (e.g. Tribute gained, Deferral cost/speed, extra Rerolls, Pack Size, Item Quantity/Rarity, rare/magic monsters, additional mechanic encounters, or boss/reward multipliers).`;
@@ -426,6 +434,7 @@ export function buildRarePresetAiPrompt(
 
   const caps = getCategoryAffixCaps(category);
   const farmingUtility = isFarmingUtilityCategory(category);
+  const isWaystone = isWaystoneCategory(category);
 
   const holisticExcludedNormSet = new Set<string>();
   if (holisticActive && rareContext.holisticExcludedModTexts) {
@@ -438,6 +447,23 @@ export function buildRarePresetAiPrompt(
   const filteredTsv = filterRareTsvForAiPrompt(tsvText, holisticExcludedNormSet);
 
   const itemContextLines: string[] = [`- Category: ${category.label}`];
+  if (isWaystone) {
+    const tierRange = resolveSafeWaystoneTierRange(
+      rareContext.waystoneTierMin,
+      rareContext.waystoneTierMax
+    );
+    if (tierRange.min !== undefined && tierRange.max !== undefined) {
+      itemContextLines.push(
+        `- Waystone Tier: ${
+          tierRange.min === tierRange.max ? `T${tierRange.min}` : `T${tierRange.min}–${tierRange.max}`
+        }`
+      );
+    } else if (tierRange.min !== undefined) {
+      itemContextLines.push(`- Waystone Tier: T${tierRange.min}+`);
+    } else if (tierRange.max !== undefined) {
+      itemContextLines.push(`- Waystone Tier: ≤T${tierRange.max}`);
+    }
+  }
   if (baseType || hasBaseTypeTagFiltering(category)) {
     itemContextLines.push(`- Base Type: ${baseType || 'Any Base'}`);
   }
@@ -473,8 +499,11 @@ export function buildRarePresetAiPrompt(
   ];
 
   if (farmingUtility) {
+    const goalContextLine = isWaystone
+      ? 'GOAL & BUILD CONTEXT: Use the Path of Exile 2 build and endgame mapping/farming strategy we are already discussing in this chat — explicitly identify which map modifiers brick or dangerously counter this build (defense layers, leech/regen, ailments, crit, resistances, curses) AND which Waystone reward modifiers best match the farming goal. If this is a brand-new conversation with no build/farming context yet, ask me briefly about my build and farming goal before filling the table.'
+      : 'GOAL CONTEXT: Use the Path of Exile 2 farming strategy, endgame mechanic goal, or utility setup we are already discussing in this chat. If this is a brand-new conversation with no goal context yet, ask me briefly what I am farming or optimizing for before filling the table.';
     const parts: string[] = [
-      'GOAL CONTEXT: Use the Path of Exile 2 farming strategy, endgame mechanic goal, or utility setup we are already discussing in this chat. If this is a brand-new conversation with no goal context yet, ask me briefly what I am farming or optimizing for before filling the table.',
+      goalContextLine,
       '',
       'ITEM CONTEXT:',
       ...itemContextLines,
@@ -487,6 +516,11 @@ export function buildRarePresetAiPrompt(
       '   - `0.9–1.2` (Solid Value): dependable secondary bonus worth paying for.',
       '   - `0.5–0.8` (Useful Tie-Breakers): helpful extra stats that cleanly separate otherwise equal rolls.',
       `3. Category Synergy Focus: ${getFarmingSynergyHint(category, baseType)}`,
+      ...(isWaystone
+        ? [
+            '4. Anti-Brick `NOT` Filtering: You may return a pure `NOT`-only safety table (only `Mode = NOT` rows) OR combine `Mode = NOT` anti-brick exclusions with `Mult >= 0.5` rewarding farming mods.',
+          ]
+        : []),
       '',
       ...sharedModeAndOutputRules,
       '',

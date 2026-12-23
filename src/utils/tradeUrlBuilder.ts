@@ -4,6 +4,7 @@ import {
   isArmourDefenseCategory,
   isAttackWeaponCategory,
   isSocketableCategory,
+  isWaystoneCategory,
   resolveTradeCategorySlug,
 } from '../data/categories';
 import {
@@ -15,9 +16,11 @@ import {
   TradeStatGroup,
 } from '../types/poe2';
 import {
+  parseBoundedInt,
   parsePositiveLocaleDecimal,
   resolveSafeModifiersRange,
   resolveSafeSocketRange,
+  resolveSafeWaystoneTierRange,
 } from './numberInput';
 import type { ParetoBand, ParetoEquipField } from './paretoSweepEngine';
 import type { StatLookupIndex } from './statMatcher';
@@ -517,6 +520,39 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     }
   }
 
+  // Official PoE 2 Trade Waystone (`map_filters`) — strictly verified `/api/trade2/data/filters` keys
+  if (isWaystoneCategory(category)) {
+    const mapFilters: NonNullable<Poe2TradePayload['query']['filters']['map_filters']>['filters'] = {};
+    const safeTier = resolveSafeWaystoneTierRange(
+      filters.waystoneTierMin,
+      filters.waystoneTierMax
+    );
+    if (safeTier.min !== undefined || safeTier.max !== undefined) {
+      mapFilters.map_tier = {
+        ...(safeTier.min !== undefined ? { min: safeTier.min } : {}),
+        ...(safeTier.max !== undefined ? { max: safeTier.max } : {}),
+      };
+    }
+    const dropMin = parsePositiveLocaleDecimal(filters.waystoneDropChanceMin);
+    if (dropMin !== null) mapFilters.map_bonus = { min: Math.floor(dropMin) };
+    const packMin = parsePositiveLocaleDecimal(filters.waystonePackSizeMin);
+    if (packMin !== null) mapFilters.map_packsize = { min: Math.floor(packMin) };
+    const rarityMin = parsePositiveLocaleDecimal(filters.waystoneItemRarityMin);
+    if (rarityMin !== null) mapFilters.map_iir = { min: Math.floor(rarityMin) };
+    const rareMin = parsePositiveLocaleDecimal(filters.waystoneRareMonstersMin);
+    if (rareMin !== null) mapFilters.map_rare_monsters = { min: Math.floor(rareMin) };
+    const magicMin = parsePositiveLocaleDecimal(filters.waystoneMagicMonstersMin);
+    if (magicMin !== null) mapFilters.map_magic_monsters = { min: Math.floor(magicMin) };
+    const revivesMin = parseBoundedInt(filters.waystoneRevivesMin, 1, 6);
+    if (revivesMin !== null) mapFilters.map_revives = { min: revivesMin };
+
+    if (Object.keys(mapFilters).length > 0) {
+      queryFilters.map_filters = {
+        filters: mapFilters,
+      };
+    }
+  }
+
   // Resolve PoE 2 Trade API sort order (equipment sorts work even without weighted filters;
   // statgroup.0 requires a Weighted Sum group at stats[0], otherwise falls back to price)
   let sort: Poe2TradePayload['sort'];
@@ -797,6 +833,76 @@ export function sanitizeTradePayload(
     }
     if (Object.keys(cleanReq).length > 0) {
       sanitizedFilters.req_filters = { filters: cleanReq };
+    }
+  }
+
+  const rawMap = rawFilters.map_filters?.filters;
+  if (rawMap && typeof rawMap === 'object') {
+    const cleanMap: NonNullable<Poe2TradePayload['query']['filters']['map_filters']>['filters'] = {};
+    const tier = rawMap.map_tier;
+    if (tier && typeof tier === 'object') {
+      const tMin =
+        typeof tier.min === 'number' && Number.isFinite(tier.min) && tier.min >= 1 && tier.min <= 16
+          ? Math.floor(tier.min)
+          : undefined;
+      const tMax =
+        typeof tier.max === 'number' && Number.isFinite(tier.max) && tier.max >= 1 && tier.max <= 16
+          ? Math.floor(tier.max)
+          : undefined;
+      const safeMax = tMin !== undefined && tMax !== undefined && tMin > tMax ? undefined : tMax;
+      if (tMin !== undefined || safeMax !== undefined) {
+        cleanMap.map_tier = {
+          ...(tMin !== undefined ? { min: tMin } : {}),
+          ...(safeMax !== undefined ? { max: safeMax } : {}),
+        };
+      }
+    }
+    for (const key of [
+      'map_bonus',
+      'map_packsize',
+      'map_iir',
+      'map_rare_monsters',
+      'map_magic_monsters',
+    ] as const) {
+      const entry = rawMap[key];
+      if (!entry || typeof entry !== 'object') continue;
+      const minVal =
+        typeof entry.min === 'number' && Number.isFinite(entry.min) && entry.min > 0
+          ? Math.floor(entry.min)
+          : undefined;
+      const maxVal =
+        typeof entry.max === 'number' && Number.isFinite(entry.max) && entry.max > 0
+          ? Math.floor(entry.max)
+          : undefined;
+      const safeMax =
+        minVal !== undefined && maxVal !== undefined && minVal > maxVal ? undefined : maxVal;
+      if (minVal !== undefined || safeMax !== undefined) {
+        cleanMap[key] = {
+          ...(minVal !== undefined ? { min: minVal } : {}),
+          ...(safeMax !== undefined ? { max: safeMax } : {}),
+        };
+      }
+    }
+    const rev = rawMap.map_revives;
+    if (rev && typeof rev === 'object') {
+      const rMin =
+        typeof rev.min === 'number' && Number.isFinite(rev.min) && rev.min >= 1 && rev.min <= 6
+          ? Math.floor(rev.min)
+          : undefined;
+      const rMax =
+        typeof rev.max === 'number' && Number.isFinite(rev.max) && rev.max >= 1 && rev.max <= 6
+          ? Math.floor(rev.max)
+          : undefined;
+      const safeMax = rMin !== undefined && rMax !== undefined && rMin > rMax ? undefined : rMax;
+      if (rMin !== undefined || safeMax !== undefined) {
+        cleanMap.map_revives = {
+          ...(rMin !== undefined ? { min: rMin } : {}),
+          ...(safeMax !== undefined ? { max: safeMax } : {}),
+        };
+      }
+    }
+    if (Object.keys(cleanMap).length > 0) {
+      sanitizedFilters.map_filters = { filters: cleanMap };
     }
   }
 

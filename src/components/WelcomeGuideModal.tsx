@@ -56,6 +56,7 @@ const GUIDE_TABS: GuideTabConfig[] = [
             dynamic Top-N caps across Gear,{' '}
             <span className="text-[#ecebe6]">Jewels</span>,{' '}
             <span className="text-[#ecebe6]">Charms &amp; Flasks</span>,{' '}
+            <span className="text-[#ecebe6]">Waystones</span>,{' '}
             <span className="text-[#ecebe6]">Precursor Tablets</span> &amp;{' '}
             <span className="text-[#ecebe6]">Relics</span> (with base-tag filtering).
           </>
@@ -70,9 +71,11 @@ const GUIDE_TABS: GuideTabConfig[] = [
             Click any selected mod&apos;s mode pill to cycle{' '}
             <span className="font-mono text-[#f5d07a]">REQ</span> (mandatory AND + optional{' '}
             <span className="font-mono text-[#ecebe6]">≥ Min</span>),{' '}
-            <span className="font-mono text-[#fda4af]">NOT</span> (strict exclusion), and up to 6
-            color-coded <span className="font-mono text-[#6ee7b7]">COUNT</span> groups with
-            independent roll &amp; match minimums.
+            <span className="font-mono text-[#fda4af]">NOT</span> (strict exclusion — supports
+            pure <span className="font-mono text-[#ecebe6]">NOT</span>-only Waystone anti-brick
+            searches), and up to 6 color-coded{' '}
+            <span className="font-mono text-[#6ee7b7]">COUNT</span> groups with independent roll
+            &amp; match minimums.
           </>
         ),
       },
@@ -97,15 +100,16 @@ const GUIDE_TABS: GuideTabConfig[] = [
       {
         id: 'quick-filters',
         icon: <SlidersHorizontal className="w-4 h-4 text-[#c89b3c]" />,
-        title: 'Quick Trade Filters, Modifiers & JSON',
+        title: 'Quick Trade Filters, Waystones & JSON',
         body: (
           <>
             Tune League, Status, Max Price, Rarity, Corrupted, Open Prefix/Suffix,{' '}
-            <span className="font-mono text-[#ecebe6]">Modifiers Min/Max</span> (e.g.{' '}
-            <span className="font-mono text-[#c89b3c]">Max: 5</span> for any open crafting affix),
-            attribute caps, and <span className="font-mono text-[#ecebe6]">Sockets Min/Max</span> in
-            one compact sidebar. Expand <span className="text-[#ecebe6]">JSON Payload Preview</span>{' '}
-            anytime to inspect the exact PoE 2 Trade query.
+            <span className="font-mono text-[#ecebe6]">Modifiers Min/Max</span>,{' '}
+            <span className="font-mono text-[#e0b455]">Waystone Filters</span> (Tier, Drop %,
+            Pack %, Rarity %, Revives), attribute caps, and{' '}
+            <span className="font-mono text-[#ecebe6]">Sockets Min/Max</span> in one compact
+            sidebar. Expand <span className="text-[#ecebe6]">JSON Payload Preview</span> anytime
+            to inspect the exact PoE 2 Trade query.
           </>
         ),
       },
