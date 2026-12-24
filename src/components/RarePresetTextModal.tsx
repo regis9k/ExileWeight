@@ -30,6 +30,7 @@ import {
   isFarmingUtilityCategory,
   parseRarePresetTextImport,
 } from '../utils/rarePresetTextCodec';
+import { POE2_TRADE_STAT_FILTER_BUDGET } from '../utils/tradeUrlBuilder';
 
 interface RarePresetTextModalProps {
   isOpen: boolean;
@@ -479,16 +480,26 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
               Tip: <span className="text-[#dad7ce]">Copy with AI Prompt (Gemini)</span> uses the{' '}
               <span className="text-[#e0b455]">
                 {isWaystone
-                  ? 'Waystone (Anti-Brick + Farming)'
+                  ? 'Waystone (Signed Least-Bad + Bonus)'
                   : farmingUtility
                     ? 'Farming / Utility'
                     : 'Combat Gear & Jewels'}
               </span>{' '}
               prompt profile (always <span className="font-mono text-[#e0b455]">.</span> decimals
               {holisticActive ? ', auto-excluding IN HOLISTIC local mods' : ''}) so Gemini returns a 1-click importable table with{' '}
-              <span className="font-mono text-[#dad7ce]">Mult</span>,{' '}
-              <span className="font-mono text-[#f5d07a]">REQ</span>, and{' '}
-              <span className="font-mono text-[#fda4af]">NOT</span>.
+              {isWaystone ? (
+                <>
+                  <span className="font-mono text-[#6ee7b7]">+Mult</span>,{' '}
+                  <span className="font-mono text-[#fca58a]">-Mult</span>, and{' '}
+                  <span className="font-mono text-[#fda4af]">NOT</span> (≤ 30 rows budget).
+                </>
+              ) : (
+                <>
+                  <span className="font-mono text-[#dad7ce]">Mult</span>,{' '}
+                  <span className="font-mono text-[#f5d07a]">REQ</span>, and{' '}
+                  <span className="font-mono text-[#fda4af]">NOT</span>.
+                </>
+              )}
             </p>
           </div>
         ) : (
@@ -555,7 +566,9 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
 
             <p className="text-[11px] text-[#8f8c83]">
               {importMode === 'replace'
-                ? 'Replace all: clears current selections and activates only rows with Mult > 0, Mode = REQ / REQ:<min>, or Mode = NOT.'
+                ? isWaystone
+                  ? 'Replace all: clears current selections and activates rows with signed Mult (+bonus / -penalty), Mode = REQ / REQ:<min>, or Mode = NOT.'
+                  : 'Replace all: clears current selections and activates only rows with Mult > 0, Mode = REQ / REQ:<min>, or Mode = NOT.'
                 : 'Merge / Update: keeps untouched mods, updates weights/REQ/NOT for matched rows, and unchecks matched weighted rows whose Mult is blank or 0.'}
             </p>
 
@@ -574,9 +587,30 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
               }}
               data-testid="rare-import-textarea"
               aria-label="Paste Rare / Craft TSV, Markdown Table, or CSV"
-              placeholder="Paste TSV from Excel / Google Sheets or a ```tsv block from Gemini (supports Mult, REQ, REQ:<min>, and NOT)..."
+              placeholder={
+                isWaystone
+                  ? 'Paste Waystone TSV from Excel or a ```tsv block from Gemini (supports +Mult bonus, -Mult penalty, and NOT)...'
+                  : 'Paste TSV from Excel / Google Sheets or a ```tsv block from Gemini (supports Mult, REQ, REQ:<min>, and NOT)...'
+              }
               className="w-full h-[155px] rounded-lg bg-[#0b0b0f] border border-[#2a2a38] px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-[#ecebe6] placeholder:text-[#5c5a66] focus:outline-none focus:border-[#c89b3c] resize-y"
             />
+
+            {/* Amber warning if imported table exceeds PoE 2 Trade's ~35 stat filter budget */}
+            {dryRun.hasTableData && dryRun.estimatedTradeStatCount > POE2_TRADE_STAT_FILTER_BUDGET && (
+              <div
+                data-testid="rare-import-budget-warning"
+                className="px-3 py-2 rounded-md bg-[#291d0e] border border-[#96621c] flex items-center gap-2 text-xs text-[#fcd34d]"
+              >
+                <AlertTriangle className="w-4 h-4 text-[#f59e0b] shrink-0" />
+                <span>
+                  This table emits{' '}
+                  <strong className="font-mono">
+                    {dryRun.estimatedTradeStatCount} / {POE2_TRADE_STAT_FILTER_BUDGET} stats
+                  </strong>{' '}
+                  — PoE 2 Trade rejects queries exceeding ~35 stat filters. Trim low-impact mods before searching.
+                </span>
+              </div>
+            )}
 
             {/* Live Dry-Run Summary Pills */}
             <div
@@ -587,19 +621,40 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
                 Will activate:{' '}
                 <span className="text-[#f5f3ec] font-semibold">{dryRun.totalActiveCount}</span>
                 <span className="text-[#8f8c83]">(</span>
-                <span className="text-[#e0b455] font-semibold">{dryRun.weightedCount}</span>
-                <span className="text-[#9c9990]">weighted</span>
-                <span className="text-[#8f8c83]">·</span>
-                <span className="text-[#fde68a] font-semibold">{dryRun.reqCount}</span>
-                <span className="text-[#9c9990]">req</span>
-                <span className="text-[#8f8c83]">·</span>
-                <span className="text-[#fda4af] font-semibold">{dryRun.notCount}</span>
-                <span className="text-[#9c9990]">not</span>
-                {dryRun.countModeCount > 0 && (
-                  <>
+                {isWaystone ? (
+                  <span
+                    data-testid="rare-import-waystone-breakdown"
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    <span className="text-[#6ee7b7] font-semibold">+{dryRun.bonusCount} bonus</span>
                     <span className="text-[#8f8c83]">·</span>
-                    <span className="text-[#6ee7b7] font-semibold">{dryRun.countModeCount}</span>
-                    <span className="text-[#9c9990]">count</span>
+                    <span className="text-[#fca58a] font-semibold">-{dryRun.penaltyCount} penalty</span>
+                    <span className="text-[#8f8c83]">·</span>
+                    <span className="text-[#fda4af] font-semibold">{dryRun.notCount} not</span>
+                    {dryRun.reqCount > 0 && (
+                      <>
+                        <span className="text-[#8f8c83]">·</span>
+                        <span className="text-[#fde68a] font-semibold">{dryRun.reqCount} req</span>
+                      </>
+                    )}
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-[#e0b455] font-semibold">{dryRun.weightedCount}</span>
+                    <span className="text-[#9c9990]">weighted</span>
+                    <span className="text-[#8f8c83]">·</span>
+                    <span className="text-[#fde68a] font-semibold">{dryRun.reqCount}</span>
+                    <span className="text-[#9c9990]">req</span>
+                    <span className="text-[#8f8c83]">·</span>
+                    <span className="text-[#fda4af] font-semibold">{dryRun.notCount}</span>
+                    <span className="text-[#9c9990]">not</span>
+                    {dryRun.countModeCount > 0 && (
+                      <>
+                        <span className="text-[#8f8c83]">·</span>
+                        <span className="text-[#6ee7b7] font-semibold">{dryRun.countModeCount}</span>
+                        <span className="text-[#9c9990]">count</span>
+                      </>
+                    )}
                   </>
                 )}
                 <span className="text-[#8f8c83]">)</span>
@@ -668,9 +723,15 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
                           </span>
                         ) : item.action === 'req' ? (
                           <>
-                            {item.multiplier > 0 && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#262013] border border-[#6e5520] text-[10.5px] font-mono font-semibold tabular-nums text-[#f5d07a]">
-                                {formatExportMultiplier(item.multiplier, '.')}×
+                            {item.multiplier !== 0 && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[10.5px] font-mono font-semibold tabular-nums ${
+                                  item.multiplier < 0
+                                    ? 'bg-[#2a1715] border-[#8c433a] text-[#fca58a]'
+                                    : 'bg-[#262013] border-[#6e5520] text-[#f5d07a]'
+                                }`}
+                              >
+                                {formatExportMultiplier(item.multiplier, '.', isWaystone)}×
                               </span>
                             )}
                             <span className="px-1.5 py-0.5 rounded bg-[#2b210e] border border-[#a16c1d] text-[10.5px] font-mono font-semibold tabular-nums text-[#fde68a]">
@@ -678,8 +739,17 @@ export const RarePresetTextModal: React.FC<RarePresetTextModalProps> = ({
                             </span>
                           </>
                         ) : (
-                          <span className="px-1.5 py-0.5 rounded bg-[#262013] border border-[#6e5520] text-[10.5px] font-mono font-semibold tabular-nums text-[#f5d07a]">
-                            {formatExportMultiplier(item.multiplier, '.')}×
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10.5px] font-mono font-semibold tabular-nums ${
+                              item.multiplier < 0
+                                ? 'bg-[#2a1715] border-[#8c433a] text-[#fca58a]'
+                                : isWaystone
+                                  ? 'bg-[#10241c] border-[#266b4e] text-[#6ee7b7]'
+                                  : 'bg-[#262013] border-[#6e5520] text-[#f5d07a]'
+                            }`}
+                          >
+                            {isWaystone && item.multiplier > 0 ? '+' : ''}
+                            {formatExportMultiplier(item.multiplier, '.', isWaystone)}×
                           </span>
                         )}
                       </div>

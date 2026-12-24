@@ -63,7 +63,11 @@ import {
 } from '../utils/uniqueClipboardParser';
 import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
 import { buildUniqueNameIndex, normalizeUniqueNameKey } from '../utils/uniqueParser';
-import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
+import {
+  ThresholdCalculationResult,
+  formatNumberCompact,
+  formatSignedNumberCompact,
+} from '../utils/weightCalculator';
 import {
   canSimulateEquipment,
   formatHolisticRawDiffNote,
@@ -554,7 +558,13 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
 
   const handleEvalMultChange = (modId: string, rawValue: string) => {
     const parsedNum = parseLocaleDecimal(rawValue);
-    const numeric = parsedNum === null ? 0 : Math.max(0, parsedNum);
+    const allowNegative = isWaystoneCategory(activeCategory.id);
+    const numeric =
+      parsedNum === null
+        ? 0
+        : allowNegative
+          ? Math.max(-100, Math.min(100, parsedNum))
+          : Math.max(0, parsedNum);
     setEvalRowOverrides((prev) => ({
       ...prev,
       [modId]: { ...prev[modId], multiplier: numeric, rawMultiplier: rawValue },
@@ -1126,35 +1136,76 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                       {/* Prominent Score, Perfection & Holistic Summary */}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div className="rounded-md border border-[#2a2a36] bg-[#101016] px-3.5 py-2.5">
-                          <div className="text-[11px] text-[#8f8c84]">Item Score</div>
+                          <div className="text-[11px] text-[#8f8c84]">
+                            {evaluation.isWaystoneSignedScoring ? 'Waystone Net Score' : 'Item Score'}
+                          </div>
                           <div
                             data-testid="eval-item-score"
-                            className="text-xl font-mono font-bold tabular-nums text-[#f0e6cc]"
+                            className={`text-xl font-mono font-bold tabular-nums ${
+                              evaluation.isWaystoneSignedScoring
+                                ? evaluation.itemScore > 0
+                                  ? 'text-[#34d399]'
+                                  : evaluation.itemScore < 0
+                                    ? 'text-[#fb923c]'
+                                    : 'text-[#f0e6cc]'
+                                : 'text-[#f0e6cc]'
+                            }`}
                           >
-                            {formatNumberCompact(evaluation.itemScore)} pts
+                            {evaluation.isWaystoneSignedScoring
+                              ? `${formatSignedNumberCompact(evaluation.itemScore)} pts`
+                              : `${formatNumberCompact(evaluation.itemScore)} pts`}
                           </div>
                           <div className="text-[11px] font-mono text-[#8f8c84]">
-                            Min Threshold:{' '}
+                            {evaluation.isWaystoneSignedScoring ? 'Min Score: ' : 'Min Threshold: '}
                             <span className="text-[#c5c1b8]">
                               {evaluation.minThreshold !== undefined
-                                ? `${formatNumberCompact(evaluation.minThreshold)} pts`
-                                : 'None'}
+                                ? evaluation.isWaystoneSignedScoring
+                                  ? `≥ ${formatSignedNumberCompact(evaluation.minThreshold)} pts`
+                                  : `${formatNumberCompact(evaluation.minThreshold)} pts`
+                                : evaluation.isWaystoneSignedScoring
+                                  ? 'Any'
+                                  : 'None'}
                             </span>
                           </div>
                         </div>
 
-                        <div className="rounded-md border border-[#2a2a36] bg-[#101016] px-3.5 py-2.5">
-                          <div className="text-[11px] text-[#8f8c84]">Perfection %</div>
-                          <div
-                            data-testid="eval-perfection-pct"
-                            className="text-xl font-mono font-bold tabular-nums text-[#e0b455]"
-                          >
-                            {evaluation.perfectionPct.toFixed(1)}%
+                        {evaluation.isWaystoneSignedScoring ? (
+                          <div className="rounded-md border border-[#2a2a36] bg-[#101016] px-3.5 py-2.5">
+                            <div className="text-[11px] text-[#8f8c84]">Waystone Rules</div>
+                            <div
+                              data-testid="eval-waystone-breakdown"
+                              className="text-sm font-mono font-bold tabular-nums mt-1 flex items-center gap-1.5 flex-wrap"
+                            >
+                              <span className="text-[#34d399]">
+                                +{evaluation.waystoneBonusCount ?? 0} bonus
+                              </span>
+                              <span className="text-[#5d5a54]">·</span>
+                              <span className="text-[#fb923c]">
+                                -{evaluation.waystonePenaltyCount ?? 0} penalty
+                              </span>
+                              <span className="text-[#5d5a54]">·</span>
+                              <span className="text-[#fda4af]">
+                                {evaluation.rows.filter((r) => r.checked && r.mode === 'not').length} NOT
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-[#8f8c84] mt-0.5">
+                              Least-Bad 6 Mods + Bonus Rewards
+                            </div>
                           </div>
-                          <div className="text-[11px] font-mono text-[#8f8c84]">
-                            of Top-{evaluation.effectiveN} Max ({formatNumberCompact(evaluation.topNMax)} pts)
+                        ) : (
+                          <div className="rounded-md border border-[#2a2a36] bg-[#101016] px-3.5 py-2.5">
+                            <div className="text-[11px] text-[#8f8c84]">Perfection %</div>
+                            <div
+                              data-testid="eval-perfection-pct"
+                              className="text-xl font-mono font-bold tabular-nums text-[#e0b455]"
+                            >
+                              {evaluation.perfectionPct.toFixed(1)}%
+                            </div>
+                            <div className="text-[11px] font-mono text-[#8f8c84]">
+                              of Top-{evaluation.effectiveN} Max ({formatNumberCompact(evaluation.topNMax)} pts)
+                            </div>
                           </div>
-                        </div>
+                        )}
 
                         <div
                           className={`rounded-md border px-3.5 py-2.5 flex flex-col justify-center ${
@@ -1178,13 +1229,17 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                               {evaluation.overallPassed
                                 ? 'Passes Preset'
                                 : !evaluation.allNotsPassed
-                                  ? 'FAIL · Bricking mod'
+                                  ? evaluation.isWaystoneSignedScoring
+                                    ? 'FAIL (Hard Brick)'
+                                    : 'FAIL · Bricking mod'
                                   : 'Failing Preset'}
                             </span>
                           </div>
                           <div className="text-[11px] text-[#b7b4aa] mt-0.5">
                             {evaluation.overallPassed
-                              ? 'Meets Min Threshold & all active rules'
+                              ? evaluation.isWaystoneSignedScoring
+                                ? 'No hard bricks & meets optional Min Score'
+                                : 'Meets Min Threshold & all active rules'
                               : (() => {
                                   const reasons: string[] = [];
                                   if (!evaluation.holisticPassed) reasons.push('Failed Holistic floor');
@@ -1467,7 +1522,7 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                     <input
                                       type="number"
                                       step="0.1"
-                                      min="0"
+                                      min={evaluation.isWaystoneSignedScoring ? -100 : 0}
                                       value={rawMult}
                                       disabled={!row.checked || isNotRow}
                                       aria-label={`What-if multiplier for ${row.mod.text}`}
@@ -1478,7 +1533,9 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                           ? 'border-[#23232e] text-[#615f59] opacity-50 cursor-not-allowed'
                                           : Math.abs(row.multiplier - row.presetMultiplier) > 1e-6
                                             ? 'border-[#c89b3c] text-[#f5e7c1]'
-                                            : 'border-[#2d2d39] text-[#f0e6cc] focus:border-[#c89b3c]'
+                                            : row.multiplier < 0
+                                              ? 'border-[#7c342b] text-[#fdba74] focus:border-[#fb923c]'
+                                              : 'border-[#2d2d39] text-[#f0e6cc] focus:border-[#c89b3c]'
                                       }`}
                                     />
                                   </td>
@@ -1526,14 +1583,18 @@ export const PasteItemModal: React.FC<PasteItemModalProps> = ({
                                         ? 'text-[#f87171]/70 text-[11px]'
                                         : row.checked && row.points > 0
                                           ? 'text-[#34d399]'
-                                          : 'text-[#615f59]'
+                                          : row.checked && row.points < 0
+                                            ? 'text-[#fb923c]'
+                                            : 'text-[#615f59]'
                                     }`}
                                   >
                                     {row.checked && isNotRow
                                       ? 'EXCL'
                                       : row.checked && row.points > 0
                                         ? `+${formatNumberCompact(row.points)}`
-                                        : '0'}
+                                        : row.checked && row.points < 0
+                                          ? formatNumberCompact(row.points)
+                                          : '0'}
                                   </td>
                                   <td className="py-2 px-2.5 text-center font-mono text-[11px] whitespace-nowrap">
                                     {!row.checked ? (

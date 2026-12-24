@@ -41,9 +41,18 @@ import {
   resolveSafeWaystoneTierRange,
 } from '../utils/numberInput';
 import { WeightedSumTierEstimate } from '../utils/tierEstimator';
-import { deriveMaxIlvlFromCharLevel, parsePositiveIntFilter } from '../utils/tradeUrlBuilder';
+import {
+  POE2_TRADE_STAT_FILTER_BUDGET,
+  countEmittedTradeStatFilters,
+  deriveMaxIlvlFromCharLevel,
+  parsePositiveIntFilter,
+} from '../utils/tradeUrlBuilder';
 import { UniqueDeltaCalculationResult } from '../utils/uniqueMath';
-import { ThresholdCalculationResult, formatNumberCompact } from '../utils/weightCalculator';
+import {
+  ThresholdCalculationResult,
+  formatNumberCompact,
+  parseWaystoneMinScore,
+} from '../utils/weightCalculator';
 import { PerfectionSlider } from './PerfectionSlider';
 
 interface TradeFiltersPanelProps {
@@ -64,6 +73,8 @@ interface TradeFiltersPanelProps {
   maxIlvl: number;
   mappedSelectedCount: number;
   weightedModCount: number;
+  waystoneBonusCount?: number;
+  waystonePenaltyCount?: number;
   requiredModCount: number;
   notModCount: number;
   countModCount: number;
@@ -156,6 +167,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   maxIlvl,
   mappedSelectedCount,
   weightedModCount,
+  waystoneBonusCount = 0,
+  waystonePenaltyCount = 0,
   requiredModCount,
   notModCount,
   countModCount,
@@ -251,29 +264,66 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
     ? headerCounterParts.join(' · ')
     : `${mappedSelectedCount} mapped ${mappedSelectedCount === 1 ? 'mod' : 'mods'}`;
 
+  const emittedTradeStatCount = countEmittedTradeStatFilters(payload);
+  const statBudgetBadgeClass =
+    emittedTradeStatCount > POE2_TRADE_STAT_FILTER_BUDGET
+      ? 'bg-[#2d1216] border-[#9b2c38] text-[#fda4af]'
+      : emittedTradeStatCount >= 31
+        ? 'bg-[#291e0e] border-[#7a5219] text-[#fbbf24]'
+        : emittedTradeStatCount > 0
+          ? 'bg-[#102019] border-[#244e3c] text-[#6ee7b7]'
+          : 'bg-[#16161f] border-[#2a2a36] text-[#85827a]';
+  const statBudgetTooltip =
+    emittedTradeStatCount > POE2_TRADE_STAT_FILTER_BUDGET
+      ? 'PoE 2 Trade rejects queries exceeding ~35 stat filters — trim low-impact mods to stay under budget'
+      : `${headerCounterText} · ${emittedTradeStatCount} of ~${POE2_TRADE_STAT_FILTER_BUDGET} PoE 2 Trade stat filter budget`;
+
+  const renderStatBudgetBadge = () => (
+    <span
+      data-testid="trade-stat-budget-badge"
+      data-budget-state={
+        emittedTradeStatCount > POE2_TRADE_STAT_FILTER_BUDGET
+          ? 'over'
+          : emittedTradeStatCount >= 31
+            ? 'warn'
+            : 'ok'
+      }
+      title={statBudgetTooltip}
+      className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold tabular-nums leading-none whitespace-nowrap shrink-0 ${statBudgetBadgeClass}`}
+    >
+      {emittedTradeStatCount} / {POE2_TRADE_STAT_FILTER_BUDGET} stats
+    </span>
+  );
+
+  const waystoneMinScoreRaw = thresholdSettings.waystoneMinScore ?? '';
+  const parsedWaystoneMin = parseWaystoneMinScore(waystoneMinScoreRaw);
+
   return (
     <aside
       aria-label="Weighted Sum Threshold and Quick Trade Filters"
       data-testid="trade-filters-aside"
       className="space-y-1.5"
     >
-      {/* Weighted Sum Threshold Card (Rare) OR Unique Perfection Card (Unique) */}
+      {/* Weighted Sum Threshold Card (Rare) OR Waystone Score Card (Waystone) OR Unique Perfection Card (Unique) */}
       {isUniqueMode ? (
         <div
           data-testid="unique-perfection-card"
           className="rounded-lg border border-[#3a2a1d] bg-[#131318] p-2 space-y-1.5"
         >
-          <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5">
+          <div className="flex items-center justify-between gap-1.5">
             <h2 className="font-display text-[13px] font-semibold text-[#f4b06b] tracking-wide whitespace-nowrap shrink-0">
               Unique Perfection
             </h2>
-            <span
-              data-testid="unique-perfection-header-counter"
-              className="text-[10.5px] font-mono tabular-nums text-[#9c9990] leading-tight"
-              title={headerCounterText}
-            >
-              {headerCounterText}
-            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                data-testid="unique-perfection-header-counter"
+                className="text-[10px] font-mono tabular-nums text-[#9c9990] leading-tight truncate"
+                title={headerCounterText}
+              >
+                {headerCounterText}
+              </span>
+              {renderStatBudgetBadge()}
+            </div>
           </div>
 
           {/* Target Perfection % Slider + Numeric Input */}
@@ -487,19 +537,179 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             </div>
           )}
         </div>
+      ) : isWaystone ? (
+        <div
+          data-testid="waystone-score-card"
+          className="rounded-lg border border-[#272731] bg-[#131318] p-2 space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <h2 className="font-display text-[13px] font-semibold text-[#e5d8b8] tracking-wide whitespace-nowrap shrink-0">
+              Waystone Score
+            </h2>
+            {renderStatBudgetBadge()}
+          </div>
+
+          {/* Min Score (Optional) signed input — blank by default so Trade sorts best-first */}
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="waystone-min-score-input"
+              className="text-[11px] text-[#b7b4aa] whitespace-nowrap"
+            >
+              Min Score (Optional)
+            </label>
+            <div className="relative flex-1">
+              <input
+                id="waystone-min-score-input"
+                data-testid="waystone-min-score-input"
+                type="text"
+                inputMode="decimal"
+                placeholder="Any (sort only)"
+                value={waystoneMinScoreRaw}
+                onChange={(e) =>
+                  onThresholdChange({
+                    waystoneMinScore: e.target.value,
+                  })
+                }
+                className="w-full pl-2 pr-6 py-1 h-7 text-right text-xs font-mono font-semibold tabular-nums rounded bg-[#0e0e13] border border-[#343444] text-[#e0b455] placeholder:text-[#66645e] placeholder:font-normal focus:border-[#c89b3c] focus:outline-none"
+              />
+              {waystoneMinScoreRaw.trim() !== '' && (
+                <button
+                  type="button"
+                  data-testid="waystone-min-score-clear"
+                  onClick={() => onThresholdChange({ waystoneMinScore: '' })}
+                  aria-label="Clear Waystone Min Score"
+                  title="Clear Min Score (sort by score only)"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-[#85827a] hover:text-[#f87171] cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 1-click quick-cutoff pills: Any | >= -100 | >= 0 | >= +100 */}
+          <div
+            data-testid="waystone-cutoff-pills"
+            className="grid grid-cols-4 gap-1 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]"
+          >
+            {(
+              [
+                { id: 'any', label: 'Any', val: '', match: parsedWaystoneMin === undefined },
+                { id: 'neg100', label: '≥ -100', val: '-100', match: parsedWaystoneMin === -100 },
+                { id: '0', label: '≥ 0', val: '0', match: parsedWaystoneMin === 0 },
+                { id: 'pos100', label: '≥ +100', val: '100', match: parsedWaystoneMin === 100 },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                data-testid={`waystone-cutoff-${pill.id}`}
+                aria-pressed={pill.match}
+                onClick={() => onThresholdChange({ waystoneMinScore: pill.val })}
+                className={`py-0.5 text-[11px] font-mono tabular-nums rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  pill.match
+                    ? 'bg-[#c89b3c] text-[#0c0c0e] font-semibold'
+                    : 'text-[#a8a49a] hover:text-[#ecebe6] hover:bg-[#1c1c25]'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Compact breakdown line */}
+          <div
+            data-testid="waystone-score-breakdown"
+            className="flex items-center justify-between gap-1.5 pt-1 border-t border-[#22222c] text-[10.5px] font-mono tabular-nums"
+          >
+            <span className="truncate flex items-center gap-1 min-w-0">
+              <span className="text-[#6ee7b7]">+{waystoneBonusCount} bonus</span>
+              <span className="text-[#5e5c56]">·</span>
+              <span className="text-[#fca58a]">-{waystonePenaltyCount} penalty</span>
+              <span className="text-[#5e5c56]">·</span>
+              <span className="text-[#fda4af]">{notModCount} NOT</span>
+            </span>
+            {isNotOnlyQuery ? (
+              <span data-testid="not-only-query-hint" className="text-[#fca5a5] shrink-0">
+                Price (Asc)
+              </span>
+            ) : weightedModCount > 0 && parsedWaystoneMin === undefined ? (
+              <span className="text-[#7a7870] shrink-0">Sort only</span>
+            ) : null}
+          </div>
+
+          {/* Compact COUNT GROUPS Sub-Row (ONLY rendered when >= 1 active COUNT group exists) */}
+          {activeCountGroups.length > 0 && (
+            <div
+              data-testid="count-groups-panel"
+              className="pt-1.5 border-t border-[#22222c] space-y-1"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-[#9c9990]">
+                  Count Groups
+                </span>
+                <span className="text-[10px] text-[#6f6d66]">Min matches</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {activeCountGroups.map((cg) => {
+                  const style = getCountGroupStyle(cg.group);
+                  return (
+                    <div
+                      key={cg.group}
+                      data-testid={`count-group-pill-${cg.group}`}
+                      className={`inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded border text-[10px] font-mono ${style.pillClass}`}
+                    >
+                      <span className="font-semibold whitespace-nowrap">{style.label}</span>
+                      <span className="opacity-80 text-[9.5px] whitespace-nowrap">
+                        ({cg.memberCount})
+                      </span>
+                      <label
+                        htmlFor={`ws-count-group-min-${cg.group}`}
+                        className="text-[9.5px] text-[#d6d3cb] ml-0.5"
+                      >
+                        Min
+                      </label>
+                      <input
+                        id={`ws-count-group-min-${cg.group}`}
+                        data-testid={`count-group-min-input-${cg.group}`}
+                        type="number"
+                        min={1}
+                        max={cg.memberCount}
+                        step={1}
+                        value={cg.effectiveMin}
+                        onChange={(e) => {
+                          const parsed = Math.floor(Number(e.target.value));
+                          const clamped = Number.isFinite(parsed)
+                            ? Math.max(1, Math.min(cg.memberCount, parsed))
+                            : 1;
+                          onCountGroupMinChange(cg.group, clamped);
+                        }}
+                        aria-label={`${style.label} minimum matches`}
+                        className="w-10 px-1 py-0 h-5 text-right text-[11px] font-mono tabular-nums rounded bg-[#0c0c10] border border-current/40 text-[#f5f3ec] focus:outline-none focus:border-current"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
       ) : (
       <div className="rounded-lg border border-[#272731] bg-[#131318] p-2 space-y-1.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5">
+        <div className="flex items-center justify-between gap-1.5">
           <h2 className="font-display text-[13px] font-semibold text-[#e5d8b8] tracking-wide whitespace-nowrap shrink-0">
             Weighted Sum Min
           </h2>
-          <span
-            data-testid="weighted-sum-header-counter"
-            className="text-[10.5px] font-mono tabular-nums text-[#9c9990] leading-tight"
-            title={headerCounterText}
-          >
-            {headerCounterText}
-          </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              data-testid="weighted-sum-header-counter"
+              className="text-[10px] font-mono tabular-nums text-[#9c9990] leading-tight truncate"
+              title={headerCounterText}
+            >
+              {headerCounterText}
+            </span>
+            {renderStatBudgetBadge()}
+          </div>
         </div>
 
         {/* Target Matched Mods (1..maxExplicitMods — 1-4 for Jewels, 1-6 for Gear) */}

@@ -4,6 +4,7 @@ import {
   getCategoryById,
   hasBaseTypeTagFiltering,
   isSocketableCategory,
+  isWaystoneCategory,
 } from '../data/categories';
 import {
   BaseItemEntry,
@@ -54,11 +55,13 @@ import {
 import {
   ThresholdCalculationResult,
   calculateFinalWeight,
+  calculateSignedModWeight,
   calculateWeightedSumThreshold,
   computeModRollSummary,
   formatNumberCompact,
   isModEligibleForBaseType,
   isModEligibleForDefense,
+  parseWaystoneMinScore,
 } from './weightCalculator';
 
 export type ItemLineTag =
@@ -85,6 +88,7 @@ export interface MatchedItemMod {
   cleanedLine: string;
   tag: ItemLineTag;
   rolledValue: number;
+  signedRolledValue?: number;
   rolledDisplay: string;
   numbers: number[];
 }
@@ -236,6 +240,9 @@ export interface PresetEvaluationResult {
   holisticPassed: boolean;
   overallPassed: boolean;
   hasLocalTweaks: boolean;
+  isWaystoneSignedScoring?: boolean;
+  waystoneBonusCount?: number;
+  waystonePenaltyCount?: number;
   rows: PresetEvaluationRow[];
 }
 
@@ -1443,6 +1450,7 @@ export function parsePoe2ItemText(
     }
 
     let rolledValue = 1;
+    let signedRolledValue: number | undefined;
     let rolledDisplay = itemLine.cleaned;
 
     if (bestMod.isRangeMod && numbers.length >= 2) {
@@ -1453,16 +1461,24 @@ export function parsePoe2ItemText(
         rolledValue
       )})`;
     } else if (numbers.length >= 1) {
+      const isNegativeLine = itemLine.cleaned.trimStart().startsWith('-') || numbers[0] < 0;
       rolledValue = Math.abs(numbers[0]);
+      signedRolledValue = isNegativeLine ? -rolledValue : rolledValue;
       const hasPct = itemLine.cleaned.includes('%');
       const hasPlus = itemLine.cleaned.startsWith('+');
-      rolledDisplay = `${hasPlus ? '+' : ''}${formatNumberCompact(rolledValue)}${hasPct ? '%' : ''}`;
+      rolledDisplay = `${isNegativeLine ? '-' : hasPlus ? '+' : ''}${formatNumberCompact(rolledValue)}${hasPct ? '%' : ''}`;
     }
 
     const existing = matchedByModId.get(bestMod.id);
     if (existing) {
       existing.rolledValue = Math.round((existing.rolledValue + rolledValue) * 100) / 100;
-      existing.rolledDisplay = formatNumberCompact(existing.rolledValue);
+      if (signedRolledValue !== undefined) {
+        const prevSigned = existing.signedRolledValue ?? existing.rolledValue;
+        existing.signedRolledValue = Math.round((prevSigned + signedRolledValue) * 100) / 100;
+      }
+      existing.rolledDisplay = formatNumberCompact(
+        existing.signedRolledValue !== undefined ? existing.signedRolledValue : existing.rolledValue
+      );
     } else {
       matchedByModId.set(bestMod.id, {
         mod: bestMod,
@@ -1470,6 +1486,7 @@ export function parsePoe2ItemText(
         cleanedLine: itemLine.cleaned,
         tag: itemLine.tag,
         rolledValue,
+        ...(signedRolledValue !== undefined ? { signedRolledValue } : {}),
         rolledDisplay,
         numbers,
       });
@@ -2344,6 +2361,7 @@ export function evaluateItemInPreset(params: {
   const { coveredDomains, activeWeightedPseudoKinds } =
     getActivePseudoCoverage(pseudoCoverageInputs);
 
+  const isWaystone = isWaystoneCategory(activeCategoryId);
   const rows: PresetEvaluationRow[] = [];
   let totalPoints = 0;
   let hasLocalTweaks = false;
@@ -2355,7 +2373,7 @@ export function evaluateItemInPreset(params: {
     const effectiveMult =
       override?.multiplier !== undefined &&
       Number.isFinite(override.multiplier) &&
-      override.multiplier >= 0
+      (isWaystone ? Math.abs(override.multiplier) <= 100 : override.multiplier >= 0)
         ? override.multiplier
         : active.multiplier;
 
@@ -2609,7 +2627,7 @@ export function evaluateItemInPreset(params: {
 
     const suppressWeight = isNotMode || isCoveredByPseudo || isCoveredByHolistic;
     const summary = computeModRollSummary(mod, maxIlvl, vmaxOverrides[mod.id]);
-    const weight = suppressWeight ? 0 : calculateFinalWeight(summary.vMax, effectiveMult);
+    const weight = suppressWeight ? 0 : calculateSignedModWeight(summary, effectiveMult, isWaystone);
 
     const poolBucket = mod.pool === 'corrupted' ? 'corrupted' : 'non_corrupted';
     const textPoolKey = `${mod.pool}::${normalizeModDefKeys(mod.text).signAgnosticKey}`;
@@ -2621,9 +2639,18 @@ export function evaluateItemInPreset(params: {
       byNormalizedTextAndPool.get(textPoolKey);
     const matchedItemMod = isMatchedModCompatible(mod, rawCandidate) ? rawCandidate : undefined;
 
-    const rolledValue = matchedItemMod ? matchedItemMod.rolledValue : null;
+    const rolledValue = matchedItemMod
+      ? isWaystone
+        ? summary.signedRefRoll < 0
+          ? -Math.abs(matchedItemMod.rolledValue)
+          : (matchedItemMod.signedRolledValue ?? matchedItemMod.rolledValue)
+        : matchedItemMod.rolledValue
+      : null;
     const points =
-      checked && !suppressWeight && rolledValue !== null && weight > 0
+      checked &&
+      !suppressWeight &&
+      rolledValue !== null &&
+      (isWaystone ? weight !== 0 : weight > 0)
         ? round1(rolledValue * weight)
         : 0;
 
@@ -2744,18 +2771,39 @@ export function evaluateItemInPreset(params: {
     });
   }
 
-  const topNMax = effectiveCalc.maxScoreN;
+  const topNMax = isWaystone ? 0 : effectiveCalc.maxScoreN;
   const effectiveN = effectiveCalc.effectiveN;
-  const perfectionPct = topNMax > 0 ? round1((itemScore / topNMax) * 100) : 0;
+  const perfectionPct = !isWaystone && topNMax > 0 ? round1((itemScore / topNMax) * 100) : 0;
   const hasCheckedWeightedRows = rows.some(
-    (r) => r.checked && r.mode !== 'not' && !r.isCoveredByPseudo && !r.isCoveredByHolistic
+    (r) =>
+      r.checked &&
+      r.mode !== 'not' &&
+      !r.isCoveredByPseudo &&
+      !r.isCoveredByHolistic &&
+      (isWaystone ? r.multiplier !== 0 : r.multiplier > 0)
   );
-  const minThreshold = hasCheckedWeightedRows ? effectiveCalc.effectiveMin : undefined;
+  const minThreshold = isWaystone
+    ? hasCheckedWeightedRows
+      ? parseWaystoneMinScore(thresholdSettings?.waystoneMinScore)
+      : undefined
+    : hasCheckedWeightedRows
+      ? effectiveCalc.effectiveMin
+      : undefined;
   const passesThreshold =
     !hasCheckedWeightedRows || minThreshold === undefined ? true : itemScore >= minThreshold;
   const allReqsPassed = rows.every((r) => (!r.checked ? true : r.reqPassed !== false));
   const allNotsPassed = rows.every((r) => (!r.checked ? true : !r.notViolated));
   const allCountsPassed = countGroupResults.every((g) => g.passed);
+
+  let waystoneBonusCount = 0;
+  let waystonePenaltyCount = 0;
+  if (isWaystone) {
+    for (const r of rows) {
+      if (!r.checked || r.mode === 'not') continue;
+      if (r.multiplier > 0) waystoneBonusCount += 1;
+      else if (r.multiplier < 0) waystonePenaltyCount += 1;
+    }
+  }
 
   const holisticBenchmark =
     !categoryMismatch && activeHolisticResult?.isActive
@@ -2784,6 +2832,13 @@ export function evaluateItemInPreset(params: {
     overallPassed:
       passesThreshold && allReqsPassed && allNotsPassed && allCountsPassed && holisticPassed,
     hasLocalTweaks,
+    ...(isWaystone
+      ? {
+          isWaystoneSignedScoring: true,
+          waystoneBonusCount,
+          waystonePenaltyCount,
+        }
+      : {}),
     rows,
   };
 }

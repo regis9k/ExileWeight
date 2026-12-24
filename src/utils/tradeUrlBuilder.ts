@@ -39,6 +39,25 @@ export function resolveModifiersCountStatId(
   );
 }
 
+export const POE2_TRADE_STAT_FILTER_BUDGET = 35;
+
+/**
+ * Counts the exact total number of emitted PoE 2 Trade stat filter entries across
+ * all `query.stats` groups (`weight`, `and`, `not`, `count`).
+ * PoE 2 Trade rejects search queries exceeding ~35 stat filters.
+ */
+export function countEmittedTradeStatFilters(payload: Poe2TradePayload | null | undefined): number {
+  const groups = payload?.query?.stats;
+  if (!Array.isArray(groups) || groups.length === 0) return 0;
+  let total = 0;
+  for (const group of groups) {
+    if (group && Array.isArray(group.filters)) {
+      total += group.filters.length;
+    }
+  }
+  return total;
+}
+
 export interface WeightedFilterEntry {
   statId: string;
   weight: number;
@@ -157,6 +176,8 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   const resolvedModifiersStatId =
     modifiersStatId ?? resolveModifiersCountStatId(tradeStatIndex);
 
+  const effectiveAllowSignedWeights = Boolean(allowSignedWeights || isWaystoneCategory(category));
+
   const cleanUniqueName = (uniqueName ?? '').trim();
   const isUniqueQuery = cleanUniqueName.length > 0;
   const activeParetoBand = !isUniqueQuery ? paretoBandOverride : undefined;
@@ -166,7 +187,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   const deduplicatedFilters = new Map<string, number>();
   for (const wf of weightedFilters) {
     if (!wf.statId || !Number.isFinite(wf.weight)) continue;
-    if (allowSignedWeights) {
+    if (effectiveAllowSignedWeights) {
       if (wf.weight === 0) continue;
     } else if (wf.weight <= 0) {
       continue;
@@ -202,7 +223,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     const emitMin =
       resolvedMinWeightSum !== undefined &&
       Number.isFinite(resolvedMinWeightSum) &&
-      (allowSignedWeights ? true : resolvedMinWeightSum > 0);
+      (effectiveAllowSignedWeights ? true : resolvedMinWeightSum > 0);
     const weightGroup: TradeStatGroup = {
       type: 'weight',
       ...(emitMin ? { value: { min: resolvedMinWeightSum } } : {}),
@@ -598,7 +619,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   };
 
   return sanitizeTradePayload(rawPayload, {
-    allowSignedWeights,
+    allowSignedWeights: effectiveAllowSignedWeights,
     validRuneStatIds,
   });
 }

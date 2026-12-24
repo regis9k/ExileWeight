@@ -29,6 +29,7 @@ interface ModListSectionsProps {
   vmaxOverrides: VmaxOverrides;
   holisticLocalModIds?: Set<string>;
   pseudoCoveredModIds?: Set<string>;
+  isWaystone?: boolean;
   baseAffinityBadgesByModId?: Map<string, string[]>;
   redundantPseudoCoveredCount?: number;
   hasActiveResistDeficits?: boolean;
@@ -36,6 +37,7 @@ interface ModListSectionsProps {
   onUncheckPseudoCoveredMods?: () => void;
   onToggleMod: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
+  onToggleSign?: (modId: string) => void;
   onCycleMode: (modId: string) => void;
   onReqMinChange: (modId: string, rawValue: string) => void;
   onOpenMapper: (mod: ModDefinition) => void;
@@ -60,6 +62,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   vmaxOverrides,
   holisticLocalModIds,
   pseudoCoveredModIds,
+  isWaystone = false,
   baseAffinityBadgesByModId,
   redundantPseudoCoveredCount = 0,
   hasActiveResistDeficits = false,
@@ -67,6 +70,7 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
   onUncheckPseudoCoveredMods,
   onToggleMod,
   onMultiplierChange,
+  onToggleSign,
   onCycleMode,
   onReqMinChange,
   onOpenMapper,
@@ -219,9 +223,11 @@ export const ModListSections: React.FC<ModListSectionsProps> = ({
         vmaxOverride={vmaxOverrides[mod.id]}
         isInHolistic={Boolean(holisticLocalModIds && holisticLocalModIds.has(mod.id))}
         isInPseudo={Boolean(pseudoCoveredModIds && pseudoCoveredModIds.has(mod.id))}
+        isWaystone={isWaystone}
         baseAffinityBadges={baseAffinityBadgesByModId?.get(mod.id)}
         onToggle={onToggleMod}
         onMultiplierChange={onMultiplierChange}
+        onToggleSign={onToggleSign}
         onCycleMode={onCycleMode}
         onReqMinChange={onReqMinChange}
         onOpenMapper={onOpenMapper}

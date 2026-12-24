@@ -549,6 +549,8 @@ export interface ThresholdSettings {
   targetPerfectionPct: number; // default 85
   manualMinOverride: string; // '' means use calculated or cleared; explicit override string
   isMinCleared: boolean; // When true, omits value.min from Trade payload
+  /** Optional signed Min Score cutoff for Waystone signed scoring ('' = Any / sort-only) */
+  waystoneMinScore?: string;
 }
 
 export type FolderColorId =

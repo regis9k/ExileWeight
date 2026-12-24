@@ -17,6 +17,8 @@ export interface ModRollSummary {
   baseVMax: number;
   isVMaxOverridden: boolean;
   baseWeight: number;
+  /** Sign-preserving reference roll for Waystone signed math (e.g. -10 for -10..-3, +24 for 5..24) */
+  signedRefRoll: number;
 }
 
 /**
@@ -266,6 +268,7 @@ export function computeModRollSummary(
       baseVMax: 0,
       isVMaxOverridden: false,
       baseWeight: 0,
+      signedRefRoll: 1,
     };
   }
 
@@ -331,6 +334,20 @@ export function computeModRollSummary(
     rangeDisplay = min0 === max0 ? max0 : `${min0} – ${max0}`;
   }
 
+  const isNegativeRollSpan =
+    !mod.isRangeMod &&
+    Number.isFinite(globalMin0) &&
+    Number.isFinite(globalMax0) &&
+    globalMax0 <= 0 &&
+    globalMin0 < 0;
+  const rawSignedRefRoll = isNegativeRollSpan
+    ? hasValidOverride
+      ? -Math.abs(vMax)
+      : globalMin0
+    : vMax;
+  const signedRefRoll =
+    Number.isFinite(rawSignedRefRoll) && rawSignedRefRoll !== 0 ? rawSignedRefRoll : 1;
+
   return {
     availableTiers,
     minRollDisplay,
@@ -340,6 +357,7 @@ export function computeModRollSummary(
     baseVMax,
     isVMaxOverridden: hasValidOverride,
     baseWeight,
+    signedRefRoll,
   };
 }
 
@@ -351,6 +369,77 @@ export function calculateFinalWeight(vMax: number, multiplier: number): number {
   if (!Number.isFinite(vMax) || vMax <= 0) return 0;
   const safeMult = Number.isFinite(multiplier) ? multiplier : 0;
   return Math.round(((100 / vMax) * safeMult) * 1000) / 1000;
+}
+
+/**
+ * Resolves the sign-preserving reference roll for Waystone signed weight math:
+ * - For negative-only roll spans (e.g. `-10..-3` max res), returns `min` (`-10`).
+ * - For positive roll spans (e.g. `5..24` or `35..55`), returns `max` (`+24` / `+55`).
+ * - Falls back to `1` if `refRoll === 0` or non-finite.
+ */
+export function computeWaystoneRefRoll(min: number, max: number): number {
+  const refRoll = max <= 0 && min < 0 ? min : max;
+  return Number.isFinite(refRoll) && refRoll !== 0 ? refRoll : 1;
+}
+
+/**
+ * Sign-aware PoE 2 Trade weight formula for Waystones:
+ * `tradeWeight = round((100 * mult) / refRoll, 3)`.
+ * Preserves the exact mathematical sign across both positive-roll mods and negative-roll mods
+ * (e.g. `-10..-3` with `Mult = -2.0` -> `refRoll = -10` -> `w = +20.0`, so worst roll `-10` scores `-200 pts`).
+ */
+export function computeWaystoneWeight(min: number, max: number, multiplier: number): number {
+  if (!Number.isFinite(multiplier) || multiplier === 0) return 0;
+  const refRoll = computeWaystoneRefRoll(min, max);
+  const rounded = Math.round(((100 * multiplier) / refRoll) * 1000) / 1000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * Unified weight helper supporting standard non-negative categories and Waystone signed scoring.
+ */
+export function calculateSignedModWeight(
+  summary: Pick<ModRollSummary, 'vMax' | 'signedRefRoll'>,
+  multiplier: number,
+  isWaystone: boolean
+): number {
+  if (!isWaystone) {
+    return calculateFinalWeight(summary.vMax, Math.max(0, multiplier));
+  }
+  if (!Number.isFinite(multiplier) || multiplier === 0) return 0;
+  const refRoll =
+    Number.isFinite(summary.signedRefRoll) && summary.signedRefRoll !== 0
+      ? summary.signedRefRoll
+      : Number.isFinite(summary.vMax) && summary.vMax > 0
+        ? summary.vMax
+        : 1;
+  const rounded = Math.round(((100 * multiplier) / refRoll) * 1000) / 1000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * Parses the optional Waystone signed Min Score input (`""` -> `undefined`, `"-100"` -> `-100`, `"0"` -> `0`, `"+100"` -> `100`).
+ */
+export function parseWaystoneMinScore(raw: string | undefined): number | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '') return undefined;
+  const parsed = parseLocaleDecimal(trimmed);
+  if (parsed === null || !Number.isFinite(parsed)) return undefined;
+  const rounded = Math.round(parsed * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * Formats a finite signed number with explicit `+` / `-` sign (e.g. `+135`, `-140`, `0`).
+ */
+export function formatSignedNumberCompact(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 100) / 100;
+  const normalized = rounded === 0 ? 0 : rounded;
+  const formatted = formatNumberCompact(normalized);
+  if (normalized > 0) return `+${formatted}`;
+  return formatted;
 }
 
 export interface ThresholdCalculationResult {

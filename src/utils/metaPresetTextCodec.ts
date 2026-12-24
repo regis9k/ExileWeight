@@ -187,10 +187,13 @@ function formatExportSlots(entry: AggregatedMetaModEntry): string {
 
 export function formatExportMultiplier(
   multiplier: number,
-  decimalSeparator: MetaDecimalSeparator = '.'
+  decimalSeparator: MetaDecimalSeparator = '.',
+  allowNegative = false
 ): string {
-  if (!Number.isFinite(multiplier) || multiplier <= 0) return '';
+  if (!Number.isFinite(multiplier)) return '';
+  if (allowNegative ? multiplier === 0 : multiplier <= 0) return '';
   const rounded = Math.round(multiplier * 1000) / 1000;
+  if (rounded === 0) return '';
   const formatted = Number.isInteger(rounded) ? rounded.toFixed(1) : String(rounded);
   return decimalSeparator === ',' ? formatted.replace('.', ',') : formatted;
 }
@@ -710,8 +713,11 @@ function parseImportModeCell(raw: string): { mode: 'weighted' | 'not' | null; in
   return { mode: null, invalidToken: raw.trim() };
 }
 
-export function parseImportMultCell(raw: string): {
-  kind: 'empty' | 'zero' | 'positive' | 'invalid';
+export function parseImportMultCell(
+  raw: string,
+  allowNegative = false
+): {
+  kind: 'empty' | 'zero' | 'positive' | 'negative' | 'invalid';
   value: number;
   reason?: string;
 } {
@@ -720,7 +726,7 @@ export function parseImportMultCell(raw: string): {
     return { kind: 'empty', value: 0 };
   }
 
-  // Strip optional multiplier prefix/suffix `x` or `×` (e.g. `1.5x`, `x1.5`, `×2`)
+  // Strip optional multiplier prefix/suffix `x` or `×` (e.g. `1.5x`, `-1.5x`, `x1.5`, `×2`)
   cleaned = cleaned.replace(/^[x×]\s*/i, '').replace(/\s*[x×]$/i, '').trim();
   if (!cleaned) {
     return { kind: 'empty', value: 0 };
@@ -737,7 +743,14 @@ export function parseImportMultCell(raw: string): {
     return { kind: 'invalid', value: NaN, reason: `Invalid Mult "${raw.trim()}"` };
   }
   if (parsed < 0) {
-    return { kind: 'invalid', value: parsed, reason: `Negative Mult "${raw.trim()}" is not allowed` };
+    if (!allowNegative) {
+      return { kind: 'invalid', value: parsed, reason: `Negative Mult "${raw.trim()}" is not allowed` };
+    }
+    const clampedNeg = Math.max(-100, Math.round(parsed * 1000) / 1000);
+    if (clampedNeg === 0) {
+      return { kind: 'zero', value: 0 };
+    }
+    return { kind: 'negative', value: clampedNeg };
   }
   if (parsed === 0) {
     return { kind: 'zero', value: 0 };

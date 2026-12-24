@@ -18,6 +18,7 @@ import { parseLocaleDecimal } from '../utils/numberInput';
 import { TradeStatResolutionTier } from '../utils/statMatcher';
 import {
   calculateFinalWeight,
+  calculateSignedModWeight,
   computeModRollSummary,
   formatNumberCompact,
   formatTierRoll,
@@ -42,9 +43,11 @@ interface ModRowProps {
   vmaxOverride?: number;
   isInHolistic?: boolean;
   isInPseudo?: boolean;
+  isWaystone?: boolean;
   baseAffinityBadges?: string[];
   onToggle: (modId: string) => void;
   onMultiplierChange: (modId: string, rawValue: string) => void;
+  onToggleSign?: (modId: string) => void;
   onCycleMode: (modId: string) => void;
   onReqMinChange: (modId: string, rawValue: string) => void;
   onOpenMapper: (mod: ModDefinition) => void;
@@ -146,9 +149,11 @@ const ModRowInner: React.FC<ModRowProps> = ({
   vmaxOverride,
   isInHolistic = false,
   isInPseudo = false,
+  isWaystone = false,
   baseAffinityBadges,
   onToggle,
   onMultiplierChange,
+  onToggleSign,
   onCycleMode,
   onReqMinChange,
   onOpenMapper,
@@ -161,7 +166,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
   const [draftVmax, setDraftVmax] = useState('');
 
   const summary = computeModRollSummary(mod, maxIlvl, mod.isPseudo ? undefined : vmaxOverride);
-  const weight = calculateFinalWeight(summary.vMax, multiplier);
+  const weight = calculateSignedModWeight(summary, multiplier, isWaystone);
   const pseudoPrimaryVMax = mod.pseudoMeta?.vMaxPrimary ?? mod.pseudoMeta?.vMaxEle ?? summary.vMax;
   const pseudoPrimaryWeight = mod.isPseudo
     ? calculateFinalWeight(pseudoPrimaryVMax, multiplier)
@@ -217,15 +222,25 @@ const ModRowInner: React.FC<ModRowProps> = ({
     onToggle(mod.id);
   };
 
+  const isWaystonePenalty = isWaystone && isSelected && !isNotMode && multiplier < 0;
+  const isWaystoneBonus = isWaystone && isSelected && !isNotMode && multiplier > 0;
+
   const rowBgClass = !isSelected
     ? 'hover:bg-[#1d1d27]'
     : isNotMode
       ? 'bg-[#f43f5e]/[0.09] hover:bg-[#f43f5e]/[0.14]'
-      : 'bg-[#c89b3c]/[0.09] hover:bg-[#c89b3c]/[0.14]';
+      : isWaystonePenalty
+        ? 'bg-[#d97766]/[0.09] hover:bg-[#d97766]/[0.14]'
+        : isWaystoneBonus
+          ? 'bg-[#10b981]/[0.08] hover:bg-[#10b981]/[0.13]'
+          : 'bg-[#c89b3c]/[0.09] hover:bg-[#c89b3c]/[0.14]';
 
   return (
     <div
       data-testid={`mod-row-${mod.id}`}
+      data-waystone-tone={
+        isNotMode ? 'not' : isWaystonePenalty ? 'penalty' : isWaystoneBonus ? 'bonus' : undefined
+      }
       className={`group border-b border-[#22222c] last:border-b-0 transition-colors duration-150 ${rowBgClass} ${
         !hasAvailableTiers ? 'opacity-45' : ''
       }`}
@@ -247,7 +262,11 @@ const ModRowInner: React.FC<ModRowProps> = ({
             className={`mt-0.5 h-4 w-4 shrink-0 rounded border-[#3e3e4d] bg-[#111116] cursor-pointer focus-visible:outline-2 ${
               isNotMode
                 ? 'accent-[#f43f5e] focus-visible:outline-[#f43f5e]'
-                : 'accent-[#c89b3c] focus-visible:outline-[#c89b3c]'
+                : isWaystonePenalty
+                  ? 'accent-[#e07a5f] focus-visible:outline-[#e07a5f]'
+                  : isWaystoneBonus
+                    ? 'accent-[#34d399] focus-visible:outline-[#34d399]'
+                    : 'accent-[#c89b3c] focus-visible:outline-[#c89b3c]'
             }`}
           />
 
@@ -258,9 +277,13 @@ const ModRowInner: React.FC<ModRowProps> = ({
               className={`text-[13px] leading-snug cursor-pointer select-none ${
                 isNotMode
                   ? 'text-[#fecdd3] font-medium'
-                  : isSelected
-                    ? 'text-[#f5f3ec] font-medium'
-                    : 'text-[#dad7ce]'
+                  : isWaystonePenalty
+                    ? 'text-[#f8d7ce] font-medium'
+                    : isWaystoneBonus
+                      ? 'text-[#d9f7ea] font-medium'
+                      : isSelected
+                        ? 'text-[#f5f3ec] font-medium'
+                        : 'text-[#dad7ce]'
               }`}
             >
               {renderFormattedModText(mod.text)}
@@ -580,7 +603,7 @@ const ModRowInner: React.FC<ModRowProps> = ({
 
         {/* Right Controls Cluster: Priority Multiplier + Left-Side >= Any + Fixed-Width Mode Button + Fixed-Width W= Column */}
         <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-          {/* Priority Multiplier Input */}
+          {/* Priority Multiplier Input (+ compact Waystone ± sign toggle) */}
           <div
             data-row-interactive="true"
             onClick={(e) => e.stopPropagation()}
@@ -591,11 +614,42 @@ const ModRowInner: React.FC<ModRowProps> = ({
             <label htmlFor={multId} className="sr-only">
               Priority multiplier for {mod.text}
             </label>
-            <span className="text-[11px] text-[#7a7870] font-mono select-none" aria-hidden="true">
-              ×
-            </span>
+            {isWaystone && onToggleSign && !mod.isPseudo ? (
+              <button
+                type="button"
+                data-row-interactive="true"
+                data-testid={`mod-sign-toggle-${mod.id}`}
+                disabled={!hasAvailableTiers || isNotMode}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleSign(mod.id);
+                }}
+                title={
+                  isWaystonePenalty
+                    ? 'Negative penalty weight — click ± to flip to positive bonus/harmless'
+                    : isWaystoneBonus
+                      ? 'Positive bonus/harmless weight — click ± to flip to negative penalty'
+                      : 'Click ± to toggle positive (+) / negative (-) Waystone penalty weight'
+                }
+                aria-label={`Toggle sign for ${mod.text}`}
+                className={`w-5 h-[26px] inline-flex items-center justify-center rounded border text-[11px] font-mono font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  isWaystonePenalty
+                    ? 'bg-[#2c1716] border-[#9b4a3e] text-[#fca58a] hover:bg-[#3a1f1d]'
+                    : isWaystoneBonus
+                      ? 'bg-[#11261e] border-[#266b4e] text-[#6ee7b7] hover:bg-[#163328]'
+                      : 'bg-[#101015] border-[#2d2d39] text-[#8f8c83] hover:text-[#ecebe6] hover:border-[#4b4b5e]'
+                }`}
+              >
+                ±
+              </button>
+            ) : (
+              <span className="text-[11px] text-[#7a7870] font-mono select-none" aria-hidden="true">
+                ×
+              </span>
+            )}
             <input
               id={multId}
+              data-testid={`mod-mult-input-${mod.id}`}
               type="text"
               inputMode="decimal"
               value={inputDisplayValue}
@@ -608,9 +662,17 @@ const ModRowInner: React.FC<ModRowProps> = ({
                     ? 'Covered by active PSEUDO mod — weighted score suppressed to prevent double-counting (REQ / NOT / COUNT constraints still apply)'
                     : isSelected && isInHolistic
                       ? 'Covered by active Holistic Target — weighted score suppressed to prevent double-counting (REQ / NOT / COUNT constraints still apply)'
-                      : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
+                      : isWaystone
+                        ? 'Signed Waystone multiplier: positive (+0.5..+2.5) for harmless/reward mods, negative (-2.5..-0.5) for soft penalties, 0 = ignored.'
+                        : 'Priority Multiplier (default 1.0). Set to 0 with REQ or COUNT to filter without weighting.'
               }
-              className="w-12 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none transition-colors"
+              className={`w-12 px-1.5 py-1 text-right text-xs font-mono tabular-nums rounded bg-[#101015] border focus:outline-none transition-colors ${
+                isWaystonePenalty
+                  ? 'border-[#9b4a3e] text-[#fca58a] focus:border-[#e07a5f]'
+                  : isWaystoneBonus
+                    ? 'border-[#266b4e] text-[#6ee7b7] focus:border-[#34d399]'
+                    : 'border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c]'
+              }`}
             />
           </div>
 
@@ -747,28 +809,41 @@ const ModRowInner: React.FC<ModRowProps> = ({
             </div>
           ) : (
             <div
-              className="w-[62px] text-right font-mono tabular-nums text-[11px] shrink-0 whitespace-nowrap select-none"
+              data-testid={`mod-weight-${mod.id}`}
+              className={`${isWaystone ? 'w-[68px]' : 'w-[62px]'} text-right font-mono tabular-nums text-[11px] shrink-0 whitespace-nowrap select-none`}
               title={
                 mod.isPseudo
                   ? mod.pseudoMeta?.isModifierCount
                     ? `100 pts per modifier count · w = 100 × ${multiplier} = ${pseudoPrimaryWeight.toFixed(3)}`
                     : `1 T1 equivalent (${formatNumberCompact(pseudoPrimaryVMax)}) = 100 pts · w = 100 / ${formatNumberCompact(pseudoPrimaryVMax)} × ${multiplier} = ${pseudoPrimaryWeight.toFixed(3)}`
-                  : `Base: 100 / ${formatNumberCompact(summary.vMax)} = ${summary.baseWeight.toFixed(3)} × ${multiplier}${
-                      summary.isVMaxOverridden ? ` (overridden from ${formatNumberCompact(summary.baseVMax)})` : ''
-                    }`
+                  : isWaystone
+                    ? `Waystone signed weight: (100 × ${multiplier}) / ${formatNumberCompact(summary.signedRefRoll)} = ${weight >= 0 ? '+' : ''}${weight.toFixed(3)}`
+                    : `Base: 100 / ${formatNumberCompact(summary.vMax)} = ${summary.baseWeight.toFixed(3)} × ${multiplier}${
+                        summary.isVMaxOverridden ? ` (overridden from ${formatNumberCompact(summary.baseVMax)})` : ''
+                      }`
               }
             >
               <span className="text-[#7a7870]">w=</span>
               <span
                 className={
-                  isSelected
-                    ? 'text-[#e0b455] font-semibold'
-                    : summary.isVMaxOverridden
-                      ? 'text-[#fbbf24]'
-                      : 'text-[#b7b4aa]'
+                  isWaystonePenalty
+                    ? 'text-[#fca58a] font-semibold'
+                    : isWaystoneBonus
+                      ? 'text-[#6ee7b7] font-semibold'
+                      : isSelected
+                        ? 'text-[#e0b455] font-semibold'
+                        : summary.isVMaxOverridden
+                          ? 'text-[#fbbf24]'
+                          : 'text-[#b7b4aa]'
                 }
               >
-                {hasAvailableTiers ? (mod.isPseudo ? pseudoPrimaryWeight : weight).toFixed(3) : '—'}
+                {hasAvailableTiers
+                  ? (() => {
+                      const val = mod.isPseudo ? pseudoPrimaryWeight : weight;
+                      if (isWaystone && val > 0 && isSelected) return `+${val.toFixed(3)}`;
+                      return val.toFixed(3);
+                    })()
+                  : '—'}
               </span>
             </div>
           )}

@@ -337,6 +337,7 @@ export function buildRareTradeOverlayContext(params: {
   weightedMax: number;
   holisticResult: HolisticCalculationResult | null | undefined;
   paretoSweep?: ParetoSweepState | null;
+  omitWeighted?: boolean;
 }): TradeOverlayContext | null {
   const isHolisticActive = Boolean(
     params.holisticResult?.isActive && params.holisticResult.mode !== 'off'
@@ -344,7 +345,7 @@ export function buildRareTradeOverlayContext(params: {
   const isParetoOn = Boolean(params.paretoSweep?.enabled && isHolisticActive);
   const hw = isParetoOn ? clampHw(params.paretoSweep?.holisticWeightPct) : 50;
 
-  const omitWeighted = isParetoOn && hw === 100;
+  const omitWeighted = Boolean(params.omitWeighted) || (isParetoOn && hw === 100);
   const omitHolistic = isParetoOn && hw === 0;
 
   const wMax =
@@ -386,6 +387,7 @@ export type BuildTradeOverlayContextInput =
       weightedMax: number;
       holisticResult: HolisticCalculationResult | null | undefined;
       paretoSweep?: ParetoSweepState | null;
+      omitWeighted?: boolean;
     }
   | {
       mode: 'unique';

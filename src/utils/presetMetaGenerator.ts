@@ -26,6 +26,7 @@ import { getActiveCountGroups, resolveModConstraintMode } from './modConstraintM
 import { resolveSafeModifiersRange, resolveSafeWaystoneTierRange } from './numberInput';
 import { MAX_PRESET_NOTE_LENGTH } from './presetsStorage';
 import { WeightedSumTierEstimate } from './tierEstimator';
+import { formatSignedNumberCompact, parseWaystoneMinScore } from './weightCalculator';
 
 export const MAX_DEFAULT_PRESET_NAME_LENGTH = 48;
 export const MAX_DEFAULT_PRESET_NOTE_LENGTH = MAX_PRESET_NOTE_LENGTH; // 280
@@ -464,11 +465,19 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
   const pct = Math.max(0, Math.min(100, Math.round(input.thresholdSettings.targetPerfectionPct)));
   const isMinCleared = Boolean(input.thresholdSettings.isMinCleared);
 
+  const isWaystone = isWaystoneCategory(input.category);
+  const waystoneTierBadge = isWaystone ? formatWaystoneTierBadge(input.filters) : null;
+  const waystoneMinScore = isWaystone
+    ? parseWaystoneMinScore(input.thresholdSettings.waystoneMinScore)
+    : undefined;
+
   // Partition mods by constraint mode & weighted eligibility
   const reqEntries: PresetMetaModEntry[] = [];
   const notEntries: PresetMetaModEntry[] = [];
   const countBuckets = new Map<number, PresetMetaModEntry[]>();
   let weightedCount = 0;
+  let waystoneBonusCount = 0;
+  let waystonePenaltyCount = 0;
 
   for (const entry of selectedMods) {
     const constraint = resolveModConstraintMode(entry.config);
@@ -484,15 +493,21 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
       countBuckets.set(constraint.countGroup, bucket);
     }
     const mult = Number.isFinite(entry.config.multiplier) ? entry.config.multiplier : 1;
-    if (mult > 0) {
+    if (isWaystone) {
+      if (mult > 0) {
+        weightedCount += 1;
+        waystoneBonusCount += 1;
+      } else if (mult < 0) {
+        weightedCount += 1;
+        waystonePenaltyCount += 1;
+      }
+    } else if (mult > 0) {
       weightedCount += 1;
     }
   }
 
   const holistic = input.holisticResult;
   const holisticFloor = holistic && holistic.isActive ? formatHolisticFloorLabel(holistic) : null;
-  const isWaystone = isWaystoneCategory(input.category);
-  const waystoneTierBadge = isWaystone ? formatWaystoneTierBadge(input.filters) : null;
 
   // 1. Default Name (<= 48 chars)
   let nameSuffix = '';
@@ -507,10 +522,10 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
   } else if (isWaystone) {
     const tierPart = waystoneTierBadge ? ` · ${waystoneTierBadge}` : '';
     if (weightedCount > 0) {
-      if (pct > 0 && !isMinCleared) {
-        nameSuffix = `${tierPart} · ${pct}% (${selectedCount}m)`;
+      if (waystoneMinScore !== undefined) {
+        nameSuffix = `${tierPart} · ≥${formatSignedNumberCompact(waystoneMinScore)} (${selectedCount}m)`;
       } else {
-        nameSuffix = `${tierPart} · Sorted (${selectedCount}m)`;
+        nameSuffix = `${tierPart} · Signed (${selectedCount}m)`;
       }
     } else if (notEntries.length > 0 && reqEntries.length === 0 && countBuckets.size === 0) {
       nameSuffix = `${tierPart} (${notEntries.length} NOT)`;
@@ -579,12 +594,22 @@ function buildRarePresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
   }
 
   if (weightedCount > 0) {
-    const topN = Math.min(input.thresholdSettings.targetMatchedMods, weightedCount);
-    const tierShort = compactTierLabel(input.weightedSumTierEstimate?.label);
-    if (!isMinCleared && pct > 0) {
-      noteSegments.push(`Top-${topN} ${tierShort ?? `${pct}%`}`);
+    if (isWaystone) {
+      const minLabel =
+        waystoneMinScore !== undefined
+          ? `Min ≥ ${formatSignedNumberCompact(waystoneMinScore)}`
+          : 'Any Min';
+      noteSegments.push(
+        `Signed (+${waystoneBonusCount}/-${waystonePenaltyCount}, ${minLabel})`
+      );
     } else {
-      noteSegments.push(`Weighted (${weightedCount}m, Sorted)`);
+      const topN = Math.min(input.thresholdSettings.targetMatchedMods, weightedCount);
+      const tierShort = compactTierLabel(input.weightedSumTierEstimate?.label);
+      if (!isMinCleared && pct > 0) {
+        noteSegments.push(`Top-${topN} ${tierShort ?? `${pct}%`}`);
+      } else {
+        noteSegments.push(`Weighted (${weightedCount}m, Sorted)`);
+      }
     }
   }
 

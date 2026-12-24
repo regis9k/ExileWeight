@@ -207,11 +207,13 @@ import {
 } from './utils/tradeUrlBuilder';
 import {
   calculateFinalWeight,
+  calculateSignedModWeight,
   calculateWeightedSumThreshold,
   computeModRollSummary,
   getModBaseAffinityBadges,
   isModEligibleForBaseType,
   isModEligibleForDefense,
+  parseWaystoneMinScore,
 } from './utils/weightCalculator';
 import {
   ItemLoadPlan,
@@ -1170,6 +1172,9 @@ export default function App() {
 
   const categoryModByIdRef = useRef<Map<string, ModDefinition>>(categoryModById);
   categoryModByIdRef.current = categoryModById;
+  const isWaystoneActive = isWaystoneCategory(activeCategory);
+  const isWaystoneActiveRef = useRef<boolean>(isWaystoneActive);
+  isWaystoneActiveRef.current = isWaystoneActive;
 
   // Resolved selected mods for current category & defense base (O(K) where K = selected mods count, ~1-10 items)
   const resolvedSelectedMods: ResolvedSelectedMod[] = useMemo(() => {
@@ -1279,13 +1284,14 @@ export default function App() {
     ]
   );
 
-  // Mapped selected mods with Mult > 0 (excluding NOT mods, IN PSEUDO suppressed mods, and IN HOLISTIC local mods)
-  // that contribute to Weighted Sum & Top-N Theoretical Max
+  // Mapped selected mods contributing to Weighted Sum (Mult > 0, or Mult !== 0 for signed Waystone scoring;
+  // excluding NOT mods, IN PSEUDO suppressed mods, and IN HOLISTIC local mods)
   const mappedSelectedEntries = useMemo(() => {
     const activeHolisticLocalIds = holisticResult.isActive ? holisticResult.localModIds : null;
     return resolvedSelectedMods
       .map((item) => {
-        if (item.mode === 'not' || item.multiplier <= 0) return null;
+        if (item.mode === 'not') return null;
+        if (isWaystoneActive ? item.multiplier === 0 : item.multiplier <= 0) return null;
         if (activePseudoCoverage.coveredModIds.has(item.mod.id)) return null;
         if (activeHolisticLocalIds && activeHolisticLocalIds.has(item.mod.id)) return null;
         if (item.mod.isPseudo && item.mod.pseudoKind && item.mod.pseudoMeta) {
@@ -1306,8 +1312,8 @@ export default function App() {
         if (!item.resolvedStatId) return null;
         if (!isAllowedTradeStatIdForPool(item.mod.pool, item.resolvedStatId)) return null;
         const summary = computeModRollSummary(item.mod, maxIlvl, vmaxOverrides[item.mod.id]);
-        const weight = calculateFinalWeight(summary.vMax, item.multiplier);
-        if (weight <= 0) return null;
+        const weight = calculateSignedModWeight(summary, item.multiplier, isWaystoneActive);
+        if (isWaystoneActive ? weight === 0 : weight <= 0) return null;
         return {
           item,
           isPseudo: false,
@@ -1326,6 +1332,7 @@ export default function App() {
       });
   }, [
     resolvedSelectedMods,
+    isWaystoneActive,
     activePseudoCoverage.coveredModIds,
     holisticResult.isActive,
     holisticResult.localModIds,
@@ -1335,6 +1342,17 @@ export default function App() {
     maxIlvl,
     vmaxOverrides,
   ]);
+
+  const { waystoneBonusCount, waystonePenaltyCount } = useMemo(() => {
+    if (!isWaystoneActive) return { waystoneBonusCount: 0, waystonePenaltyCount: 0 };
+    let bonus = 0;
+    let penalty = 0;
+    for (const entry of mappedSelectedEntries) {
+      if (entry.item.multiplier > 0) bonus += 1;
+      else if (entry.item.multiplier < 0) penalty += 1;
+    }
+    return { waystoneBonusCount: bonus, waystonePenaltyCount: penalty };
+  }, [isWaystoneActive, mappedSelectedEntries]);
 
   // Hard constraint groups: REQ (`and` / raw pseudo `weight`), NOT (`not`), and COUNT 1..6 (`count`)
   const constraintGroupData = useMemo(() => {
@@ -1495,7 +1513,7 @@ export default function App() {
   const deduplicatedTradeFilters = useMemo(() => {
     const normalGrouped = new Map<
       string,
-      { sumVMax: number; sumMult: number; singleWeight: number; count: number }
+      { sumVMax: number; sumMult: number; singleWeight: number; sumWeight: number; count: number }
     >();
     const pseudoMap = new Map<string, number>();
 
@@ -1511,12 +1529,14 @@ export default function App() {
         if (existing) {
           existing.sumVMax += f.vMax;
           existing.sumMult += f.multiplier;
+          existing.sumWeight += f.weight;
           existing.count += 1;
         } else {
           normalGrouped.set(f.statId, {
             sumVMax: f.vMax,
             sumMult: f.multiplier,
             singleWeight: f.weight,
+            sumWeight: f.weight,
             count: 1,
           });
         }
@@ -1527,7 +1547,11 @@ export default function App() {
     for (const [statId, info] of normalGrouped.entries()) {
       finalMap.set(
         statId,
-        info.count === 1 ? info.singleWeight : calculateFinalWeight(info.sumVMax, info.sumMult)
+        info.count === 1
+          ? info.singleWeight
+          : isWaystoneActive
+            ? Math.round(info.sumWeight * 1000) / 1000
+            : calculateFinalWeight(info.sumVMax, info.sumMult)
       );
     }
     for (const [statId, weight] of pseudoMap.entries()) {
@@ -1541,7 +1565,7 @@ export default function App() {
     }
 
     return Array.from(finalMap.entries()).map(([statId, weight]) => ({ statId, weight }));
-  }, [mappedSelectedEntries]);
+  }, [mappedSelectedEntries, isWaystoneActive]);
 
   // Weighted Sum threshold calculation (ONLY includes mods with Mult > 0; modifier-count pseudos strictly contribute 100 * Mult;
   // enforces dynamic category prefix/suffix/explicit caps such as 2 Pre + 2 Suf = 4 for Jewels)
@@ -2129,15 +2153,19 @@ export default function App() {
 
   // PoE 2 Trade Payload & Direct URL (Rare / Craft vs Unique)
   const rareTradePayload = useMemo(() => {
+    const effectiveMinWeightSum = isWaystoneActive
+      ? parseWaystoneMinScore(thresholdSettings.waystoneMinScore)
+      : thresholdCalc.effectiveMin;
     return buildTradePayload({
       category: activeCategory,
       baseType,
+      allowSignedWeights: isWaystoneActive,
       weightedFilters: deduplicatedTradeFilters,
       requiredFilters: constraintGroupData.requiredFilters,
       extraStatGroups: constraintGroupData.extraStatGroups,
       notFilters: effectiveNotFilters,
       countGroups: constraintGroupData.countGroups,
-      minWeightSum: thresholdCalc.effectiveMin,
+      minWeightSum: effectiveMinWeightSum,
       filters: effectiveQuickFilters,
       emptyPrefixStatId: database.emptyPrefixStatId,
       emptySuffixStatId: database.emptySuffixStatId,
@@ -2149,12 +2177,14 @@ export default function App() {
     });
   }, [
     activeCategory,
+    isWaystoneActive,
     baseType,
     deduplicatedTradeFilters,
     constraintGroupData.requiredFilters,
     constraintGroupData.extraStatGroups,
     constraintGroupData.countGroups,
     effectiveNotFilters,
+    thresholdSettings.waystoneMinScore,
     thresholdCalc.effectiveMin,
     effectiveQuickFilters,
     database.emptyPrefixStatId,
@@ -2229,6 +2259,7 @@ export default function App() {
       weightedMax: thresholdCalc.maxScoreN,
       holisticResult,
       paretoSweep,
+      omitWeighted: isWaystoneActive,
     });
   }, [
     itemMode,
@@ -2241,6 +2272,7 @@ export default function App() {
     presets,
     activeCategory.id,
     activeCategory.label,
+    isWaystoneActive,
     thresholdCalc.maxScoreN,
     holisticResult,
     paretoSweep,
@@ -2535,7 +2567,11 @@ export default function App() {
     setHolisticTarget((prev) => ({ ...prev, mode: 'off' }));
     setThresholdSettings((prev) => {
       if (isWaystoneCategory(newCategoryId)) {
-        return prev.targetMatchedMods === 4 ? prev : { ...prev, targetMatchedMods: 4 };
+        return {
+          ...prev,
+          targetMatchedMods: 4,
+          waystoneMinScore: '',
+        };
       }
       if (nextCaps.maxExplicitMods <= 2) {
         return prev.targetMatchedMods === nextCaps.maxExplicitMods
@@ -2686,7 +2722,13 @@ export default function App() {
 
   const handleMultiplierChange = useCallback((modId: string, rawValue: string) => {
     const parsed = parseLocaleDecimal(rawValue);
-    const numeric = parsed === null ? 0 : Math.max(0, parsed);
+    const allowNegative = isWaystoneActiveRef.current;
+    const numeric =
+      parsed === null
+        ? 0
+        : allowNegative
+          ? Math.max(-100, Math.min(100, parsed))
+          : Math.max(0, parsed);
 
     setSelectedMods((prev) => {
       const exists = prev.some((m) => m.modId === modId);
@@ -2719,6 +2761,34 @@ export default function App() {
         ...filteredPrev,
         { modId, multiplier: numeric, rawMultiplier: rawValue, mode: 'weighted', required: false, reqMin: '' },
       ];
+    });
+  }, []);
+
+  const handleToggleMultiplierSign = useCallback((modId: string) => {
+    if (!isWaystoneActiveRef.current) return;
+    setSelectedMods((prev) => {
+      const existing = prev.find((m) => m.modId === modId);
+      if (!existing) {
+        return [
+          ...prev,
+          {
+            modId,
+            multiplier: -1.0,
+            rawMultiplier: '-1.0',
+            mode: 'weighted',
+            required: false,
+            reqMin: '',
+          },
+        ];
+      }
+      const nextMult =
+        existing.multiplier === 0
+          ? -1.0
+          : Math.max(-100, Math.min(100, -existing.multiplier));
+      const nextRaw = Number.isInteger(nextMult) ? nextMult.toFixed(1) : String(nextMult);
+      return prev.map((m) =>
+        m.modId === modId ? { ...m, multiplier: nextMult, rawMultiplier: nextRaw } : m
+      );
     });
   }, []);
 
@@ -3214,7 +3284,12 @@ export default function App() {
       setSelectedMods(result.nextSelectedMods);
       setRareTextModalOpen(false);
       const parts: string[] = [];
-      if (result.weightedCount > 0) parts.push(`${result.weightedCount} weighted`);
+      if (result.penaltyCount > 0) {
+        if (result.bonusCount > 0) parts.push(`+${result.bonusCount} bonus`);
+        parts.push(`-${result.penaltyCount} penalty`);
+      } else if (result.weightedCount > 0) {
+        parts.push(`${result.weightedCount} weighted`);
+      }
       if (result.reqCount > 0) parts.push(`${result.reqCount} REQ`);
       if (result.notCount > 0) parts.push(`${result.notCount} NOT`);
       if (result.countModeCount > 0) parts.push(`${result.countModeCount} COUNT`);
@@ -3780,7 +3855,7 @@ export default function App() {
             defenseSubtype,
             baseType,
             maxIlvl,
-            selectedMods: normalizeSavedSelectedMods(selectedMods),
+            selectedMods: normalizeSavedSelectedMods(selectedMods, isWaystoneActive),
             ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
             threshold: { ...thresholdSettings },
             filters: { ...quickFilters },
@@ -3874,7 +3949,10 @@ export default function App() {
       return;
     }
 
-    const normalizedMods = normalizeSavedSelectedMods(preset.selectedMods);
+    const normalizedMods = normalizeSavedSelectedMods(
+      preset.selectedMods,
+      isWaystoneCategory(preset.categoryId)
+    );
     const hydratedRare = hydrateRarePresetAgainstDb({
       presetName: preset.name,
       categoryId: preset.categoryId,
@@ -3916,7 +3994,12 @@ export default function App() {
     setCountGroupMins(normalizeCountGroupMins(preset.countGroupMins));
     const loadedCaps = getCategoryAffixCaps(hydratedRare.categoryId, database.categories);
     setThresholdSettings({
+      ...DEFAULT_THRESHOLD_SETTINGS,
       ...preset.threshold,
+      waystoneMinScore:
+        typeof preset.threshold.waystoneMinScore === 'string'
+          ? preset.threshold.waystoneMinScore
+          : '',
       targetMatchedMods: Math.min(
         Math.max(1, preset.threshold.targetMatchedMods),
         loadedCaps.maxExplicitMods
@@ -4080,7 +4163,7 @@ export default function App() {
                   defenseSubtype,
                   baseType,
                   maxIlvl,
-                  selectedMods: normalizeSavedSelectedMods(selectedMods),
+                  selectedMods: normalizeSavedSelectedMods(selectedMods, isWaystoneActive),
                   countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
                   threshold: { ...thresholdSettings },
                   filters: { ...quickFilters },
@@ -5449,9 +5532,11 @@ export default function App() {
                     selectedItems={resolvedSelectedMods}
                     maxIlvl={maxIlvl}
                     vmaxOverrides={vmaxOverrides}
+                    isWaystone={isWaystoneActive}
                     pseudoCoveredModIds={activePseudoCoverage.coveredModIds}
                     holisticLocalModIds={holisticResult.isActive ? holisticResult.localModIds : undefined}
                     onMultiplierChange={handleMultiplierChange}
+                    onToggleSign={handleToggleMultiplierSign}
                     onCycleMode={handleCycleModMode}
                     onReqMinChange={handleReqMinChange}
                     onRemove={handleToggleMod}
@@ -5469,6 +5554,7 @@ export default function App() {
                     searchQuery={searchQuery}
                     totalPseudoAvailable={totalPseudoAvailable}
                     categoryLabel={activeCategory.label}
+                    isWaystone={isWaystoneActive}
                     essenceSource={database.essenceSource}
                     statIndex={statLookupIndex}
                     resolvedTradeStatByModId={resolvedTradeStatByModId}
@@ -5496,6 +5582,7 @@ export default function App() {
                     }}
                     onToggleMod={handleToggleMod}
                     onMultiplierChange={handleMultiplierChange}
+                    onToggleSign={handleToggleMultiplierSign}
                     onCycleMode={handleCycleModMode}
                     onReqMinChange={handleReqMinChange}
                     onOpenMapper={handleOpenMapper}
@@ -5562,6 +5649,8 @@ export default function App() {
                   ? uniqueDeltaCalc.weightedStatCount
                   : mappedSelectedEntries.length
               }
+              waystoneBonusCount={itemMode === 'unique' ? 0 : waystoneBonusCount}
+              waystonePenaltyCount={itemMode === 'unique' ? 0 : waystonePenaltyCount}
               requiredModCount={
                 itemMode === 'unique'
                   ? uniqueDeltaCalc.requiredStatCount

@@ -54,7 +54,7 @@ import { resolveUniqueCategory } from './uniqueParser';
 import { calculateWeightedSumThreshold } from './weightCalculator';
 
 test('v1.045: APP_VERSION is 1.045, schema version is 15, and map.waystone category registry is properly configured', () => {
-  assert.equal(APP_VERSION, '1.045');
+  assert.equal(APP_VERSION, '1.046');
   assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 15);
 
   const wsCat = POE2_CATEGORIES.find((c) => c.id === 'map.waystone');
@@ -404,7 +404,7 @@ test('v1.045: Waystone Rare / Craft AI Prompt & TSV import/export round-trip wit
   assert.match(prompt, /- Category: Waystone/);
   assert.match(prompt, /- Waystone Tier: T15–16/);
   assert.match(prompt, /Mode = NOT/);
-  assert.match(prompt, /Anti-Brick/);
+  assert.match(prompt, /HARD BRICKS/i);
 
   // Round-trip import with weighted farming mod + NOT bricking mod
   const packSizeMod = wsMods.find((m) => m.pool === 'base' && /Pack Size in Map/i.test(m.text))!;

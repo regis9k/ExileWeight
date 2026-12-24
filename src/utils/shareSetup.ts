@@ -22,6 +22,7 @@ import {
   ThresholdSettings,
   UniqueRollDirection,
 } from '../types/poe2';
+import { isWaystoneCategory } from '../data/categories';
 import { normalizeHolisticTarget } from './holisticEngine';
 import {
   DEFAULT_MAX_ILVL,
@@ -119,8 +120,8 @@ interface CompactSharedPayloadV1 {
   m: Array<[string, number, CompactModModeToken, string, string?, string?, string?, string?]>;
   // Optional COUNT group min overrides { [group]: min }
   g?: CountGroupMins;
-  // [targetMatchedMods, targetPerfectionPct, manualMinOverride, isMinCleared(0|1)]
-  t: [number, number, string, 0 | 1];
+  // [targetMatchedMods, targetPerfectionPct, manualMinOverride, isMinCleared(0|1), waystoneMinScore?]
+  t: [number, number, string, 0 | 1, string?];
   f: Partial<QuickTradeFilters>;
   // Optional Holistic Target tuple: [mode, perfectionPct, prefixOverride, asOverride, excludeInflatingRunes(0|1)?]
   h?: [HolisticTargetMode, number, HolisticPrefixOverride, HolisticAsOverride, (0 | 1)?];
@@ -323,12 +324,21 @@ export function encodeSharedSetupToHash(input: {
       return entry;
     }),
     ...(Object.keys(cleanCountMins).length > 0 ? { g: cleanCountMins } : {}),
-    t: [
-      input.threshold.targetMatchedMods,
-      input.threshold.targetPerfectionPct,
-      input.threshold.manualMinOverride,
-      input.threshold.isMinCleared ? 1 : 0,
-    ],
+    t:
+      (input.threshold.waystoneMinScore ?? '').trim() !== ''
+        ? [
+            input.threshold.targetMatchedMods,
+            input.threshold.targetPerfectionPct,
+            input.threshold.manualMinOverride,
+            input.threshold.isMinCleared ? 1 : 0,
+            (input.threshold.waystoneMinScore ?? '').trim(),
+          ]
+        : [
+            input.threshold.targetMatchedMods,
+            input.threshold.targetPerfectionPct,
+            input.threshold.manualMinOverride,
+            input.threshold.isMinCleared ? 1 : 0,
+          ],
     f: compactQuickFilters(input.filters),
     ...(cleanHolistic.mode !== 'off'
       ? {
@@ -374,8 +384,12 @@ function clampSharedString(raw: unknown, maxLen = MAX_SHARED_STRING_LEN): string
   return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
 }
 
-function clampSharedMultiplier(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 1;
+function clampSharedMultiplier(raw: unknown, allowNegative = false): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 1;
+  if (allowNegative) {
+    return Math.max(-100, Math.min(100, raw));
+  }
+  if (raw < 0) return 1;
   return Math.min(100, raw);
 }
 
@@ -416,6 +430,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         ? Math.max(1, Math.min(85, Math.round(parsed.i)))
         : DEFAULT_MAX_ILVL;
 
+    const isWaystone = isWaystoneCategory(cleanCategoryId);
     const rawMods = Array.isArray(parsed.m) ? parsed.m.slice(0, MAX_SHARED_ITEMS) : [];
     const selectedMods: SharedModDescriptor[] = [];
     for (const row of rawMods) {
@@ -423,7 +438,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       const modId = clampSharedString(row[0], 180);
       if (!modId) continue;
       if (isRemovedPseudoModId(modId)) continue;
-      const mult = clampSharedMultiplier(row[1]);
+      const mult = clampSharedMultiplier(row[1], isWaystone);
       const rawFlag = row[2];
       let mode: ModConstraintMode = 'weighted';
       let countGroup: number | undefined;
@@ -474,6 +489,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
               : DEFAULT_THRESHOLD_SETTINGS.targetPerfectionPct,
           manualMinOverride: clampSharedString(rawThreshold[2], 32),
           isMinCleared: rawThreshold[3] === 1,
+          waystoneMinScore: clampSharedString(rawThreshold[4], 32),
         }
       : { ...DEFAULT_THRESHOLD_SETTINGS };
 

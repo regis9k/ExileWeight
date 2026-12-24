@@ -29,7 +29,11 @@ import {
   isPoisonedPoe1LeagueName,
   pickDefaultLeague,
 } from './leagues';
-import { POE2_CATEGORIES, isCategoryEligibleForMetaPreset } from '../data/categories';
+import {
+  POE2_CATEGORIES,
+  isCategoryEligibleForMetaPreset,
+  isWaystoneCategory,
+} from '../data/categories';
 import { normalizeHolisticTarget } from './holisticEngine';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import { normalizeParetoSweepState } from './paretoSweepEngine';
@@ -144,6 +148,7 @@ export const DEFAULT_THRESHOLD_SETTINGS: ThresholdSettings = {
   targetPerfectionPct: 80,
   manualMinOverride: '',
   isMinCleared: false,
+  waystoneMinScore: '',
 };
 
 export const DEFAULT_QUICK_FILTERS: QuickTradeFilters = {
@@ -237,7 +242,8 @@ export function normalizeQuickTradeFilters(
 }
 
 export function normalizeSavedSelectedMods(
-  raw?: SavedPreset['selectedMods'] | null
+  raw?: SavedPreset['selectedMods'] | null,
+  allowNegative = false
 ): SavedPreset['selectedMods'] {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -247,8 +253,10 @@ export function normalizeSavedSelectedMods(
     )
     .map((m) => {
       const safeMult =
-        typeof m.multiplier === 'number' && Number.isFinite(m.multiplier) && m.multiplier >= 0
-          ? m.multiplier
+        typeof m.multiplier === 'number' &&
+        Number.isFinite(m.multiplier) &&
+        (allowNegative ? m.multiplier >= -100 && m.multiplier <= 100 : m.multiplier >= 0)
+          ? Math.min(100, m.multiplier)
           : 1.0;
       const resolved = resolveModConstraintMode(m);
       const rawReqMin =
@@ -518,6 +526,16 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
     ...presetWithoutPinned
   } = preset;
 
+  const allowNegative = !isMeta && !isUnique && isWaystoneCategory(preset.categoryId);
+  const cleanThreshold: ThresholdSettings = {
+    ...DEFAULT_THRESHOLD_SETTINGS,
+    ...(preset.threshold ?? {}),
+    waystoneMinScore:
+      typeof preset.threshold?.waystoneMinScore === 'string'
+        ? preset.threshold.waystoneMinScore.trim()
+        : '',
+  };
+
   return {
     ...presetWithoutPinned,
     note: normalizePresetNote(preset.note),
@@ -526,7 +544,8 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
       typeof preset.order === 'number' && Number.isFinite(preset.order)
         ? preset.order
         : fallbackOrder,
-    selectedMods: normalizeSavedSelectedMods(preset.selectedMods),
+    selectedMods: normalizeSavedSelectedMods(preset.selectedMods, allowNegative),
+    threshold: cleanThreshold,
     ...(Object.keys(cleanCountMins).length > 0 ? { countGroupMins: cleanCountMins } : {}),
     ...(cleanHolistic.mode !== 'off' ? { holisticTarget: cleanHolistic } : {}),
     ...(keepPareto ? { paretoSweep: keepPareto } : {}),

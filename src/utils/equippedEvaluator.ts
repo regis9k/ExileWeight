@@ -1,4 +1,9 @@
-import { POE2_CATEGORIES, getCategoryAffixCaps, getCategoryById } from '../data/categories';
+import {
+  POE2_CATEGORIES,
+  getCategoryAffixCaps,
+  getCategoryById,
+  isWaystoneCategory,
+} from '../data/categories';
 import {
   CategorySlugOverrides,
   CustomEssenceMod,
@@ -78,9 +83,11 @@ import {
 } from './uniqueParser';
 import {
   calculateFinalWeight,
+  calculateSignedModWeight,
   calculateWeightedSumThreshold,
   computeModRollSummary,
   formatNumberCompact,
+  parseWaystoneMinScore,
 } from './weightCalculator';
 
 export interface EquippedItemSummary {
@@ -321,9 +328,10 @@ function resolveRarePresetContext(
     isMapped: boolean;
   }> = [];
 
+  const isWaystone = isWaystoneCategory(category);
   for (const r of resolvedSelectedMods) {
     if (r.mode === 'not' || r.mode === 'count') continue;
-    if (r.multiplier <= 0) continue;
+    if (isWaystone ? r.multiplier === 0 : r.multiplier <= 0) continue;
     if (holisticTarget.mode !== 'off' && holisticLocalModIds.has(r.mod.id)) continue;
     if (isModCoveredByPseudo(r.mod, coveredDomains, activeWeightedPseudoKinds)) continue;
 
@@ -342,7 +350,7 @@ function resolveRarePresetContext(
       });
     } else {
       const roll = computeModRollSummary(r.mod, preset.maxIlvl, vmaxOverrides[r.mod.id]);
-      const weight = calculateFinalWeight(roll.vMax, r.multiplier);
+      const weight = calculateSignedModWeight(roll, r.multiplier, isWaystone);
       weightedEntriesForThreshold.push({
         mod: r.mod,
         multiplier: r.multiplier,
@@ -567,8 +575,11 @@ export function evaluatePinnedItemAgainstPreset(
     manualMappings,
   });
 
-  const hasWeighted = rareEval.topNMax > 0;
-  const weightedPerfectionPct = hasWeighted ? round1(rareEval.perfectionPct) : null;
+  const hasWeighted = rareEval.isWaystoneSignedScoring
+    ? rareEval.rows.some((r) => r.checked && r.mode !== 'not' && r.multiplier !== 0)
+    : rareEval.topNMax > 0;
+  const weightedPerfectionPct =
+    !rareEval.isWaystoneSignedScoring && hasWeighted ? round1(rareEval.perfectionPct) : null;
 
   const hb = rareEval.holisticBenchmark;
   const hasHolistic = Boolean(hb && hb.stats.length > 0);
@@ -1047,10 +1058,11 @@ export function buildUpgradePlus10TradeUrl(
 
     if (!r.resolvedStatId) continue;
 
-    if (!covered && r.multiplier > 0) {
+    const isWaystonePreset = isWaystoneCategory(ctx.category);
+    if (!covered && (isWaystonePreset ? r.multiplier !== 0 : r.multiplier > 0)) {
       const roll = computeModRollSummary(r.mod, preset.maxIlvl, vmaxOverrides[r.mod.id]);
-      const weight = calculateFinalWeight(roll.vMax, r.multiplier);
-      if (weight > 0) {
+      const weight = calculateSignedModWeight(roll, r.multiplier, isWaystonePreset);
+      if (isWaystonePreset ? weight !== 0 : weight > 0) {
         weightedFilters.push({ statId: r.resolvedStatId, weight });
       }
     }
@@ -1091,10 +1103,18 @@ export function buildUpgradePlus10TradeUrl(
     })
   );
 
+  const isWaystonePreset = isWaystoneCategory(ctx.category);
   // Compute upgraded Weighted Sum Min = max(presetMin, pinnedScore * 1.10)
-  const presetWeightedMin = ctx.thresholdCalc.effectiveMin;
+  const presetWeightedMin = isWaystonePreset
+    ? parseWaystoneMinScore(preset.threshold.waystoneMinScore)
+    : ctx.thresholdCalc.effectiveMin;
   let upgradedWeightedMin: number | undefined = presetWeightedMin;
-  if (weightedFilters.length > 0 && evaluation.hasWeighted && evaluation.weightedScore > 0) {
+  if (
+    !isWaystonePreset &&
+    weightedFilters.length > 0 &&
+    evaluation.hasWeighted &&
+    evaluation.weightedScore > 0
+  ) {
     const bumpedScore = round1(evaluation.weightedScore * 1.1);
     upgradedWeightedMin =
       presetWeightedMin !== undefined
@@ -1138,6 +1158,7 @@ export function buildUpgradePlus10TradeUrl(
   const payload = buildTradePayload({
     category: ctx.category,
     baseType: preset.baseType,
+    allowSignedWeights: isWaystonePreset,
     weightedFilters,
     requiredFilters,
     notFilters,
@@ -1158,6 +1179,7 @@ export function buildUpgradePlus10TradeUrl(
     weightedMax: ctx.thresholdCalc.maxScoreN,
     holisticResult: ctx.holisticResult,
     paretoSweep: normalizeParetoSweepState(preset.paretoSweep),
+    omitWeighted: isWaystonePreset,
   });
 
   return {
@@ -1263,6 +1285,7 @@ export function buildSavedPresetTradeOverlayContext(
     weightedMax: ctx.thresholdCalc.maxScoreN,
     holisticResult: ctx.holisticResult,
     paretoSweep: normalizeParetoSweepState(preset.paretoSweep),
+    omitWeighted: isWaystoneCategory(ctx.category),
   });
 }
 

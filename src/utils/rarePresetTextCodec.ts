@@ -44,6 +44,7 @@ import {
   INDIVIDUAL_ATTRIBUTE_PSEUDO_KINDS,
   INDIVIDUAL_ELE_RES_PSEUDO_KINDS,
 } from './pseudoResistances';
+import { POE2_TRADE_STAT_FILTER_BUDGET } from './tradeUrlBuilder';
 import { computeModRollSummary, isModEligibleForBaseType } from './weightCalculator';
 
 export type RareExportSectionCode = MetaExportSectionCode;
@@ -120,10 +121,13 @@ export interface RareImportPreviewChange {
 export interface RarePresetImportResult {
   nextSelectedMods: SelectedModConfig[];
   weightedCount: number;
+  bonusCount: number;
+  penaltyCount: number;
   reqCount: number;
   notCount: number;
   countModeCount: number;
   totalActiveCount: number;
+  estimatedTradeStatCount: number;
   clearedCount: number;
   unchangedCount: number;
   matchedRowCount: number;
@@ -338,24 +342,30 @@ export function exportRarePresetToTsv(params: {
   let selectedCount = 0;
   let totalPoolCount = 0;
 
+  const isWaystone = isWaystoneCategory(pool.category);
+
   for (const entry of pool.entries) {
     if (excludeHolisticSuppressed && entry.isHolisticSuppressed) continue;
     totalPoolCount += 1;
 
     const sel = selectedByModId.get(entry.mod.id);
     const resolved = sel ? resolveModConstraintMode(sel) : null;
-    const hasPositiveMult = Boolean(sel && Number.isFinite(sel.multiplier) && sel.multiplier > 0);
+    const hasActiveMult = Boolean(
+      sel &&
+        Number.isFinite(sel.multiplier) &&
+        (isWaystone ? sel.multiplier !== 0 : sel.multiplier > 0)
+    );
     const isNot = resolved?.mode === 'not';
     const isReq = resolved?.mode === 'req';
-    const isSelected = Boolean(sel && (isNot || isReq || hasPositiveMult));
+    const isSelected = Boolean(sel && (isNot || isReq || hasActiveMult));
 
     if (isSelected) selectedCount += 1;
     if (scope === 'selected' && !isSelected) continue;
 
     const modCell = sanitizeTsvCell(entry.mod.text);
     const multCell =
-      !isNot && hasPositiveMult && sel
-        ? formatExportMultiplier(sel.multiplier, decimalSeparator)
+      !isNot && hasActiveMult && sel
+        ? formatExportMultiplier(sel.multiplier, decimalSeparator, isWaystone)
         : '';
 
     let modeCell = '';
@@ -498,10 +508,43 @@ export function buildRarePresetAiPrompt(
     '- Return ONLY rows with `Mult >= 0.5` or `Mode` set (`REQ`, `REQ:<min>`, or `NOT`).',
   ];
 
+  if (isWaystone) {
+    const waystoneParts: string[] = [
+      'GOAL & BUILD CONTEXT: Use the Path of Exile 2 build and endgame mapping/farming strategy we are already discussing in this chat (defensive layers, recovery/leech/regen, ailments, crit, resistances, curses, and farming target). If this is a brand-new conversation with no build/farming context yet, ask me briefly about my build and farming goal before filling the table.',
+      '',
+      'ITEM CONTEXT:',
+      ...itemContextLines,
+      '',
+      'WAYSTONE "LEAST-BAD 6 MODS + BONUS REWARDS" SIGNED SCORING STRATEGY:',
+      '- Every `BASE_PRE` and `BASE_SUF` Waystone mod is a map difficulty downside. Leaving a mod unselected = neutral `0` baseline.',
+      '- Do NOT dump 10+ mods into `NOT`! Over-using `NOT` hides almost every 6-mod Waystone on PoE 2 Trade. Instead, use signed weights (`Mult < 0` penalties and `Mult > 0` harmless/reward bonuses) so PoE 2 Trade ranks the safest, highest-value 6-mod Waystones to the top.',
+      '',
+      '4-TIER CLASSIFICATION RULES:',
+      '1. `Mode = NOT` (blank `Mult`) — STRICTLY **2–5 HARD BRICKS MAX**: ONLY mods that genuinely brick or make the map unplayable for this exact build.',
+      '2. Negative `Mult` (`-0.5` to `-2.5`, blank `Mode`) — **SOFT PENALTIES (~8–12 mods)**:',
+      '   - `-2.0` to `-2.5`: severe / near-brick danger mods (big score penalty, not hard-banned unless truly unplayable).',
+      '   - `-1.0` to `-1.9`: painful / risky mods that meaningfully slow down or threaten the build.',
+      '   - `-0.5` to `-0.9`: mild nuisance downsides.',
+      '3. Positive `Mult` on `BASE_PRE` / `BASE_SUF` (`+0.5` to `+1.0`, blank `Mode`) — **HARMLESS / "FREE" BASE MODS (~6–10 mods)**: difficulty mods this build easily ignores, rewarded with a small positive score so safe 6-mod maps float to the top.',
+      '4. Positive `Mult` on `DESEC_PRE` / `VAAL` (`+0.8` to `+2.5`, blank `Mode`) — **TOP FARMING REWARDS (~6–10 mods)**: high-value Abyss, Delirium, Pack Size, Rarity, Rare/Magic Monsters, Waystone Drop Chance, and extra mechanic bonuses matching the farming goal.',
+      '',
+      'STRICT MAGNITUDE, BUDGET & OUTPUT RULES (FOR 1-CLICK IMPORT):',
+      '- Magnitude Floor (`|Mult| >= 0.5`): NEVER assign trivial micro-weights between `-0.4` and `+0.4` (no `0`, `0.2`, `-0.3`). Leave neutral/low-impact mods out of the output.',
+      '- PoE 2 Trade Stat Filter Budget Cap (**STRICTLY <= 30 ROWS TOTAL**): Return **28–30 rows MAX TOTAL** across ALL 4 tiers combined (`NOT` + negative penalties + harmless positive base mods + positive rewards) so the Trade search stays safely under PoE 2 Trade\'s ~35 stat filter cap.',
+      '- ONLY return rows that appear verbatim in the TSV table provided in THIS message — NEVER invent mods or translate/modify values in the `Section` or `Mod` columns.',
+      '- Return ONLY a single fenced `tsv` code block with header `Section\tMod\tMult\tMode` (`Range` may be omitted), using dot `.` decimals (e.g. `-2.0`, `-1.5`, `0.8`, `2.0`).',
+      '- Return ONLY active rows (`|Mult| >= 0.5` with blank `Mode`, OR `Mode = NOT` with blank `Mult`).',
+      '',
+      '```tsv',
+      filteredTsv,
+      '```',
+    ];
+    return waystoneParts.join('\n');
+  }
+
   if (farmingUtility) {
-    const goalContextLine = isWaystone
-      ? 'GOAL & BUILD CONTEXT: Use the Path of Exile 2 build and endgame mapping/farming strategy we are already discussing in this chat — explicitly identify which map modifiers brick or dangerously counter this build (defense layers, leech/regen, ailments, crit, resistances, curses) AND which Waystone reward modifiers best match the farming goal. If this is a brand-new conversation with no build/farming context yet, ask me briefly about my build and farming goal before filling the table.'
-      : 'GOAL CONTEXT: Use the Path of Exile 2 farming strategy, endgame mechanic goal, or utility setup we are already discussing in this chat. If this is a brand-new conversation with no goal context yet, ask me briefly what I am farming or optimizing for before filling the table.';
+    const goalContextLine =
+      'GOAL CONTEXT: Use the Path of Exile 2 farming strategy, endgame mechanic goal, or utility setup we are already discussing in this chat. If this is a brand-new conversation with no goal context yet, ask me briefly what I am farming or optimizing for before filling the table.';
     const parts: string[] = [
       goalContextLine,
       '',
@@ -516,11 +559,6 @@ export function buildRarePresetAiPrompt(
       '   - `0.9–1.2` (Solid Value): dependable secondary bonus worth paying for.',
       '   - `0.5–0.8` (Useful Tie-Breakers): helpful extra stats that cleanly separate otherwise equal rolls.',
       `3. Category Synergy Focus: ${getFarmingSynergyHint(category, baseType)}`,
-      ...(isWaystone
-        ? [
-            '4. Anti-Brick `NOT` Filtering: You may return a pure `NOT`-only safety table (only `Mode = NOT` rows) OR combine `Mode = NOT` anti-brick exclusions with `Mult >= 0.5` rewarding farming mods.',
-          ]
-        : []),
       '',
       ...sharedModeAndOutputRules,
       '',
@@ -842,24 +880,55 @@ export function parseRarePresetTextImport(
   currentSelectedMods: SelectedModConfig[]
 ): RarePresetImportResult {
   const trimmed = rawText.trim();
-  const emptyResult = (format: RareDetectedFormat = 'empty'): RarePresetImportResult => {
+  const isWaystone = isWaystoneCategory(pool.category);
+  const summarizeSelections = (items: SelectedModConfig[]) => {
     let weightedCount = 0;
+    let bonusCount = 0;
+    let penaltyCount = 0;
     let reqCount = 0;
     let notCount = 0;
     let countModeCount = 0;
-    for (const sel of currentSelectedMods) {
+    let estimatedTradeStatCount = 0;
+    for (const sel of items) {
       const m = resolveModConstraintMode(sel).mode;
-      if (m === 'not') notCount += 1;
-      else if (m === 'req') reqCount += 1;
-      else if (m === 'count') countModeCount += 1;
-      else weightedCount += 1;
+      const mult = Number.isFinite(sel.multiplier) ? sel.multiplier : 0;
+      const hasWeight = isWaystone ? mult !== 0 : mult > 0;
+      if (m === 'not') {
+        notCount += 1;
+        estimatedTradeStatCount += 1;
+      } else if (m === 'req') {
+        reqCount += 1;
+        estimatedTradeStatCount += hasWeight ? 2 : 1;
+        if (mult > 0) bonusCount += 1;
+        else if (isWaystone && mult < 0) penaltyCount += 1;
+      } else if (m === 'count') {
+        countModeCount += 1;
+        estimatedTradeStatCount += hasWeight ? 2 : 1;
+        if (mult > 0) bonusCount += 1;
+        else if (isWaystone && mult < 0) penaltyCount += 1;
+      } else {
+        weightedCount += 1;
+        if (hasWeight) estimatedTradeStatCount += 1;
+        if (mult > 0) bonusCount += 1;
+        else if (isWaystone && mult < 0) penaltyCount += 1;
+      }
     }
     return {
-      nextSelectedMods: [...currentSelectedMods],
       weightedCount,
+      bonusCount,
+      penaltyCount,
       reqCount,
       notCount,
       countModeCount,
+      estimatedTradeStatCount,
+    };
+  };
+
+  const emptyResult = (format: RareDetectedFormat = 'empty'): RarePresetImportResult => {
+    const counts = summarizeSelections(currentSelectedMods);
+    return {
+      nextSelectedMods: [...currentSelectedMods],
+      ...counts,
       totalActiveCount: currentSelectedMods.length,
       clearedCount: 0,
       unchangedCount: currentSelectedMods.length,
@@ -1037,8 +1106,8 @@ export function parseRarePresetTextImport(
       }
     }
 
-    // Parse Mult cell
-    const parsedMult = parseImportMultCell(rawMult);
+    // Parse Mult cell (allow signed non-zero multipliers for Waystone)
+    const parsedMult = parseImportMultCell(rawMult, isWaystone);
     if (parsedMult.kind === 'invalid' && parsedMode.mode !== 'not') {
       warnings.push({
         lineNumber: row.lineNumber,
@@ -1048,6 +1117,9 @@ export function parseRarePresetTextImport(
       });
       continue;
     }
+
+    const isSignedActiveMult =
+      parsedMult.kind === 'positive' || (isWaystone && parsedMult.kind === 'negative');
 
     matchedRowCount += 1;
 
@@ -1068,7 +1140,7 @@ export function parseRarePresetTextImport(
     }
 
     if (parsedMode.mode === 'req') {
-      const multVal = parsedMult.kind === 'positive' ? parsedMult.value : 0;
+      const multVal = isSignedActiveMult ? parsedMult.value : 0;
       nextByModId.set(matchedEntry.mod.id, {
         modId: matchedEntry.mod.id,
         multiplier: multVal,
@@ -1085,7 +1157,7 @@ export function parseRarePresetTextImport(
     }
 
     // Standard weighted row
-    if (parsedMult.kind === 'positive') {
+    if (isSignedActiveMult) {
       nextByModId.set(matchedEntry.mod.id, {
         modId: matchedEntry.mod.id,
         multiplier: parsedMult.value,
@@ -1187,16 +1259,14 @@ export function parseRarePresetTextImport(
   }
 
   // Summary breakdown
-  let weightedCount = 0;
-  let reqCount = 0;
-  let notCount = 0;
-  let countModeCount = 0;
-  for (const sel of nextSelectedMods) {
-    const mode = resolveModConstraintMode(sel).mode;
-    if (mode === 'not') notCount += 1;
-    else if (mode === 'req') reqCount += 1;
-    else if (mode === 'count') countModeCount += 1;
-    else weightedCount += 1;
+  const counts = summarizeSelections(nextSelectedMods);
+  if (counts.estimatedTradeStatCount > POE2_TRADE_STAT_FILTER_BUDGET) {
+    warnings.push({
+      lineNumber: 0,
+      rawText: '',
+      reason: `Estimated ${counts.estimatedTradeStatCount} / ${POE2_TRADE_STAT_FILTER_BUDGET} PoE 2 Trade stat filters — PoE 2 Trade rejects queries exceeding ~35 stat filters. Trim low-impact mods to stay under budget.`,
+      severity: 'warning',
+    });
   }
 
   let clearedCount = 0;
@@ -1261,10 +1331,7 @@ export function parseRarePresetTextImport(
 
   return {
     nextSelectedMods,
-    weightedCount,
-    reqCount,
-    notCount,
-    countModeCount,
+    ...counts,
     totalActiveCount: nextSelectedMods.length,
     clearedCount,
     unchangedCount,
