@@ -34,6 +34,7 @@ import {
   isCategoryEligibleForMetaPreset,
   isWaystoneCategory,
 } from '../data/categories';
+import { normalizeSavedCustomConfig } from './customModeEngine';
 import { normalizeHolisticTarget } from './holisticEngine';
 import { normalizeCountGroupMins, resolveModConstraintMode } from './modConstraintMode';
 import { normalizeParetoSweepState } from './paretoSweepEngine';
@@ -315,12 +316,14 @@ export function normalizeSavedUniqueConfig(
               : 1.0;
           const direction: 'up' | 'down' = s.direction === 'down' ? 'down' : 'up';
           const reqVal = typeof s.reqValue === 'string' ? s.reqValue.trim() : '';
+          const excluded = Boolean(s.excluded);
           return {
             statLineId: s.statLineId,
             multiplier: safeMult,
             direction,
-            ...(s.required ? { required: true } : {}),
-            ...(s.required && reqVal !== '' ? { reqValue: reqVal } : {}),
+            ...(excluded ? { excluded: true } : {}),
+            ...(!excluded && s.required ? { required: true } : {}),
+            ...(!excluded && s.required && reqVal !== '' ? { reqValue: reqVal } : {}),
           };
         })
     : [];
@@ -331,6 +334,13 @@ export function normalizeSavedUniqueConfig(
     typeof raw.perfectionPct === 'number' && Number.isFinite(raw.perfectionPct)
       ? Math.max(0, Math.min(100, Math.round(raw.perfectionPct)))
       : 80;
+  const targetMatchedMods =
+    typeof raw.targetMatchedMods === 'number' &&
+    Number.isFinite(raw.targetMatchedMods) &&
+    raw.targetMatchedMods >= 1 &&
+    raw.targetMatchedMods <= 6
+      ? Math.round(raw.targetMatchedMods)
+      : undefined;
   const manualMinOverride =
     typeof raw.manualMinOverride === 'string' ? raw.manualMinOverride.trim() : '';
 
@@ -343,6 +353,7 @@ export function normalizeSavedUniqueConfig(
     ...(vaalMods.length > 0 ? { vaalMods } : {}),
     ...(Object.keys(vaalCountGroupMins).length > 0 ? { vaalCountGroupMins } : {}),
     perfectionPct,
+    ...(targetMatchedMods !== undefined ? { targetMatchedMods } : {}),
     ...(manualMinOverride !== '' ? { manualMinOverride } : {}),
     ...(raw.isMinCleared ? { isMinCleared: true } : {}),
   };
@@ -492,25 +503,46 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
   const cleanPareto = preset.paretoSweep ? normalizeParetoSweepState(preset.paretoSweep) : undefined;
   const cleanUnique = normalizeSavedUniqueConfig(preset.uniqueConfig);
   const cleanMeta = normalizeSavedMetaConfig(preset.metaConfig);
+  const cleanCustom = preset.customConfig
+    ? normalizeSavedCustomConfig(preset.customConfig)
+    : undefined;
 
   const isMeta = (preset.presetType === 'meta' || preset.itemMode === 'meta') && Boolean(cleanMeta);
   const isUnique = !isMeta && preset.itemMode === 'unique' && Boolean(cleanUnique);
-  const cleanPinned = isMeta ? undefined : normalizePinnedItem(preset.pinnedItem);
-  const keepPareto = !isMeta && !isUnique && cleanPareto?.enabled ? cleanPareto : undefined;
+  const isCustom =
+    !isMeta &&
+    !isUnique &&
+    (preset.presetType === 'custom' || preset.itemMode === 'custom') &&
+    Boolean(cleanCustom);
+  const cleanPinned = isMeta || isCustom ? undefined : normalizePinnedItem(preset.pinnedItem);
+  const keepPareto =
+    !isMeta && !isUnique && !isCustom && cleanPareto?.enabled ? cleanPareto : undefined;
 
-  const modeFields: Pick<SavedPreset, 'presetType' | 'itemMode' | 'uniqueConfig' | 'metaConfig'> =
-    isMeta
+  const modeFields: Pick<
+    SavedPreset,
+    'presetType' | 'itemMode' | 'uniqueConfig' | 'metaConfig' | 'customConfig'
+  > = isMeta
+    ? {
+        presetType: 'meta',
+        itemMode: 'meta',
+        metaConfig: cleanMeta,
+        uniqueConfig: undefined,
+        customConfig: undefined,
+      }
+    : isUnique
       ? {
-          presetType: 'meta',
-          itemMode: 'meta',
-          metaConfig: cleanMeta,
-          uniqueConfig: undefined,
+          presetType: 'unique',
+          itemMode: 'unique',
+          uniqueConfig: cleanUnique,
+          metaConfig: undefined,
+          customConfig: undefined,
         }
-      : isUnique
+      : isCustom
         ? {
-            presetType: 'unique',
-            itemMode: 'unique',
-            uniqueConfig: cleanUnique,
+            presetType: 'custom',
+            itemMode: 'custom',
+            customConfig: cleanCustom,
+            uniqueConfig: undefined,
             metaConfig: undefined,
           }
         : {
@@ -518,6 +550,7 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
             itemMode: undefined,
             uniqueConfig: undefined,
             metaConfig: undefined,
+            customConfig: undefined,
           };
 
   const {
@@ -526,7 +559,7 @@ function normalizeSavedPresetRecord(preset: SavedPreset, fallbackOrder: number):
     ...presetWithoutPinned
   } = preset;
 
-  const allowNegative = !isMeta && !isUnique && isWaystoneCategory(preset.categoryId);
+  const allowNegative = !isMeta && !isUnique && !isCustom && isWaystoneCategory(preset.categoryId);
   const cleanThreshold: ThresholdSettings = {
     ...DEFAULT_THRESHOLD_SETTINGS,
     ...(preset.threshold ?? {}),

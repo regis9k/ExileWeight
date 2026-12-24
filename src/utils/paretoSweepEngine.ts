@@ -276,7 +276,7 @@ export interface GlobalEnterGuardParams {
   shiftKey: boolean;
   repeat: boolean;
   hasOpenModal: boolean;
-  itemMode: 'rare' | 'unique' | 'meta';
+  itemMode: 'rare' | 'unique' | 'meta' | 'custom';
   activeTagName: string | null;
   activeIsContentEditable: boolean;
   activeIsFocusVisibleInteractive: boolean;

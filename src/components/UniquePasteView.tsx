@@ -528,22 +528,36 @@ export const UniquePasteView: React.FC<UniquePasteViewProps> = ({
                         {evaluation.matchesActiveSetup && (
                           <td className="py-2 px-2.5 text-right whitespace-nowrap">
                             <div className="flex items-center justify-end gap-1">
-                              {row.isChecked ? (
-                                <span className="font-mono text-[11px] text-[#c5c1b8] tabular-nums">
-                                  {formatCompactNum(row.multiplier)}×
-                                </span>
+                              {row.excluded ? (
+                                row.reqStatus === 'fail' ? (
+                                  <span className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold bg-[#ef4444]/20 border border-[#ef4444]/50 text-[#fca5a5]">
+                                    NOT ✕
+                                  </span>
+                                ) : (
+                                  <span className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold bg-[#10b981]/20 border border-[#10b981]/50 text-[#6ee7b7]">
+                                    NOT ✓
+                                  </span>
+                                )
                               ) : (
-                                <span className="text-[10px] text-[#6a6860]">Off</span>
-                              )}
-                              {row.reqStatus === 'pass' && (
-                                <span className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold bg-[#10b981]/20 border border-[#10b981]/50 text-[#6ee7b7]">
-                                  REQ ✓
-                                </span>
-                              )}
-                              {row.reqStatus === 'fail' && (
-                                <span className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold bg-[#ef4444]/20 border border-[#ef4444]/50 text-[#fca5a5]">
-                                  REQ ✕
-                                </span>
+                                <>
+                                  {row.isChecked ? (
+                                    <span className="font-mono text-[11px] text-[#c5c1b8] tabular-nums">
+                                      {formatCompactNum(row.multiplier)}×
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] text-[#6a6860]">Off</span>
+                                  )}
+                                  {row.reqStatus === 'pass' && (
+                                    <span className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold bg-[#10b981]/20 border border-[#10b981]/50 text-[#6ee7b7]">
+                                      REQ ✓
+                                    </span>
+                                  )}
+                                  {row.reqStatus === 'fail' && (
+                                    <span className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold bg-[#ef4444]/20 border border-[#ef4444]/50 text-[#fca5a5]">
+                                      REQ ✕
+                                    </span>
+                                  )}
+                                </>
                               )}
                             </div>
                           </td>

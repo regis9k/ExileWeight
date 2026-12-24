@@ -336,7 +336,51 @@ export interface BaseItemEntry {
   implicitsFull?: string[];
 }
 
-export type AppItemMode = 'rare' | 'unique' | 'meta';
+export type AppItemMode = 'rare' | 'unique' | 'meta' | 'custom';
+
+export type CustomFormulaMode = 'standard' | 'span';
+
+export type CustomTargetN = 1 | 2 | 3 | 4 | 5 | 6 | 'all';
+
+export type CustomModMode = 'weighted' | 'req' | 'not';
+
+export interface CustomModRow {
+  id: string;
+  enabled: boolean;
+  label: string;
+  tradeStatId?: string;
+  tradeStatType?: string;
+  min: number;
+  max: number;
+  rawMin?: string;
+  rawMax?: string;
+  multiplier: number;
+  rawMultiplier?: string;
+  mode: CustomModMode;
+  reqMin?: string;
+}
+
+export interface SavedCustomConfig {
+  categoryId: string; // '' = Any Category
+  itemNameOrBase: string;
+  formula: CustomFormulaMode;
+  targetN: CustomTargetN;
+  perfectionPct: number;
+  manualMinOverride?: string;
+  isMinCleared?: boolean;
+  rows: Array<{
+    id: string;
+    enabled: boolean;
+    label: string;
+    tradeStatId?: string;
+    tradeStatType?: string;
+    min: number;
+    max: number;
+    multiplier: number;
+    mode: CustomModMode;
+    reqMin?: string;
+  }>;
+}
 
 export type MetaPresetSection = 'pseudo' | 'base' | 'desecrated' | 'essence' | 'corrupted';
 
@@ -388,6 +432,10 @@ export interface UniqueStatLine {
   defaultDirection: UniqueRollDirection;
   /** True when the stat scales with item level (e.g. `Grants Skill: Level (1-20) Rend`) */
   ilvlScaled?: boolean;
+  /** Optional authoritative Trade Stat ID (e.g. from PoB2 `ModVeiled.lua` `tradeHashes`) */
+  preferredTradeStatId?: string;
+  /** True for single-value rollable mods in a Variable-Mod-Pool Unique (e.g. `+1% to all Maximum Elemental Resistances`) */
+  isPoolSingleValue?: boolean;
 }
 
 export interface UniqueItemRecord {
@@ -400,6 +448,10 @@ export interface UniqueItemRecord {
   sourceFile: string; // e.g. 'gloves.lua'
   variants: string[]; // Variant labels from "Variant:" lines (empty if single variant)
   defaultVariant: number; // 1-based "Current" variant if present, else latest/highest variant (1 when no variants)
+  /** True for variable-pool Uniques (e.g. Heart of the Well) that roll up to `maxRolledMods` from a large pool */
+  variableModPool?: boolean;
+  /** Maximum number of explicit modifiers that can roll simultaneously on a variable-pool Unique (e.g. 4) */
+  maxRolledMods?: number;
   lines: UniqueStatLine[]; // All parsed implicit & explicit lines (filterable by variant)
 }
 
@@ -409,6 +461,7 @@ export interface SelectedUniqueStatConfig {
   rawMultiplier?: string;
   direction: UniqueRollDirection;
   required?: boolean;
+  excluded?: boolean; // Supported for Variable-Mod-Pool Uniques (emits Trade `not` filter)
   reqValue?: string; // Optional numeric threshold string ('' = Any; min for 'up', max for 'down')
 }
 
@@ -422,6 +475,7 @@ export interface SavedUniqueConfig {
     multiplier: number;
     direction: UniqueRollDirection;
     required?: boolean;
+    excluded?: boolean;
     reqValue?: string;
   }>;
   vaalMods?: Array<{
@@ -433,6 +487,8 @@ export interface SavedUniqueConfig {
     reqMin?: string;
   }>;
   vaalCountGroupMins?: CountGroupMins;
+  /** Target matched mods (1..maxRolledMods) for Variable-Mod-Pool Uniques */
+  targetMatchedMods?: number;
   perfectionPct: number; // 0..100
   manualMinOverride?: string;
   isMinCleared?: boolean;
@@ -622,10 +678,11 @@ export interface SavedPreset {
   filters: QuickTradeFilters;
   holisticTarget?: HolisticTargetState;
   paretoSweep?: ParetoSweepState;
-  presetType?: 'rare' | 'unique' | 'meta';
+  presetType?: 'rare' | 'unique' | 'meta' | 'custom';
   itemMode?: AppItemMode;
   uniqueConfig?: SavedUniqueConfig;
   metaConfig?: SavedMetaPresetConfig;
+  customConfig?: SavedCustomConfig;
   pinnedItem?: PinnedEquippedItem;
   tradeUrl: string;
 }

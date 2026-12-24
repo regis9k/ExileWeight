@@ -49,9 +49,11 @@ import {
   resolveModTradeStat,
 } from './statMatcher';
 import { normalizeParetoSweepState } from './paretoSweepEngine';
+import { calculateCustomSummary } from './customModeEngine';
 import {
   TradeOverlayContext,
   appendTradeOverlayHash,
+  buildCustomTradeOverlayContext,
   buildRareTradeOverlayContext,
   buildUniqueTradeOverlayContext,
 } from './tradeOverlayContext';
@@ -63,6 +65,7 @@ import {
   buildTradePayload,
   buildTradeUrl,
   replaceTradeUrlLeague,
+  resolveModifiersCountStatId,
 } from './tradeUrlBuilder';
 import {
   ParsedPastedUniqueItem,
@@ -203,7 +206,12 @@ function round1(n: number): number {
 }
 
 export function isPresetPinnable(preset: SavedPreset): boolean {
-  return preset.presetType !== 'meta' && preset.itemMode !== 'meta';
+  return (
+    preset.presetType !== 'meta' &&
+    preset.itemMode !== 'meta' &&
+    preset.presetType !== 'custom' &&
+    preset.itemMode !== 'custom'
+  );
 }
 
 export function isUniqueSavedPreset(preset: SavedPreset): boolean {
@@ -483,6 +491,9 @@ export function evaluatePinnedItemAgainstPreset(
       perfectionPct: preset.uniqueConfig.perfectionPct,
       manualMinOverride: preset.uniqueConfig.manualMinOverride ?? '',
       isMinCleared: Boolean(preset.uniqueConfig.isMinCleared),
+      variableModPool: Boolean(savedUniqueRecord?.variableModPool),
+      maxRolledMods: savedUniqueRecord?.maxRolledMods,
+      targetMatchedMods: preset.uniqueConfig.targetMatchedMods,
     });
 
     const uniqueEval = evaluatePastedUnique({
@@ -898,6 +909,9 @@ export function buildUpgradePlus10TradeUrl(
       perfectionPct: preset.uniqueConfig.perfectionPct,
       manualMinOverride: preset.uniqueConfig.manualMinOverride ?? '',
       isMinCleared: Boolean(preset.uniqueConfig.isMinCleared),
+      variableModPool: Boolean(savedUnique?.variableModPool),
+      maxRolledMods: savedUnique?.maxRolledMods,
+      targetMatchedMods: preset.uniqueConfig.targetMatchedMods,
     });
 
     let upgradedWeightedMin: number | undefined = deltaCalc.tradeMin;
@@ -915,6 +929,8 @@ export function buildUpgradePlus10TradeUrl(
       uniqueName: savedUnique?.name ?? preset.uniqueConfig.uniqueName,
       baseType: savedUnique ? getActiveUniqueBaseType(savedUnique, variant) : preset.baseType,
       allowSignedWeights: true,
+      allowModifiersFilterOnUnique: Boolean(savedUnique?.variableModPool),
+      modifiersStatId: resolveModifiersCountStatId(statIndex),
       weightedFilters: deltaCalc.weightedFilters,
       requiredFilters: deltaCalc.requiredFilters,
       notFilters: deltaCalc.notFilters,
@@ -937,6 +953,7 @@ export function buildUpgradePlus10TradeUrl(
       uMin: deltaCalc.sMin,
       uMax: deltaCalc.sMax,
       weightedStatCount: deltaCalc.weightedStatCount,
+      variableModPool: deltaCalc.isVariableModPool,
     });
 
     return {
@@ -1199,6 +1216,16 @@ export function buildSavedPresetTradeOverlayContext(
   database: ModDatabase,
   options: Omit<UpgradePlus10TradeOptions, 'league' | 'categorySlugOverrides'> = {}
 ): TradeOverlayContext | null {
+  if ((preset.presetType === 'custom' || preset.itemMode === 'custom') && preset.customConfig) {
+    const summary = calculateCustomSummary(preset.customConfig);
+    return buildCustomTradeOverlayContext({
+      label: preset.name || preset.customConfig.itemNameOrBase || 'Custom Search',
+      useSpanBounds: summary.useSpanBounds,
+      sMin: summary.sMin,
+      sMax: summary.sMax,
+      weightedStatCount: summary.weightedActiveCount,
+    });
+  }
   if (!isPresetPinnable(preset)) return null;
   const customMods = options.customMods ?? [];
   const manualMappings = options.manualMappings ?? {};
@@ -1262,6 +1289,9 @@ export function buildSavedPresetTradeOverlayContext(
       perfectionPct: preset.uniqueConfig.perfectionPct,
       manualMinOverride: preset.uniqueConfig.manualMinOverride ?? '',
       isMinCleared: Boolean(preset.uniqueConfig.isMinCleared),
+      variableModPool: Boolean(savedUnique?.variableModPool),
+      maxRolledMods: savedUnique?.maxRolledMods,
+      targetMatchedMods: preset.uniqueConfig.targetMatchedMods,
     });
 
     return buildUniqueTradeOverlayContext({
@@ -1269,6 +1299,7 @@ export function buildSavedPresetTradeOverlayContext(
       uMin: deltaCalc.sMin,
       uMax: deltaCalc.sMax,
       weightedStatCount: deltaCalc.weightedStatCount,
+      variableModPool: deltaCalc.isVariableModPool,
     });
   }
 
@@ -1299,6 +1330,9 @@ export function resolveSavedPresetTradeUrl(
   database: ModDatabase,
   options: Omit<UpgradePlus10TradeOptions, 'league' | 'categorySlugOverrides'> = {}
 ): string {
+  if (!preset.tradeUrl || !preset.tradeUrl.trim()) {
+    return '';
+  }
   const baseUrl = replaceTradeUrlLeague(preset.tradeUrl, activeLeague);
   const overlayCtx = buildSavedPresetTradeOverlayContext(preset, database, options);
   return appendTradeOverlayHash(baseUrl, overlayCtx);

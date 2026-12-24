@@ -395,10 +395,19 @@ export type BuildTradeOverlayContextInput =
       uMin: number;
       uMax: number;
       weightedStatCount?: number;
+      variableModPool?: boolean;
+    }
+  | {
+      mode: 'custom';
+      label?: string | null;
+      useSpanBounds: boolean;
+      sMin: number;
+      sMax: number;
+      weightedStatCount?: number;
     };
 
 /**
- * Unified builder for both Rare/Craft and Unique `#ew=...` Trade overlay contexts.
+ * Unified builder for Rare/Craft, Unique (standard & Variable-Mod-Pool), and Custom `#ew=...` Trade overlay contexts.
  */
 export function buildTradeOverlayContext(
   input: BuildTradeOverlayContextInput
@@ -406,17 +415,23 @@ export function buildTradeOverlayContext(
   if (input.mode === 'unique') {
     return buildUniqueTradeOverlayContext(input);
   }
+  if (input.mode === 'custom') {
+    return buildCustomTradeOverlayContext(input);
+  }
   return buildRareTradeOverlayContext(input);
 }
 
 /**
  * Builds the canonical Unique `TradeOverlayContext` from theoretical roll min/max.
+ * For Variable-Mod-Pool Uniques (e.g. Heart of the Well), emits `m: 'r'` with `wMax = Top-N`
+ * so PoE 2 Trade overlay scores matched pool rolls against the Top-N ceiling.
  */
 export function buildUniqueTradeOverlayContext(params: {
   label?: string | null;
   uMin: number;
   uMax: number;
   weightedStatCount?: number;
+  variableModPool?: boolean;
 }): TradeOverlayContext | null {
   if (params.weightedStatCount !== undefined && params.weightedStatCount <= 0) {
     return null;
@@ -426,16 +441,72 @@ export function buildUniqueTradeOverlayContext(params: {
   }
   const uMin = round1(params.uMin);
   const uMax = round1(params.uMax);
+  const label = normalizeOverlayLabel(params.label);
+
+  if (params.variableModPool) {
+    if (uMax <= 0) return null;
+    return {
+      v: 1,
+      m: 'r',
+      ...(label ? { n: label } : {}),
+      wMax: uMax,
+      hw: 50,
+    };
+  }
+
   if (uMax <= 0 && uMax <= uMin) {
     return null;
   }
-  const label = normalizeOverlayLabel(params.label);
   return {
     v: 1,
     m: 'u',
     ...(label ? { n: label } : {}),
     uMin,
     uMax,
+    hw: 50,
+  };
+}
+
+/**
+ * Builds the canonical Custom mode `TradeOverlayContext`:
+ * - `useSpanBounds === true` (`Span + All`): emits `m: 'u'` with `uMin`/`uMax`.
+ * - Otherwise (`Standard` or `Top-N`): emits `m: 'r'` with `wMax`.
+ */
+export function buildCustomTradeOverlayContext(params: {
+  label?: string | null;
+  useSpanBounds: boolean;
+  sMin: number;
+  sMax: number;
+  weightedStatCount?: number;
+}): TradeOverlayContext | null {
+  if (params.weightedStatCount !== undefined && params.weightedStatCount <= 0) {
+    return null;
+  }
+  if (!Number.isFinite(params.sMin) || !Number.isFinite(params.sMax)) {
+    return null;
+  }
+  const label = normalizeOverlayLabel(params.label);
+  const sMin = round1(params.sMin);
+  const sMax = round1(params.sMax);
+
+  if (params.useSpanBounds) {
+    if (sMax <= 0 && sMax <= sMin) return null;
+    return {
+      v: 1,
+      m: 'u',
+      ...(label ? { n: label } : {}),
+      uMin: sMin,
+      uMax: sMax,
+      hw: 50,
+    };
+  }
+
+  if (sMax <= 0) return null;
+  return {
+    v: 1,
+    m: 'r',
+    ...(label ? { n: label } : {}),
+    wMax: sMax,
     hw: 50,
   };
 }

@@ -1,4 +1,5 @@
 import { POE2_CATEGORIES } from '../data/categories';
+import { createBundledHeartOfTheWellUnique } from '../data/heartOfTheWellData';
 import {
   BaseItemEntry,
   ItemCategoryMeta,
@@ -1081,13 +1082,128 @@ export function parsePob2UniquesLua(
 }
 
 /**
+ * Parses Path of Building PoE 2 `src/Data/ModVeiled.lua` (`UniqueHeart*` entries)
+ * into a complete Variable-Mod-Pool `UniqueItemRecord` for **Heart of the Well** (`Diamond`).
+ *
+ * - Extracts every `["UniqueHeart..."]` mod with its exact `(min-max)` range and official PoE 2 `tradeHashes`.
+ * - Merges duplicate-hash prefix/suffix pairs (e.g. Cooldown Recovery Rate `(2-18)%`, Skill Effect Duration `(3-15)%`)
+ *   into a single unified entry so zero duplicate Trade Stat IDs exist.
+ * - Preserves single-value pool mods (e.g. `+1% to all Maximum Elemental Resistances`, `Gain 1 Rage on Melee Hit`)
+ *   as rollable (`isFixed: false`, `isPoolSingleValue: true`) instead of relegating them to Fixed Stats.
+ */
+export function parsePob2HeartOfTheWellFromModVeiled(
+  modVeiledLuaText: string
+): UniqueItemRecord | null {
+  if (!modVeiledLuaText || typeof modVeiledLuaText !== 'string') return null;
+
+  const entryRe =
+    /\["(UniqueHeart[^"]+)"\]\s*=\s*\{\s*affix\s*=\s*"[^"]*",\s*"([^"]+)"[\s\S]*?tradeHashes\s*=\s*\{\s*\[(\d+)\]/g;
+  const byStatId = new Map<
+    string,
+    {
+      rawText: string;
+      normalizedTemplate: string;
+      min: number;
+      max: number;
+      isPoolSingleValue: boolean;
+      tradeStatId: string;
+    }
+  >();
+
+  let match: RegExpExecArray | null;
+  while ((match = entryRe.exec(modVeiledLuaText)) !== null) {
+    const rawText = match[2].replace(/\s+/g, ' ').trim();
+    const hash = match[3].trim();
+    if (!rawText || !hash) continue;
+    const tradeStatId = `explicit.stat_${hash}`;
+
+    const rangeMatch = rawText.match(/\((-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)\)/);
+    let min: number;
+    let max: number;
+    let isPoolSingleValue = false;
+    let normalizedTemplate: string;
+
+    if (rangeMatch) {
+      min = Math.min(Number(rangeMatch[1]), Number(rangeMatch[2]));
+      max = Math.max(Number(rangeMatch[1]), Number(rangeMatch[2]));
+      normalizedTemplate = rawText
+        .replace(/\((-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)\)/g, '#')
+        .replace(/\s+/g, ' ')
+        .trim();
+    } else {
+      const numMatch = rawText.match(/(?:^|[^\d])(-?\d+(?:\.\d+)?)/);
+      const val = numMatch ? Number(numMatch[1]) : 1;
+      min = Number.isFinite(val) ? val : 1;
+      max = min;
+      isPoolSingleValue = true;
+      normalizedTemplate = rawText
+        .replace(/\b-?\d+(?:\.\d+)?\b/g, '#')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    const existing = byStatId.get(tradeStatId);
+    if (existing) {
+      existing.min = Math.min(existing.min, min);
+      existing.max = Math.max(existing.max, max);
+      existing.isPoolSingleValue = existing.min === existing.max;
+      existing.rawText = existing.isPoolSingleValue
+        ? existing.normalizedTemplate.replace('#', String(existing.max))
+        : existing.normalizedTemplate.replace('#', `(${existing.min}-${existing.max})`);
+    } else {
+      byStatId.set(tradeStatId, {
+        rawText,
+        normalizedTemplate,
+        min,
+        max,
+        isPoolSingleValue,
+        tradeStatId,
+      });
+    }
+  }
+
+  if (byStatId.size === 0) return null;
+
+  const lines: UniqueStatLine[] = Array.from(byStatId.values()).map((item, idx) => ({
+    id: `exp::${idx}::${item.normalizedTemplate.toLowerCase()}`,
+    rawText: item.rawText,
+    normalizedTemplate: item.normalizedTemplate,
+    section: 'explicit',
+    isFixed: false,
+    isDualRange: false,
+    min: item.min,
+    max: item.max,
+    defaultDirection: 'up',
+    preferredTradeStatId: item.tradeStatId,
+    ...(item.isPoolSingleValue ? { isPoolSingleValue: true } : {}),
+  }));
+
+  return {
+    id: makeUniqueItemId('Heart of the Well', 'Diamond'),
+    name: 'Heart of the Well',
+    baseType: 'Diamond',
+    categoryId: 'jewel.standard',
+    categoryLabel: 'Jewel',
+    sourceFile: 'ModVeiled.lua',
+    variants: [],
+    defaultVariant: 1,
+    variableModPool: true,
+    maxRolledMods: 4,
+    lines,
+  };
+}
+
+/**
  * Parses multiple fetched PoB2 Unique `.lua` files and deduplicates by `UniqueItemRecord.id`,
  * returning a deterministically sorted array of PoE 2 Uniques.
+ * Always injects the complete variable-mod-pool **Heart of the Well** (`Diamond`) definition
+ * (parsed live from `ModVeiled.lua` when available, falling back to the verified bundled pool).
  */
 export function parseAllPob2UniquesFiles(
   files: Array<{ fileName: string; luaText: string }>,
   basesByCategory?: Record<string, BaseItemEntry[]>,
-  categories?: ItemCategoryMeta[]
+  categories?: ItemCategoryMeta[],
+  modVeiledLuaText?: string | null
 ): UniqueItemRecord[] {
   const baseTypeCategoryMap = buildBaseTypeCategoryMap(basesByCategory, categories);
   const byId = new Map<string, UniqueItemRecord>();
@@ -1102,6 +1218,13 @@ export function parseAllPob2UniquesFiles(
       }
     }
   }
+
+  // Always inject/upgrade Heart of the Well from live ModVeiled.lua (or verified bundled pool)
+  const heartFromLua = modVeiledLuaText
+    ? parsePob2HeartOfTheWellFromModVeiled(modVeiledLuaText)
+    : null;
+  const heartRecord = heartFromLua ?? createBundledHeartOfTheWellUnique();
+  byId.set(heartRecord.id, heartRecord);
 
   return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -1224,7 +1347,7 @@ export function getActiveUniqueLines(
       continue;
     }
 
-    if (line.isFixed || isForcedFixedUniqueLine(line.rawText)) {
+    if (!line.isPoolSingleValue && (line.isFixed || isForcedFixedUniqueLine(line.rawText))) {
       const formattedRaw = formatFixedUniqueLineDisplay(line.rawText);
       if (line.isFixed && formattedRaw === line.rawText && line.min === undefined && line.max === undefined) {
         fixedLines.push(line);
@@ -1415,6 +1538,18 @@ export function resolveUniqueStatTradeId(
         allSameTextCandidates: allCandidates,
       };
     }
+  }
+
+  // 1b. Authoritative preferred Trade Stat ID (e.g. PoB2 ModVeiled.lua tradeHashes on Heart of the Well)
+  if (statLine.preferredTradeStatId) {
+    const liveEntry = statIndex.byId.get(statLine.preferredTradeStatId);
+    return {
+      statId: statLine.preferredTradeStatId,
+      statText: liveEntry?.text ?? statLine.normalizedTemplate,
+      isManual: false,
+      source: 'trade_index',
+      allSameTextCandidates: allCandidates,
+    };
   }
 
   const signAgnostic = normalizeSignAgnosticText(statLine.normalizedTemplate);

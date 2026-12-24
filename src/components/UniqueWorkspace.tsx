@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Lock, Sparkles } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, ChevronDown, ChevronRight, Lock, Search, Sparkles, X } from 'lucide-react';
 import {
   ManualStatMappings,
   ModDefinition,
@@ -45,6 +45,7 @@ interface UniqueWorkspaceProps {
   onDirectionToggle: (statLineId: string) => void;
   onMultiplierChange: (statLineId: string, rawValue: string) => void;
   onToggleRequired: (statLineId: string) => void;
+  onToggleExcluded?: (statLineId: string) => void;
   onReqValueChange: (statLineId: string, rawValue: string) => void;
   onOpenUniqueStatMapper: (stat: UniqueStatLine) => void;
   onToggleVaalMod: (modId: string) => void;
@@ -54,6 +55,7 @@ interface UniqueWorkspaceProps {
   onOpenVaalMapper: (mod: ModDefinition) => void;
   onSetVmaxOverride: (modId: string, vMax: number) => void;
   onClearVmaxOverride: (modId: string) => void;
+  onCloneToCustom?: () => void;
 }
 
 export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
@@ -81,6 +83,7 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
   onDirectionToggle,
   onMultiplierChange,
   onToggleRequired,
+  onToggleExcluded,
   onReqValueChange,
   onOpenUniqueStatMapper,
   onToggleVaalMod,
@@ -90,12 +93,20 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
   onOpenVaalMapper,
   onSetVmaxOverride,
   onClearVmaxOverride,
+  onCloneToCustom,
 }) => {
   const [fixedExpanded, setFixedExpanded] = useState(false);
   const [vaalExpanded, setVaalExpanded] = useState(false);
+  const [poolFilterQuery, setPoolFilterQuery] = useState('');
+  const [selectedStripExpanded, setSelectedStripExpanded] = useState(true);
+
+  useEffect(() => {
+    setPoolFilterQuery('');
+  }, [selectedUnique?.id]);
 
   const featuredUniques = useMemo(() => {
     const preferredNames = [
+      'Heart of the Well',
       "Horror's Flight",
       'Ingenuity',
       "Ventor's Gamble",
@@ -103,7 +114,6 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
       'Astramentis',
       'Hand of Wisdom and Action',
       'Widowhail',
-      'Pillar of the Caged God',
     ];
     const picked: UniqueItemRecord[] = [];
     const seen = new Set<string>();
@@ -134,6 +144,36 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
     }
     return count;
   }, [vaalMods, selectedVaalMap]);
+
+  const isVariableModPool = Boolean(selectedUnique?.variableModPool);
+
+  const selectedPoolStats = useMemo(() => {
+    if (!isVariableModPool || selectedStatMap.size === 0) return [];
+    const out: UniqueStatLine[] = [];
+    for (const stat of [...rollableImplicits, ...rollableExplicits]) {
+      if (selectedStatMap.has(stat.id)) {
+        out.push(stat);
+      }
+    }
+    return out;
+  }, [isVariableModPool, rollableImplicits, rollableExplicits, selectedStatMap]);
+
+  const normalizedPoolQuery = poolFilterQuery.trim().toLowerCase();
+  const filteredRollableImplicits = useMemo(() => {
+    if (!isVariableModPool || !normalizedPoolQuery) return rollableImplicits;
+    return rollableImplicits.filter((s) =>
+      s.rawText.toLowerCase().includes(normalizedPoolQuery) ||
+      s.normalizedTemplate.toLowerCase().includes(normalizedPoolQuery)
+    );
+  }, [isVariableModPool, normalizedPoolQuery, rollableImplicits]);
+
+  const filteredRollableExplicits = useMemo(() => {
+    if (!isVariableModPool || !normalizedPoolQuery) return rollableExplicits;
+    return rollableExplicits.filter((s) =>
+      s.rawText.toLowerCase().includes(normalizedPoolQuery) ||
+      s.normalizedTemplate.toLowerCase().includes(normalizedPoolQuery)
+    );
+  }, [isVariableModPool, normalizedPoolQuery, rollableExplicits]);
 
   if (!selectedUnique) {
     return (
@@ -194,9 +234,55 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
             <span className="text-[11px] text-[#8f8c83] truncate" data-testid="unique-header-base-meta">
               · {activeBaseType || selectedUnique.baseType} · {activeCategoryLabel || selectedUnique.categoryLabel}
             </span>
+            {isVariableModPool && (
+              <span
+                data-testid="unique-variable-pool-badge"
+                className="px-1.5 py-0 rounded text-[10px] font-mono bg-[#182231] border border-[#2f4568] text-[#93c5fd]"
+                title={`Variable-Mod-Pool Unique: rolls up to ${selectedUnique.maxRolledMods ?? 4} explicit modifiers simultaneously from a ${rollableExplicits.length}-mod pool`}
+              >
+                Pool · up to {selectedUnique.maxRolledMods ?? 4} mods
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            {isVariableModPool && (
+              <div className="relative">
+                <Search className="w-3 h-3 text-[#7a7870] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={poolFilterQuery}
+                  onChange={(e) => setPoolFilterQuery(e.target.value)}
+                  placeholder={`Filter ${totalRollable} pool mods...`}
+                  data-testid="unique-pool-filter-input"
+                  aria-label="Filter Pool Mods"
+                  className="h-6 w-44 sm:w-52 pl-6 pr-5 rounded bg-[#0e0e13] border border-[#303040] text-[11px] text-[#ecebe6] placeholder:text-[#6b6962] focus:border-[#c89b3c] focus:outline-none"
+                />
+                {poolFilterQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setPoolFilterQuery('')}
+                    aria-label="Clear pool mod filter"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#7a7870] hover:text-[#ecebe6] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
+            {onCloneToCustom && (
+              <button
+                type="button"
+                data-testid="unique-to-custom-btn"
+                onClick={onCloneToCustom}
+                disabled={selectedStatMap.size === 0 && selectedVaalMap.size === 0}
+                title="Clone selected Unique stats into Custom Mode for free-form editing & weighting"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[#181f29] border border-[#324663] text-[#93c5fd] hover:bg-[#1f2938] hover:border-[#60a5fa] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                <ArrowRight className="w-3 h-3" />
+                <span>Custom</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="unique-select-all-btn"
@@ -218,6 +304,72 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
           </div>
         </div>
 
+        {/* Collapsible Selected Pool Mods Strip (Variable-Mod-Pool Uniques) */}
+        {isVariableModPool && selectedPoolStats.length > 0 && (
+          <div
+            data-testid="unique-selected-pool-strip"
+            className="border-b border-[#29241b] bg-[#161410]"
+          >
+            <button
+              type="button"
+              onClick={() => setSelectedStripExpanded((prev) => !prev)}
+              aria-expanded={selectedStripExpanded}
+              className="w-full px-3 py-1.5 flex items-center justify-between text-left hover:bg-[#1c1914] transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-[#f5d88e]">
+                {selectedStripExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#c89b3c]" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-[#c89b3c]" />
+                )}
+                <span>Selected Pool Mods ({selectedPoolStats.length})</span>
+              </span>
+              <span className="text-[10px] text-[#9c9484]">
+                Active picks stay pinned while filtering
+              </span>
+            </button>
+            {selectedStripExpanded && (
+              <div className="px-3 pb-2 flex flex-wrap gap-1.5">
+                {selectedPoolStats.map((stat) => {
+                  const cfg = selectedStatMap.get(stat.id);
+                  const w = perStatWeightById.get(stat.id);
+                  const isExcl = Boolean(cfg?.excluded);
+                  const isReq = Boolean(!isExcl && cfg?.required);
+                  return (
+                    <span
+                      key={stat.id}
+                      className={`inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded text-[11px] border ${
+                        isExcl
+                          ? 'bg-[#29141a] border-[#f43f5e]/55 text-[#fda4af]'
+                          : isReq
+                            ? 'bg-[#261f12] border-[#c89b3c]/70 text-[#f5e3b3]'
+                            : 'bg-[#1d1a14] border-[#3c3424] text-[#ece6d8]'
+                      }`}
+                    >
+                      <span className="truncate max-w-[260px]" title={stat.rawText}>
+                        {stat.rawText}
+                      </span>
+                      <span className="font-mono text-[10px] opacity-80">
+                        {isExcl
+                          ? 'NOT'
+                          : `${isReq ? 'REQ · ' : ''}×${cfg?.multiplier ?? 1}${w ? ` (w=${w.roundedWeight})` : ''}`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onToggleStat(stat.id)}
+                        aria-label={`Remove ${stat.rawText}`}
+                        className="p-0.5 rounded hover:bg-black/30 text-[#9c9484] hover:text-[#fca5a5] cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {totalRollable === 0 ? (
           <div className="px-3 py-5 text-center text-xs text-[#8f8c83]">
             This Unique has no variable roll ranges on the active variant — use{' '}
@@ -227,28 +379,30 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
         ) : (
           <div>
             {/* IMPLICIT ROLLS (only rendered when rollable implicits exist) */}
-            {rollableImplicits.length > 0 && (
+            {filteredRollableImplicits.length > 0 && (
               <div data-testid="unique-implicit-rolls-section">
                 <div className="px-3 py-1 bg-[#111117] border-b border-[#22222c] flex items-center justify-between">
                   <span className="text-[10.5px] font-mono font-semibold uppercase tracking-wider text-[#93c5fd]">
                     Implicit Rolls
                   </span>
                   <span className="text-[10px] font-mono text-[#7a7870]">
-                    {rollableImplicits.length}
+                    {filteredRollableImplicits.length}
                   </span>
                 </div>
                 <div>
-                  {rollableImplicits.map((stat) => (
+                  {filteredRollableImplicits.map((stat) => (
                     <UniqueStatRow
                       key={stat.id}
                       stat={stat}
                       selectedConfig={selectedStatMap.get(stat.id)}
                       resolvedTrade={resolvedStatByLineId.get(stat.id)}
                       computedWeight={perStatWeightById.get(stat.id)}
+                      isVariableModPool={isVariableModPool}
                       onToggle={onToggleStat}
                       onDirectionToggle={onDirectionToggle}
                       onMultiplierChange={onMultiplierChange}
                       onToggleRequired={onToggleRequired}
+                      onToggleExcluded={onToggleExcluded}
                       onReqValueChange={onReqValueChange}
                       onOpenMapper={onOpenUniqueStatMapper}
                     />
@@ -262,29 +416,39 @@ export const UniqueWorkspace: React.FC<UniqueWorkspaceProps> = ({
               <div data-testid="unique-explicit-rolls-section">
                 <div className="px-3 py-1 bg-[#111117] border-y first:border-t-0 border-[#22222c] flex items-center justify-between">
                   <span className="text-[10.5px] font-mono font-semibold uppercase tracking-wider text-[#e0b455]">
-                    Explicit Rolls
+                    {isVariableModPool ? 'Rollable Pool Mods' : 'Explicit Rolls'}
                   </span>
                   <span className="text-[10px] font-mono text-[#7a7870]">
-                    {rollableExplicits.length}
+                    {normalizedPoolQuery
+                      ? `${filteredRollableExplicits.length} / ${rollableExplicits.length}`
+                      : rollableExplicits.length}
                   </span>
                 </div>
-                <div>
-                  {rollableExplicits.map((stat) => (
-                    <UniqueStatRow
-                      key={stat.id}
-                      stat={stat}
-                      selectedConfig={selectedStatMap.get(stat.id)}
-                      resolvedTrade={resolvedStatByLineId.get(stat.id)}
-                      computedWeight={perStatWeightById.get(stat.id)}
-                      onToggle={onToggleStat}
-                      onDirectionToggle={onDirectionToggle}
-                      onMultiplierChange={onMultiplierChange}
-                      onToggleRequired={onToggleRequired}
-                      onReqValueChange={onReqValueChange}
-                      onOpenMapper={onOpenUniqueStatMapper}
-                    />
-                  ))}
-                </div>
+                {filteredRollableExplicits.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-xs text-[#8f8c83]">
+                    No pool mods match <span className="font-mono text-[#e0b455]">"{poolFilterQuery}"</span>.
+                  </div>
+                ) : (
+                  <div>
+                    {filteredRollableExplicits.map((stat) => (
+                      <UniqueStatRow
+                        key={stat.id}
+                        stat={stat}
+                        selectedConfig={selectedStatMap.get(stat.id)}
+                        resolvedTrade={resolvedStatByLineId.get(stat.id)}
+                        computedWeight={perStatWeightById.get(stat.id)}
+                        isVariableModPool={isVariableModPool}
+                        onToggle={onToggleStat}
+                        onDirectionToggle={onDirectionToggle}
+                        onMultiplierChange={onMultiplierChange}
+                        onToggleRequired={onToggleRequired}
+                        onToggleExcluded={onToggleExcluded}
+                        onReqValueChange={onReqValueChange}
+                        onOpenMapper={onOpenUniqueStatMapper}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

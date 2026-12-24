@@ -33,6 +33,13 @@ interface SavePresetModalProps {
     slotCount: number;
     defenseSummary: string;
   } | null;
+  customSummary?: {
+    subject: string;
+    rowCount: number;
+    mappedCount: number;
+    manualCount: number;
+    formulaLabel: string;
+  } | null;
   folders: PresetFolder[];
   category: ItemCategoryMeta;
   defenseSubtype: DefenseSubtype;
@@ -53,6 +60,7 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
   itemMode = 'rare',
   uniqueSummary = null,
   metaSummary = null,
+  customSummary = null,
   folders,
   category,
   defenseSubtype,
@@ -149,7 +157,9 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
         ? 'Update Preset with Current Setup'
         : itemMode === 'meta'
           ? 'Save Meta-Preset'
-          : 'Save Weighted Trade Preset';
+          : itemMode === 'custom'
+            ? 'Save Custom Weight Preset'
+            : 'Save Weighted Trade Preset';
 
   const submitLabel =
     mode === 'edit'
@@ -249,6 +259,31 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
                 {uniqueSummary.baseType} · {uniqueSummary.statCount}{' '}
                 {uniqueSummary.statCount === 1 ? 'stat' : 'stats'} · {uniqueSummary.perfectionPct}%
               </>
+            ) : mode === 'edit' &&
+              (targetPreset?.presetType === 'custom' || targetPreset?.itemMode === 'custom') &&
+              targetPreset.customConfig ? (
+              <>
+                <span className="px-1 py-0 mr-1.5 rounded text-[9.5px] font-mono font-bold uppercase bg-[#132238] border border-[#3b82f6]/60 text-[#93c5fd]">
+                  CUSTOM
+                </span>
+                <span className="text-[#93c5fd] font-medium">
+                  {targetPreset.customConfig.itemNameOrBase || 'Custom Sheet'}
+                </span>{' '}
+                · {targetPreset.customConfig.rows.length}{' '}
+                {targetPreset.customConfig.rows.length === 1 ? 'row' : 'rows'} ·{' '}
+                {targetPreset.customConfig.formula === 'span' ? 'Span' : 'Standard'}
+              </>
+            ) : mode !== 'edit' && itemMode === 'custom' && customSummary ? (
+              <>
+                <span className="px-1 py-0 mr-1.5 rounded text-[9.5px] font-mono font-bold uppercase bg-[#132238] border border-[#3b82f6]/60 text-[#93c5fd]">
+                  CUSTOM
+                </span>
+                <span className="text-[#93c5fd] font-medium">{customSummary.subject}</span> ·{' '}
+                {customSummary.rowCount} {customSummary.rowCount === 1 ? 'row' : 'rows'} (
+                {customSummary.mappedCount} DB
+                {customSummary.manualCount > 0 ? ` / ${customSummary.manualCount} manual` : ''}) ·{' '}
+                {customSummary.formulaLabel}
+              </>
             ) : (
               <>
                 {category.label}
@@ -279,9 +314,11 @@ export const SavePresetModal: React.FC<SavePresetModalProps> = ({
               placeholder={
                 itemMode === 'meta'
                   ? 'e.g. Build Pool · DEX/INT (24m)'
-                  : itemMode === 'unique' && uniqueSummary
-                    ? `e.g. ${uniqueSummary.uniqueName} (${uniqueSummary.perfectionPct}%+)`
-                    : `e.g. Endgame ${category.label} Search`
+                  : itemMode === 'custom'
+                    ? 'e.g. Custom · Heart of the Well (4m)'
+                    : itemMode === 'unique' && uniqueSummary
+                      ? `e.g. ${uniqueSummary.uniqueName} (${uniqueSummary.perfectionPct}%+)`
+                      : `e.g. Endgame ${category.label} Search`
               }
               className="w-full px-3 py-2 text-sm rounded bg-[#0c0c10] border border-[#2d2d39] text-[#ecebe6] placeholder:text-[#66645e] focus:border-[#c89b3c] focus:outline-none"
             />

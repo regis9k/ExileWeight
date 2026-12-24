@@ -1,4 +1,5 @@
 import { POE2_CATEGORIES } from './categories';
+import { HEART_OF_THE_WELL_TRADE_STATS } from './heartOfTheWellData';
 import { BaseItemEntry, ModDatabase, ModDefinition, TradeStatEntry } from '../types/poe2';
 import { parseAllPob2UniquesFiles } from '../utils/uniqueParser';
 
@@ -2886,14 +2887,6 @@ Implicits: 0
 +(-23--3)% to Chaos Resistance
 ]],
 [[
-Heart of the Well
-Diamond
-Limited to: 1
-Implicits: 0
-(8-15)% increased Critical Hit Chance
-(10-18)% increased Critical Damage Bonus
-]],
-[[
 Grand Spectrum
 Ruby
 Limited to: 3
@@ -2952,6 +2945,12 @@ export function createStarterDatabase(): ModDatabase {
     STARTER_BASES_BY_CATEGORY
   );
 
+  const existingTradeIds = new Set(STARTER_TRADE_STATS.map((s) => s.id));
+  const mergedTradeStats: TradeStatEntry[] = [
+    ...STARTER_TRADE_STATS,
+    ...HEART_OF_THE_WELL_TRADE_STATS.filter((s) => !existingTradeIds.has(s.id)),
+  ];
+
   return {
     version: 1,
     source: 'starter',
@@ -2973,7 +2972,7 @@ export function createStarterDatabase(): ModDatabase {
     },
     basesByCategory: STARTER_BASES_BY_CATEGORY,
     uniques: starterUniques,
-    tradeStats: STARTER_TRADE_STATS,
+    tradeStats: mergedTradeStats,
     emptyPrefixStatId: 'pseudo.pseudo_number_of_empty_prefix_mods',
     emptySuffixStatId: 'pseudo.pseudo_number_of_empty_suffix_mods',
   };

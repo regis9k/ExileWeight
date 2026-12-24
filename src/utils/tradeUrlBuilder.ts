@@ -85,10 +85,12 @@ export interface CountStatGroupInput {
 }
 
 export interface BuildTradePayloadInput {
-  category: ItemCategoryMeta;
+  category: ItemCategoryMeta | null;
   uniqueName?: string;
   baseType?: string;
   allowSignedWeights?: boolean;
+  /** When true, allows `# Modifiers` min/max filter to emit even on Unique queries (e.g. Heart of the Well) */
+  allowModifiersFilterOnUnique?: boolean;
   weightedFilters: WeightedFilterEntry[];
   requiredFilters?: RequiredFilterEntry[];
   notFilters?: NotFilterEntry[];
@@ -156,6 +158,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     uniqueName,
     baseType,
     allowSignedWeights = false,
+    allowModifiersFilterOnUnique = false,
     weightedFilters,
     requiredFilters = [],
     notFilters = [],
@@ -176,7 +179,9 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   const resolvedModifiersStatId =
     modifiersStatId ?? resolveModifiersCountStatId(tradeStatIndex);
 
-  const effectiveAllowSignedWeights = Boolean(allowSignedWeights || isWaystoneCategory(category));
+  const effectiveAllowSignedWeights = Boolean(
+    allowSignedWeights || (category ? isWaystoneCategory(category) : false)
+  );
 
   const cleanUniqueName = (uniqueName ?? '').trim();
   const isUniqueQuery = cleanUniqueName.length > 0;
@@ -268,7 +273,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   if (!isUniqueQuery && filters.openSuffix && emptySuffixStatId) {
     upsertAndFilter(emptySuffixStatId, 1);
   }
-  if (!isUniqueQuery && resolvedModifiersStatId) {
+  if ((!isUniqueQuery || allowModifiersFilterOnUnique) && resolvedModifiersStatId) {
     const safeModifiers = resolveSafeModifiersRange(
       filters.modifiersMin,
       filters.modifiersMax
@@ -361,9 +366,17 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
             },
           }
         : {
-            category: {
-              option: resolveTradeCategorySlug(category, tradeCategories, categorySlugOverrides),
-            },
+            ...(category
+              ? {
+                  category: {
+                    option: resolveTradeCategorySlug(
+                      category,
+                      tradeCategories,
+                      categorySlugOverrides
+                    ),
+                  },
+                }
+              : {}),
             ...(filters.rarity && filters.rarity !== 'any'
               ? {
                   rarity: {
@@ -412,7 +425,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   // - Wands, Staves, Quivers, Jewellery -> none
   const equipFilters: NonNullable<Poe2TradePayload['query']['filters']['equipment_filters']>['filters'] = {};
 
-  if (isAttackWeaponCategory(category)) {
+  if (category && isAttackWeaponCategory(category)) {
     const dps = parsePositiveLocaleDecimal(filters.minDps);
     const pdps = parsePositiveLocaleDecimal(filters.minPdps);
     const edps = parsePositiveLocaleDecimal(filters.minEdps);
@@ -420,7 +433,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     if (dps !== null) equipFilters.dps = { min: dps };
     if (pdps !== null) equipFilters.pdps = { min: pdps };
     if (edps !== null) equipFilters.edps = { min: edps };
-  } else if (isArmourDefenseCategory(category)) {
+  } else if (category && isArmourDefenseCategory(category)) {
     const ar = parsePositiveLocaleDecimal(filters.minArmour);
     const ev = parsePositiveLocaleDecimal(filters.minEvasion);
     const es = parsePositiveLocaleDecimal(filters.minEnergyShield);
@@ -432,7 +445,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
 
   // Apply Pareto Sweep band bounds on the active Holistic equipment field(s)
   const isEquipFieldValid = (field?: ParetoEquipField): field is ParetoEquipField => {
-    if (!field) return false;
+    if (!field || !category) return false;
     if (field === 'dps' || field === 'pdps' || field === 'edps') {
       return isAttackWeaponCategory(category);
     }
@@ -490,14 +503,14 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     }
   }
 
-  if (hasEquipmentSpiritFilter(category)) {
+  if (category && hasEquipmentSpiritFilter(category)) {
     const spirit = parsePositiveLocaleDecimal(filters.minSpirit);
     if (spirit !== null) {
       equipFilters.spirit = { min: spirit };
     }
   }
 
-  if (isSocketableCategory(category)) {
+  if (category && isSocketableCategory(category)) {
     const safeSockets = resolveSafeSocketRange(filters.minSockets, filters.maxSockets);
     if (safeSockets.min !== undefined || safeSockets.max !== undefined) {
       equipFilters.rune_sockets = {
@@ -514,7 +527,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   }
 
   // Requirements (Max) filters — strictly emitted via req_filters (skipped for categories without requirements like Jewels)
-  if (hasCategoryRequirements(category)) {
+  if (category && hasCategoryRequirements(category)) {
     const reqFilters: NonNullable<Poe2TradePayload['query']['filters']['req_filters']>['filters'] = {};
     const reqLvl = parsePositiveIntFilter(filters.maxReqLvl, 100);
     const reqStr = parsePositiveIntFilter(filters.maxReqStr);
@@ -542,7 +555,7 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
   }
 
   // Official PoE 2 Trade Waystone (`map_filters`) — strictly verified `/api/trade2/data/filters` keys
-  if (isWaystoneCategory(category)) {
+  if (category && isWaystoneCategory(category)) {
     const mapFilters: NonNullable<Poe2TradePayload['query']['filters']['map_filters']>['filters'] = {};
     const safeTier = resolveSafeWaystoneTierRange(
       filters.waystoneTierMin,
@@ -585,17 +598,17 @@ export function buildTradePayload(input: BuildTradePayloadInput): Poe2TradePaylo
     }
   } else if (filters.sort === 'price_asc') {
     sort = { price: 'asc' };
-  } else if (filters.sort === 'ar_desc' && isArmourDefenseCategory(category)) {
+  } else if (filters.sort === 'ar_desc' && category && isArmourDefenseCategory(category)) {
     sort = { ar: 'desc' };
-  } else if (filters.sort === 'ev_desc' && isArmourDefenseCategory(category)) {
+  } else if (filters.sort === 'ev_desc' && category && isArmourDefenseCategory(category)) {
     sort = { ev: 'desc' };
-  } else if (filters.sort === 'es_desc' && isArmourDefenseCategory(category)) {
+  } else if (filters.sort === 'es_desc' && category && isArmourDefenseCategory(category)) {
     sort = { es: 'desc' };
-  } else if (filters.sort === 'pdps_desc' && isAttackWeaponCategory(category)) {
+  } else if (filters.sort === 'pdps_desc' && category && isAttackWeaponCategory(category)) {
     sort = { pdps: 'desc' };
-  } else if (filters.sort === 'edps_desc' && isAttackWeaponCategory(category)) {
+  } else if (filters.sort === 'edps_desc' && category && isAttackWeaponCategory(category)) {
     sort = { edps: 'desc' };
-  } else if (filters.sort === 'dps_desc' && isAttackWeaponCategory(category)) {
+  } else if (filters.sort === 'dps_desc' && category && isAttackWeaponCategory(category)) {
     sort = { dps: 'desc' };
   } else {
     sort = hasWeightedFilters ? { 'statgroup.0': 'desc' } : { price: 'asc' };

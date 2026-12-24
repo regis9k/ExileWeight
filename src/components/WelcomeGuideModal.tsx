@@ -188,33 +188,32 @@ const GUIDE_TABS: GuideTabConfig[] = [
       {
         id: 'unique-mode',
         icon: <Crown className="w-4 h-4 text-[#fb923c]" />,
-        title: 'Unique Mode (Delta Normalization)',
+        title: 'Unique Mode & Variable-Pool Jewels',
         body: (
           <>
             Browse 400+ PoE 2 Uniques synced from PoB2 with variant switching, exact{' '}
             <span className="font-mono text-[#ecebe6]">0–100%</span> roll perfection,{' '}
-            <span className="font-mono text-[#e0b455]">↑ / ↓</span> roll direction for beneficial
-            low rolls, <span className="font-mono text-[#f5d07a]">REQ</span> bounds, and{' '}
-            <span className="text-[#ecebe6]">VAAL IMPLICITS</span>.
+            <span className="font-mono text-[#e0b455]">↑ / ↓</span> roll direction,{' '}
+            <span className="font-mono text-[#f5d07a]">REQ</span>/<span className="font-mono text-[#fda4af]">NOT</span>,{' '}
+            <span className="text-[#ecebe6]">VAAL IMPLICITS</span>, and full Variable-Mod-Pool
+            support (e.g. <span className="text-[#ecebe6]">Heart of the Well</span> 71-mod pool
+            with <span className="font-mono text-[#e0b455]">Top-N</span> cap).
           </>
         ),
       },
       {
         id: 'meta-preset',
         icon: <Layers className="w-4 h-4 text-[#a78bfa]" />,
-        title: 'Meta-Preset (Build Mod Pool)',
+        title: 'Meta-Preset & Custom Weight Mode',
         body: (
           <>
-            Define one build-wide pool scoped by{' '}
-            <span className="text-[#ecebe6]">Build Gear Scope</span>,{' '}
-            <span className="text-[#ecebe6]">Defense Base</span>,{' '}
-            <span className="text-[#ecebe6]">Auto-Holistic</span>,{' '}
-            <span className="font-mono text-[#e0b455]">Mult</span>, and{' '}
-            <span className="font-mono text-[#fda4af]">NOT</span> — 1-click{' '}
-            <span className="font-mono text-[#6ee7b7]">Apply</span> per slot. Use{' '}
+            Define build-wide <span className="text-[#ecebe6]">Meta-Preset</span> pools with{' '}
             <span className="font-mono text-[#ecebe6]">Export / Import</span> (Excel TSV &amp; AI
-            Prompt) in both <span className="text-[#ecebe6]">Meta-Preset</span> and{' '}
-            <span className="text-[#ecebe6]">Rare / Craft</span>.
+            Prompt), or switch to <span className="font-mono text-[#93c5fd]">Custom</span> mode to
+            mix indexed PoE 2 Trade stats (with custom <span className="font-mono text-[#ecebe6]">Min/Max</span>{' '}
+            &amp; <span className="font-mono text-[#e0b455]">Standard / Span</span> formulas) with
+            manual <span className="font-mono text-[#fbbf24]">Calc Only</span> rows — or clone any
+            setup via <span className="font-mono text-[#93c5fd]">→ Custom</span>.
           </>
         ),
       },

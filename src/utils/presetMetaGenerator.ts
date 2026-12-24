@@ -12,6 +12,7 @@ import {
   ItemCategoryMeta,
   ModDefinition,
   QuickTradeFilters,
+  SavedCustomConfig,
   SavedMetaPresetConfig,
   SelectedModConfig,
   SelectedUniqueStatConfig,
@@ -62,6 +63,8 @@ export interface GenerateDefaultPresetMetaInput {
   uniquePerfectionPct?: number;
   // Meta-Preset Mode inputs
   metaConfig?: SavedMetaPresetConfig | null;
+  // Custom Mode inputs
+  customConfig?: SavedCustomConfig | null;
   // Active Quick Trade Filters
   filters: QuickTradeFilters;
 }
@@ -702,6 +705,50 @@ function buildMetaPresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPres
   return { defaultName, defaultNote };
 }
 
+function buildCustomPresetMeta(input: GenerateDefaultPresetMetaInput): DefaultPresetMeta {
+  const cfg = input.customConfig;
+  if (!cfg) {
+    return {
+      defaultName: 'Custom Weights (0m)',
+      defaultNote: 'Custom weighted sum setup',
+    };
+  }
+
+  const activeRows = cfg.rows.filter((r) => r.enabled);
+  const mappedCount = activeRows.filter((r) => Boolean(r.tradeStatId?.trim())).length;
+  const manualCount = activeRows.length - mappedCount;
+  const catLabel = cfg.categoryId
+    ? POE2_CATEGORIES.find((c) => c.id === cfg.categoryId)?.label ?? cfg.categoryId
+    : '';
+  const nameSubject = cfg.itemNameOrBase.trim() || catLabel || 'Custom Sheet';
+  const pct = Math.max(0, Math.min(100, Math.round(cfg.perfectionPct)));
+  const suffix =
+    activeRows.length > 0
+      ? ` · ${pct}% (${activeRows.length}m)`
+      : ` (${cfg.rows.length}m)`;
+  const baseTitle = `Custom · ${nameSubject}`;
+  const maxBaseLen = Math.max(10, MAX_DEFAULT_PRESET_NAME_LENGTH - suffix.length);
+  const defaultName = `${truncateWithEllipsis(baseTitle, maxBaseLen)}${suffix}`;
+
+  const noteSegments: string[] = ['Custom'];
+  noteSegments.push(cfg.formula === 'span' ? 'Span (100/(Max-Min))' : 'Standard (100/Max)');
+  noteSegments.push(cfg.targetN === 'all' ? 'Top-All' : `Top-${cfg.targetN}`);
+  if (manualCount > 0) {
+    noteSegments.push(`${mappedCount} DB / ${manualCount} manual`);
+  }
+  const chips = activeRows.slice(0, 4).map((r) => shortenStatLabelForNote(r.label || 'Custom Mod'));
+  if (chips.length > 0) {
+    const extra = activeRows.length > chips.length ? ` +${activeRows.length - chips.length}` : '';
+    noteSegments.push(`Mods: ${chips.join(', ')}${extra}`);
+  }
+  noteSegments.push(...buildQuickFilterNoteSegments(input.filters, 'custom'));
+
+  return {
+    defaultName,
+    defaultNote: truncateWithEllipsis(noteSegments.join(' · '), MAX_DEFAULT_PRESET_NOTE_LENGTH),
+  };
+}
+
 /**
  * Pure helper generating a concise, ready-to-save `defaultName` (<= 48 chars) and
  * `defaultNote` (<= 280 chars) from the active ExileWeight editor state.
@@ -714,6 +761,9 @@ export function generateDefaultPresetMeta(
   }
   if (state.itemMode === 'unique') {
     return buildUniquePresetMeta(state);
+  }
+  if (state.itemMode === 'custom') {
+    return buildCustomPresetMeta(state);
   }
   return buildRarePresetMeta(state);
 }

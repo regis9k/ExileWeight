@@ -953,6 +953,7 @@ export async function fetchRepoeSkillDisplayNames(
 
 export interface Pob2UniquesFetchResult {
   files: Array<{ fileName: string; luaText: string }>;
+  modVeiledLuaText?: string | null;
   sourceLabel: string | null;
   branchUsed: string | null;
   filesFetched: number;
@@ -961,6 +962,7 @@ export interface Pob2UniquesFetchResult {
 }
 
 const POB2_UNIQUES_DIR_PATH = 'src/Data/Uniques';
+const POB2_MOD_VEILED_REL_PATH = 'src/Data/ModVeiled.lua';
 
 /**
  * Fetches PoE 2 Unique `.lua` definitions from `PathOfBuildingCommunity/PathOfBuilding-PoE2`:
@@ -1056,9 +1058,28 @@ export async function fetchPob2Uniques(
     }
   }
 
+  // Also fetch PoB2 `src/Data/ModVeiled.lua` (authoritative pool for Heart of the Well `UniqueHeart*` mods)
+  let modVeiledLuaText: string | null = null;
+  const veiledBranches = Array.from(new Set([branchUsed, ...POB2_ESSENCE_FALLBACK_BRANCHES]));
+  for (const branch of veiledBranches) {
+    try {
+      const veiledUrl = `https://raw.githubusercontent.com/${POB2_REPO_OWNER}/${POB2_REPO_NAME}/${branch}/${POB2_MOD_VEILED_REL_PATH}`;
+      const res = await fetchWithTimeout(withCacheBust(veiledUrl, bust), undefined, timeoutMs, fetchFn);
+      if (!res.ok) continue;
+      const text = await res.text();
+      if (text && text.includes('UniqueHeart')) {
+        modVeiledLuaText = text;
+        break;
+      }
+    } catch {
+      // Non-fatal; fallback to bundled Heart of the Well pool
+    }
+  }
+
   if (fetchedFiles.length === 0) {
     return {
       files: [],
+      modVeiledLuaText,
       sourceLabel: null,
       branchUsed,
       filesFetched: 0,
@@ -1069,6 +1090,7 @@ export async function fetchPob2Uniques(
 
   return {
     files: fetchedFiles,
+    modVeiledLuaText,
     sourceLabel: discoveredViaApi
       ? `PoB2 GitHub (${branchUsed}/src/Data/Uniques)`
       : `PoB2 Raw Fallback (${branchUsed}/src/Data/Uniques)`,

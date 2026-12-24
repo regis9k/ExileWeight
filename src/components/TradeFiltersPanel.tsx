@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -21,15 +22,19 @@ import {
   AppItemMode,
   CorruptedOption,
   CurrencyOption,
+  CustomFormulaMode,
+  CustomTargetN,
   DefenseSubtype,
   ItemCategoryMeta,
   ItemRarityOption,
   ListingStatusOption,
   Poe2TradePayload,
   QuickTradeFilters,
+  SavedCustomConfig,
   SortOption,
   ThresholdSettings,
 } from '../types/poe2';
+import { CustomSummaryResult } from '../utils/customModeEngine';
 import {
   EquipmentFilterField,
   getAvailableSortOptions,
@@ -61,12 +66,29 @@ interface TradeFiltersPanelProps {
   uniquePerfectionPct?: number;
   uniqueManualMinOverride?: string;
   uniqueIsMinCleared?: boolean;
+  uniqueMaxRolledMods?: number;
+  uniqueTargetMatchedMods?: number;
+  onUniqueTargetMatchedModsChange?: (n: number) => void;
   onUniquePerfectionChange?: (patch: {
     perfectionPct?: number;
     manualMinOverride?: string;
     isMinCleared?: boolean;
   }) => void;
-  category: ItemCategoryMeta;
+  customFormula?: CustomFormulaMode;
+  customTargetN?: CustomTargetN;
+  customPerfectionPct?: number;
+  customManualMinOverride?: string;
+  customIsMinCleared?: boolean;
+  customSummary?: CustomSummaryResult;
+  onCustomSettingsChange?: (
+    patch: Partial<
+      Pick<
+        SavedCustomConfig,
+        'formula' | 'targetN' | 'perfectionPct' | 'manualMinOverride' | 'isMinCleared'
+      >
+    >
+  ) => void;
+  category: ItemCategoryMeta | null;
   defenseSubtype: DefenseSubtype;
   holisticAutoFields?: Set<EquipmentFilterField>;
   weightedSumTierEstimate?: WeightedSumTierEstimate | null;
@@ -159,7 +181,17 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   uniquePerfectionPct = 80,
   uniqueManualMinOverride = '',
   uniqueIsMinCleared = false,
+  uniqueMaxRolledMods = 4,
+  uniqueTargetMatchedMods = 4,
+  onUniqueTargetMatchedModsChange,
   onUniquePerfectionChange,
+  customFormula = 'standard',
+  customTargetN = 4,
+  customPerfectionPct = 70,
+  customManualMinOverride = '',
+  customIsMinCleared = false,
+  customSummary,
+  onCustomSettingsChange,
   category,
   defenseSubtype,
   holisticAutoFields,
@@ -192,9 +224,17 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
   onAddCustomLeague,
 }) => {
   const isUniqueMode = itemMode === 'unique';
-  const affixCaps = getCategoryAffixCaps(category);
+  const isCustomMode = itemMode === 'custom';
+  const isVariablePoolUnique = isUniqueMode && Boolean(uniqueCalc?.isVariableModPool);
+  const affixCaps = category
+    ? getCategoryAffixCaps(category)
+    : { maxPrefixes: 3, maxSuffixes: 3, maxExplicitMods: 6 };
   const maxExplicitMods = affixCaps.maxExplicitMods;
   const targetNOptions = Array.from({ length: maxExplicitMods }, (_, idx) => idx + 1);
+  const uniqueTargetNOptions = Array.from(
+    { length: Math.max(1, Math.min(6, uniqueMaxRolledMods)) },
+    (_, idx) => idx + 1
+  );
   const [copiedJson, setCopiedJson] = useState(false);
   const [showJsonPreview, setShowJsonPreview] = useState(false);
   const [isAddingCustomLeague, setIsAddingCustomLeague] = useState(false);
@@ -240,7 +280,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
     filters.waystoneTierMin,
     filters.waystoneTierMax
   );
-  const isWaystone = isWaystoneCategory(category);
+  const isWaystone = !isCustomMode && category ? isWaystoneCategory(category) : false;
   const isNotOnlyQuery =
     weightedModCount === 0 && notModCount > 0 && requiredModCount === 0 && countModCount === 0;
 
@@ -304,8 +344,284 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
       data-testid="trade-filters-aside"
       className="space-y-1.5"
     >
-      {/* Weighted Sum Threshold Card (Rare) OR Waystone Score Card (Waystone) OR Unique Perfection Card (Unique) */}
-      {isUniqueMode ? (
+      {/* Weighted Sum Threshold Card (Custom / Unique / Waystone / Rare) */}
+      {isCustomMode ? (
+        <div
+          data-testid="custom-weighted-sum-card"
+          className="rounded-lg border border-[#2a3448] bg-[#131318] p-2 space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <h2 className="font-display text-[13px] font-semibold text-[#93c5fd] tracking-wide whitespace-nowrap shrink-0">
+              Custom Weighted Sum
+            </h2>
+            {renderStatBudgetBadge()}
+          </div>
+
+          {/* Formula Selector: Standard (100/Max) | Span (100/(Max-Min)) */}
+          <div>
+            <span className="block text-[10.5px] text-[#9c9990] mb-0.5">Weight Formula</span>
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]">
+              <button
+                type="button"
+                data-testid="custom-formula-standard"
+                aria-pressed={customFormula === 'standard'}
+                onClick={() =>
+                  onCustomSettingsChange?.({
+                    formula: 'standard',
+                    manualMinOverride: '',
+                    isMinCleared: false,
+                  })
+                }
+                title="Standard Rare/Pool formula: w = (100 × Mult) / Max"
+                className={`py-0.5 px-1 text-[10.5px] font-mono rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                  customFormula === 'standard'
+                    ? 'bg-[#c89b3c] text-[#0c0c0e] font-semibold'
+                    : 'text-[#a8a49a] hover:text-[#ecebe6] hover:bg-[#1c1c25]'
+                }`}
+              >
+                Standard (100/Max)
+              </button>
+              <button
+                type="button"
+                data-testid="custom-formula-span"
+                aria-pressed={customFormula === 'span'}
+                onClick={() =>
+                  onCustomSettingsChange?.({
+                    formula: 'span',
+                    manualMinOverride: '',
+                    isMinCleared: false,
+                  })
+                }
+                title="Span / Unique Delta formula: w = (100 × Mult) / (Max − Min)"
+                className={`py-0.5 px-1 text-[10.5px] font-mono rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                  customFormula === 'span'
+                    ? 'bg-[#c89b3c] text-[#0c0c0e] font-semibold'
+                    : 'text-[#a8a49a] hover:text-[#ecebe6] hover:bg-[#1c1c25]'
+                }`}
+              >
+                Span (100/Range)
+              </button>
+            </div>
+          </div>
+
+          {/* Target Matched Mods (N): 1 | 2 | 3 | 4 | 5 | 6 | All */}
+          <div>
+            <div className="flex items-center justify-between text-[10.5px] mb-0.5">
+              <span className="text-[#b7b4aa]">Target Matched Mods (N)</span>
+              {customSummary &&
+                customSummary.weightedActiveCount > 0 &&
+                customTargetN !== 'all' &&
+                customSummary.effectiveN < customTargetN && (
+                  <span className="text-[10px] font-mono text-[#c89b3c]">
+                    capped at {customSummary.effectiveN}
+                  </span>
+                )}
+            </div>
+            <div
+              data-testid="custom-target-n-grid"
+              className="grid grid-cols-7 gap-0.5 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]"
+            >
+              {([1, 2, 3, 4, 5, 6, 'all'] as CustomTargetN[]).map((opt) => {
+                const active = customTargetN === opt;
+                return (
+                  <button
+                    key={String(opt)}
+                    type="button"
+                    data-testid={`custom-target-n-${String(opt)}`}
+                    aria-pressed={active}
+                    onClick={() =>
+                      onCustomSettingsChange?.({
+                        targetN: opt,
+                        manualMinOverride: '',
+                        isMinCleared: false,
+                      })
+                    }
+                    className={`py-0.5 text-[11px] font-mono tabular-nums rounded transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#c89b3c] text-[#0c0c0e] font-semibold'
+                        : 'text-[#a8a49a] hover:text-[#ecebe6] hover:bg-[#1c1c25]'
+                    }`}
+                  >
+                    {opt === 'all' ? 'All' : opt}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Target Perfection % */}
+          <div>
+            <div className="flex items-center justify-between text-[11px] mb-0.5">
+              <label htmlFor="custom-perfection-pct-input" className="text-[#b7b4aa]">
+                Target Perfection %
+              </label>
+              <div className="flex items-center gap-1">
+                <input
+                  id="custom-perfection-pct-input"
+                  data-testid="custom-perfection-pct-input"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={customPerfectionPct}
+                  onChange={(e) => {
+                    const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    onCustomSettingsChange?.({
+                      perfectionPct: val,
+                      manualMinOverride: '',
+                      isMinCleared: false,
+                    });
+                  }}
+                  className="w-14 px-1.5 py-0.5 text-right text-xs font-mono tabular-nums rounded bg-[#0e0e13] border border-[#2d2d39] text-[#ecebe6] focus:border-[#c89b3c] focus:outline-none"
+                />
+                <span className="text-[11px] font-mono text-[#9c9990]">%</span>
+              </div>
+            </div>
+            <PerfectionSlider
+              value={customPerfectionPct}
+              onChange={(pct) =>
+                onCustomSettingsChange?.({
+                  perfectionPct: pct,
+                  manualMinOverride: '',
+                  isMinCleared: false,
+                })
+              }
+              ariaLabel="Custom perfection target slider"
+              testId="custom-perfection-slider"
+              title="Drag 0–100% to dial in your Custom Weighted Sum Min threshold"
+            />
+          </div>
+
+          {/* Score Readout + Min Threshold */}
+          <div className="pt-1.5 border-t border-[#22222c] space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[#9c9990]">
+              <span>
+                {customSummary?.useSpanBounds
+                  ? 'Roll Range'
+                  : `Top-${customSummary?.effectiveN || (customTargetN === 'all' ? 'All' : customTargetN)} Theoretical Max`}
+              </span>
+              <span
+                data-testid="custom-score-max-readout"
+                className="font-mono tabular-nums text-[#dcd9d0]"
+              >
+                {customSummary?.useSpanBounds
+                  ? `${customSummary.sMin.toFixed(0)} → ${customSummary.sMax.toFixed(0)} pts`
+                  : `${formatNumberCompact(customSummary?.topNMax ?? 0)} pts`}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="custom-manual-min-override"
+                className="text-[11px] text-[#b7b4aa] whitespace-nowrap"
+              >
+                Min Threshold
+              </label>
+              <div className="relative flex-1">
+                {(() => {
+                  const hasWeighted = (customSummary?.weightedActiveCount ?? 0) > 0;
+                  const displayVal =
+                    !hasWeighted || customIsMinCleared
+                      ? ''
+                      : customManualMinOverride !== ''
+                        ? customManualMinOverride
+                        : customPerfectionPct > 0 && customSummary
+                          ? String(customSummary.calculatedMin)
+                          : '';
+                  return (
+                    <>
+                      <input
+                        id="custom-manual-min-override"
+                        data-testid="custom-min-threshold-input"
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="No min (omitted)"
+                        value={displayVal}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val.trim() === '') {
+                            onCustomSettingsChange?.({
+                              manualMinOverride: '',
+                              isMinCleared: true,
+                            });
+                          } else {
+                            onCustomSettingsChange?.({
+                              manualMinOverride: val,
+                              isMinCleared: false,
+                            });
+                          }
+                        }}
+                        className="w-full pl-2 pr-6 py-1 h-7 text-right text-xs font-mono font-semibold tabular-nums rounded bg-[#0e0e13] border border-[#343444] text-[#e0b455] placeholder:text-[#66645e] placeholder:font-normal focus:border-[#c89b3c] focus:outline-none"
+                      />
+                      {displayVal !== '' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCustomSettingsChange?.({
+                              manualMinOverride: '',
+                              isMinCleared: true,
+                            })
+                          }
+                          aria-label="Clear custom minimum threshold"
+                          title="Clear Min (omits value.min from Trade payload)"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-[#85827a] hover:text-[#f87171] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-[#7a7870]">
+              <span className="truncate">
+                {(customSummary?.weightedActiveCount ?? 0) === 0
+                  ? 'Add or enable weighted rows to score'
+                  : customIsMinCleared
+                    ? 'Min omitted from Trade query'
+                    : customSummary?.isManualOverride
+                      ? 'Manual override'
+                      : customPerfectionPct <= 0
+                        ? 'Min omitted at 0%'
+                        : customSummary?.useSpanBounds
+                          ? `Exact ${customPerfectionPct}% span roll`
+                          : 'Auto from top N'}
+              </span>
+              {(customSummary?.weightedActiveCount ?? 0) > 0 &&
+                (customIsMinCleared || customSummary?.isManualOverride) &&
+                customPerfectionPct > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCustomSettingsChange?.({
+                        manualMinOverride: '',
+                        isMinCleared: false,
+                      })
+                    }
+                    className="text-[#c89b3c] hover:underline cursor-pointer shrink-0 ml-1"
+                  >
+                    Auto ({customSummary?.calculatedMin})
+                  </button>
+                )}
+            </div>
+
+            {(customSummary?.manualActiveCount ?? 0) > 0 && (
+              <div
+                data-testid="custom-manual-excluded-hint"
+                className="flex items-center gap-1.5 px-1.5 py-1 rounded bg-[#231b0e] border border-[#6e5220]/70 text-[10px] text-[#fbbf24]"
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {customSummary!.manualActiveCount} manual{' '}
+                  {customSummary!.manualActiveCount === 1 ? 'row' : 'rows'} excluded from Trade query
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : isUniqueMode ? (
         <div
           data-testid="unique-perfection-card"
           className="rounded-lg border border-[#3a2a1d] bg-[#131318] p-2 space-y-1.5"
@@ -317,14 +633,66 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             <div className="flex items-center gap-1.5 min-w-0">
               <span
                 data-testid="unique-perfection-header-counter"
-                className="text-[10px] font-mono tabular-nums text-[#9c9990] leading-tight truncate"
+                className="text-[10px] font-mono tabular-nums text-[#9c9990] leading-tight whitespace-nowrap"
                 title={headerCounterText}
               >
-                {headerCounterText}
+                {hasAnyConstraint
+                  ? [
+                      `${weightedModCount}w`,
+                      ...(requiredModCount > 0 ? [`${requiredModCount}r`] : []),
+                      ...(notModCount > 0 ? [`${notModCount}n`] : []),
+                    ].join('·')
+                  : `${mappedSelectedCount}m`}
               </span>
               {renderStatBudgetBadge()}
             </div>
           </div>
+
+          {/* Target Matched Mods (N) — Variable-Mod-Pool Uniques ONLY (e.g. Heart of the Well: 1..4) */}
+          {isVariablePoolUnique && (
+            <div>
+              <div className="flex items-center justify-between text-[10.5px] mb-0.5">
+                <span className="text-[#b7b4aa]">Target Matched Mods (N)</span>
+                {uniqueCalc &&
+                  uniqueCalc.weightedStatCount > 0 &&
+                  uniqueCalc.effectiveN < uniqueTargetMatchedMods && (
+                    <span className="text-[10px] font-mono text-[#c89b3c]">
+                      capped at {uniqueCalc.effectiveN}
+                    </span>
+                  )}
+              </div>
+              <div
+                data-testid="unique-target-n-grid"
+                className={`grid ${uniqueTargetNOptions.length <= 4 ? 'grid-cols-4' : 'grid-cols-6'} gap-1 p-0.5 rounded-md bg-[#0e0e13] border border-[#22222c]`}
+              >
+                {uniqueTargetNOptions.map((n) => {
+                  const active = uniqueTargetMatchedMods === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      data-testid={`unique-target-n-${n}`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        onUniqueTargetMatchedModsChange?.(n);
+                        onUniquePerfectionChange?.({
+                          manualMinOverride: '',
+                          isMinCleared: false,
+                        });
+                      }}
+                      className={`py-0.5 text-xs font-mono tabular-nums rounded transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#ea580c] text-[#0c0c0e] font-semibold'
+                          : 'text-[#a8a49a] hover:text-[#ecebe6] hover:bg-[#1c1c25]'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Target Perfection % Slider + Numeric Input */}
           <div>
@@ -371,17 +739,23 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
             </div>
           </div>
 
-          {/* Roll Range + Min Threshold */}
+          {/* Roll Range / Top-N Max + Min Threshold */}
           <div className="pt-1.5 border-t border-[#22222c] space-y-1">
             <div className="flex items-center justify-between text-[11px] text-[#9c9990]">
-              <span>Roll Range</span>
+              <span>
+                {isVariablePoolUnique
+                  ? `Top-${uniqueCalc?.effectiveN || uniqueTargetMatchedMods} Theoretical Max`
+                  : 'Roll Range'}
+              </span>
               <span
                 data-testid="unique-roll-range-readout"
                 className="font-mono tabular-nums text-[#dcd9d0]"
               >
-                {uniqueCalc && uniqueCalc.weightedStatCount > 0
-                  ? `${uniqueCalc.sMin.toFixed(0)} → ${uniqueCalc.sMax.toFixed(0)} pts`
-                  : '0 → 0 pts'}
+                {isVariablePoolUnique
+                  ? `${formatNumberCompact(uniqueCalc?.topNMax ?? 0)} pts`
+                  : uniqueCalc && uniqueCalc.weightedStatCount > 0
+                    ? `${uniqueCalc.sMin.toFixed(0)} → ${uniqueCalc.sMax.toFixed(0)} pts`
+                    : '0 → 0 pts'}
               </span>
             </div>
 
@@ -460,7 +834,9 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
                       ? 'Manual override'
                       : uniquePerfectionPct <= 0
                         ? 'No min (sorted at 0%)'
-                        : `Exact ${uniquePerfectionPct}% delta roll`}
+                        : isVariablePoolUnique
+                          ? 'Auto from top N'
+                          : `Exact ${uniquePerfectionPct}% delta roll`}
               </span>
               {(uniqueCalc?.weightedStatCount ?? 0) > 0 &&
                 (uniqueIsMinCleared || uniqueCalc?.isManualOverride) &&
@@ -727,7 +1103,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
               <span
                 className="text-[10.5px] font-mono text-[#c89b3c]"
                 title={
-                  maxExplicitMods < 6
+                  maxExplicitMods < 6 && category
                     ? `Capped at ${thresholdCalc.effectiveN} (${affixCaps.maxPrefixes} Pre + ${affixCaps.maxSuffixes} Suf max for ${category.label})`
                     : `Capped at ${thresholdCalc.effectiveN} based on selected weighted mods & prefix/suffix limits`
                 }
@@ -1173,7 +1549,64 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </div>
         </div>
 
-        {/* Open Affix | Modifiers (Min / Max) — Compact 2-column row with zero extra vertical height (Rare / Craft mode only) */}
+        {/* Variable-Mod-Pool Unique Modifiers (Min / Max) — compact 1-line row */}
+        {isVariablePoolUnique && (
+          <div className="flex items-center justify-between gap-2" data-testid="unique-modifiers-row">
+            <label
+              htmlFor="modifiers-min-input"
+              title={
+                !hasModifiersStat
+                  ? 'Import Trade stats with # Modifiers pseudo stat ID to enable'
+                  : modifiersRange.hasConflict
+                    ? 'Min Modifiers exceeds Max Modifiers — impossible Max is omitted from Trade payload'
+                    : 'Total explicit modifiers (# Modifiers, e.g. 4 for 4-mod Heart of the Well)'
+              }
+              className="text-[11px] text-[#b7b4aa] whitespace-nowrap"
+            >
+              Modifiers
+              {modifiersRange.hasConflict && (
+                <span
+                  data-testid="modifiers-conflict-hint"
+                  className="ml-1 text-[9px] font-mono text-[#fbbf24]"
+                >
+                  Min&gt;Max
+                </span>
+              )}
+            </label>
+            <div className="grid grid-cols-2 gap-1 w-32">
+              <input
+                id="modifiers-min-input"
+                data-testid="modifiers-min-input"
+                aria-label="Min Modifiers"
+                type="number"
+                min="0"
+                max="12"
+                step="1"
+                placeholder="Min"
+                disabled={!hasModifiersStat}
+                value={filters.modifiersMin ?? ''}
+                onChange={(e) => onFiltersChange({ modifiersMin: e.target.value })}
+                className={`${COMPACT_SOCKET_INPUT} ${!hasModifiersStat ? 'opacity-50' : ''}`}
+              />
+              <input
+                id="modifiers-max-input"
+                data-testid="modifiers-max-input"
+                aria-label="Max Modifiers"
+                type="number"
+                min="0"
+                max="12"
+                step="1"
+                placeholder="Max"
+                disabled={!hasModifiersStat}
+                value={filters.modifiersMax ?? ''}
+                onChange={(e) => onFiltersChange({ modifiersMax: e.target.value })}
+                className={`${modifiersRange.hasConflict ? COMPACT_SOCKET_CONFLICT_INPUT : COMPACT_SOCKET_INPUT} ${!hasModifiersStat ? 'opacity-50' : ''}`}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Open Affix | Modifiers (Min / Max) — Compact 2-column row with zero extra vertical height (Rare / Craft & Custom modes) */}
         {!isUniqueMode && (
           <div className="grid grid-cols-2 gap-1.5" data-testid="open-affix-modifiers-row">
             <div>
@@ -1492,8 +1925,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           </div>
         )}
 
-        {/* Requirements (Max) — Compact single 4-column row (hidden for requirement-free categories such as Jewels) */}
-        {hasCategoryRequirements(category) && (
+        {/* Requirements (Max) — Compact single 4-column row (hidden for requirement-free categories such as Jewels, or in Custom mode to keep 1080p zero-scrollbar) */}
+        {!isCustomMode && category && hasCategoryRequirements(category) && (
         <div className="pt-1.5 border-t border-[#22222c] space-y-1">
           <span className="block text-[11.5px] font-medium text-[#e5d8b8]">
             Requirements (Max)
@@ -1577,8 +2010,8 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
         </div>
         )}
 
-        {/* Weapon DPS Filters (automatically rendered ONLY for Attack Weapons; hidden for Wands, Staves, Sceptres) */}
-        {isAttackWeaponCategory(category) && (
+        {/* Weapon DPS Filters (automatically rendered ONLY for Attack Weapons; hidden for Wands, Staves, Sceptres, and Custom mode) */}
+        {!isCustomMode && category && isAttackWeaponCategory(category) && (
           <div className="pt-1.5 border-t border-[#22222c] space-y-1">
             <span className="block text-[11.5px] font-medium text-[#e5d8b8]">
               Weapon DPS ({category.label})
@@ -1698,7 +2131,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
         )}
 
         {/* Sceptre Equipment Filters (Min Spirit + Sockets Min/Max) */}
-        {!isArmourDefenseCategory(category) && hasEquipmentSpiritFilter(category) && (
+        {!isCustomMode && category && !isArmourDefenseCategory(category) && hasEquipmentSpiritFilter(category) && (
           <div className="pt-1.5 border-t border-[#22222c] space-y-1">
             <span className="block text-[11.5px] font-medium text-[#e5d8b8]">
               Equipment Filters ({category.label})
@@ -1778,7 +2211,9 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
         )}
 
         {/* Caster Weapons (Wands & Staves) Equipment Filters (Sockets Min/Max) */}
-        {isSocketableCategory(category) &&
+        {!isCustomMode &&
+          category &&
+          isSocketableCategory(category) &&
           !isAttackWeaponCategory(category) &&
           !isArmourDefenseCategory(category) &&
           !hasEquipmentSpiritFilter(category) && (
@@ -1847,7 +2282,7 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
           )}
 
         {/* Armour & Equipment Filters (compact 3-column grid: 2 rows, Sockets Min/Max spans cols 2-3) */}
-        {isArmourDefenseCategory(category) && (
+        {!isCustomMode && category && isArmourDefenseCategory(category) && (
           <div className="pt-1.5 border-t border-[#22222c] space-y-1">
             <span className="block text-[11.5px] font-medium text-[#e5d8b8]">
               Armour &amp; Equipment ({category.label})
@@ -1982,7 +2417,10 @@ export const TradeFiltersPanel: React.FC<TradeFiltersPanelProps> = ({
         <div className="pt-1.5 border-t border-[#22222c]">
           <span className="block text-[11px] text-[#b7b4aa] mb-0.5">Sort Order</span>
           {(() => {
-            const sortOptions = getAvailableSortOptions(category.id, defenseSubtype);
+            const sortOptions: SortOption[] =
+              isCustomMode || !category
+                ? ['weight_desc', 'price_asc']
+                : getAvailableSortOptions(category.id, defenseSubtype);
             const useCompactLabels = sortOptions.length > 2;
             return (
               <div

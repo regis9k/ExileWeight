@@ -62,7 +62,7 @@ function makeMod(overrides: Partial<ModDefinition> & { id: string; text: string 
 }
 
 test('v1.046: APP_VERSION is 1.046 and sign-aware Waystone weight math works for positive, negative-roll, and zero-fallback mods', () => {
-  assert.equal(APP_VERSION, '1.046');
+  assert.equal(APP_VERSION, '1.047');
 
   // 1. Positive roll span (e.g. 5..24% Monster Crit / Monster Speed) with negative Mult = -1.5 -> w = -6.25
   assert.equal(computeWaystoneRefRoll(5, 24), 24);

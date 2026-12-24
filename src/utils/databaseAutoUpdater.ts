@@ -527,6 +527,7 @@ export async function runFullDatabaseAutoFetch(
           }
         : null,
       pob2UniquesFiles: pob2UniquesResult.files,
+      pob2ModVeiledLuaText: pob2UniquesResult.modVeiledLuaText,
       pob2UniquesMeta: {
         sourceLabel: pob2UniquesResult.sourceLabel,
         branchUsed: pob2UniquesResult.branchUsed,
@@ -716,7 +717,8 @@ function mergeNonRepoeUpdatesOntoExistingDb(params: {
     const parsedUniques = parseAllPob2UniquesFiles(
       pob2UniquesResult.files,
       existingDb.basesByCategory,
-      updatedCategories
+      updatedCategories,
+      pob2UniquesResult.modVeiledLuaText
     );
     if (parsedUniques.length > 0) {
       updatedUniques = parsedUniques;

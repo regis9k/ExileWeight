@@ -588,6 +588,10 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
     const hasNote = Boolean(preset.note?.trim());
     const isMetaPreset =
       (preset.presetType === 'meta' || preset.itemMode === 'meta') && Boolean(preset.metaConfig);
+    const isCustomPreset =
+      !isMetaPreset &&
+      (preset.presetType === 'custom' || preset.itemMode === 'custom') &&
+      Boolean(preset.customConfig);
     const metaDefSummary =
       isMetaPreset && preset.metaConfig
         ? formatDefenseBasesSummary(preset.metaConfig.defenseBases, '/')
@@ -600,7 +604,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
     const isActive = activePresetId === preset.id;
     const tradeUrl =
       presetTradeUrlById?.get(preset.id) ??
-      replaceTradeUrlLeague(preset.tradeUrl, activeLeague);
+      (preset.tradeUrl ? replaceTradeUrlLeague(preset.tradeUrl, activeLeague) : '');
 
     if (viewMode === 'compact') {
       return (
@@ -637,7 +641,11 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
           }}
           aria-label={isMetaPreset ? `Edit meta-preset ${preset.name}` : `Load preset ${preset.name}`}
           className={`relative group/preset flex items-center gap-1.5 min-w-0 rounded-md border px-2 py-1.5 transition-colors cursor-pointer select-none ${
-            isMetaPreset ? 'border-l-2 border-l-[#8b5cf6]' : ''
+            isMetaPreset
+              ? 'border-l-2 border-l-[#8b5cf6]'
+              : isCustomPreset
+                ? 'border-l-2 border-l-[#3b82f6]'
+                : ''
           } ${
             isActive
               ? 'border-[#c89b3c]/75 bg-[#1a1814]'
@@ -664,6 +672,13 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
               data-testid={`preset-meta-dot-${preset.id}`}
               aria-hidden="true"
               className="w-1.5 h-1.5 rounded-full bg-[#a78bfa] shrink-0"
+            />
+          )}
+          {isCustomPreset && (
+            <span
+              data-testid={`preset-custom-dot-${preset.id}`}
+              aria-hidden="true"
+              className="w-1.5 h-1.5 rounded-full bg-[#60a5fa] shrink-0"
             />
           )}
 
@@ -746,7 +761,7 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             >
               <Zap className="w-3 h-3" />
             </button>
-          ) : (
+          ) : tradeUrl ? (
             <a
               href={tradeUrl}
               target="_blank"
@@ -759,6 +774,13 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             >
               <ExternalLink className="w-3 h-3" />
             </a>
+          ) : (
+            <span
+              title="Calculator-only Custom preset (no Database Trade stat linked)"
+              className="p-0.5 text-[#4e4c47] shrink-0"
+            >
+              <ExternalLink className="w-3 h-3 opacity-35" />
+            </span>
           )}
         </div>
       );
@@ -815,6 +837,13 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
                   >
                     META
                   </span>
+                ) : isCustomPreset ? (
+                  <span
+                    data-testid={`preset-custom-badge-${preset.id}`}
+                    className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#132238] border border-[#3b82f6]/60 text-[#93c5fd] shrink-0"
+                  >
+                    CUSTOM
+                  </span>
                 ) : preset.itemMode === 'unique' && preset.uniqueConfig ? (
                   <span
                     data-testid={`preset-unique-badge-${preset.id}`}
@@ -851,6 +880,23 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
                   {preset.metaConfig.gearScopeCategories.length}{' '}
                   {preset.metaConfig.gearScopeCategories.length === 1 ? 'slot' : 'slots'} ·{' '}
                   {metaDefSummary}
+                </div>
+              ) : isCustomPreset && preset.customConfig ? (
+                <div
+                  className="text-[10.5px] text-[#8ca8cf] truncate mt-0.5"
+                  title={
+                    !hasNote
+                      ? `${preset.customConfig.itemNameOrBase || (preset.customConfig.categoryId ? getCategoryLabel(preset.customConfig.categoryId) : 'Any Category')} · ${preset.customConfig.rows.length} ${preset.customConfig.rows.length === 1 ? 'row' : 'rows'} · ${preset.customConfig.formula === 'span' ? 'Span' : 'Standard'}`
+                      : undefined
+                  }
+                >
+                  {preset.customConfig.itemNameOrBase ||
+                    (preset.customConfig.categoryId
+                      ? getCategoryLabel(preset.customConfig.categoryId)
+                      : 'Any Category')}{' '}
+                  · {preset.customConfig.rows.length}{' '}
+                  {preset.customConfig.rows.length === 1 ? 'row' : 'rows'} ·{' '}
+                  {preset.customConfig.formula === 'span' ? 'Span' : 'Standard'}
                 </div>
               ) : preset.itemMode === 'unique' && preset.uniqueConfig ? (
                 <div
@@ -1015,17 +1061,27 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
               <span>Load</span>
             </button>
 
-            <a
-              href={tradeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`Open Trade for preset ${preset.name}`}
-              title={`Open in PoE 2 Trade (${activeLeague})`}
-              className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#c89b3c]/15 border border-[#c89b3c]/40 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors whitespace-nowrap"
-            >
-              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-              <span>Open Trade</span>
-            </a>
+            {tradeUrl ? (
+              <a
+                href={tradeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Open Trade for preset ${preset.name}`}
+                title={`Open in PoE 2 Trade (${activeLeague})`}
+                className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#c89b3c]/15 border border-[#c89b3c]/40 text-[#e5d8b8] hover:bg-[#c89b3c] hover:text-[#0c0c0e] transition-colors whitespace-nowrap"
+              >
+                <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                <span>Open Trade</span>
+              </a>
+            ) : (
+              <span
+                title="Calculator-only Custom preset (no Database Trade stat linked)"
+                className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10.5px] font-medium bg-[#181820] border border-[#2a2a36] text-[#6d6a63] whitespace-nowrap cursor-not-allowed"
+              >
+                <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-50" />
+                <span>Calc Only</span>
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -1649,17 +1705,24 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
             const isMeta =
               (hoveredPreset.presetType === 'meta' || hoveredPreset.itemMode === 'meta') &&
               Boolean(hoveredPreset.metaConfig);
+            const isCustom =
+              !isMeta &&
+              (hoveredPreset.presetType === 'custom' || hoveredPreset.itemMode === 'custom') &&
+              Boolean(hoveredPreset.customConfig);
             const isUnique =
               !isMeta &&
+              !isCustom &&
               hoveredPreset.itemMode === 'unique' &&
               Boolean(hoveredPreset.uniqueConfig);
             const cleanNote = hoveredPreset.note?.trim() ?? '';
-            const ev = !isMeta ? pinnedEvaluationsByPresetId?.get(hoveredPreset.id) : undefined;
+            const ev = !isMeta && !isCustom ? pinnedEvaluationsByPresetId?.get(hoveredPreset.id) : undefined;
             const summaryLine = isMeta && hoveredPreset.metaConfig
               ? `${hoveredPreset.metaConfig.selectedMods.length} ${hoveredPreset.metaConfig.selectedMods.length === 1 ? 'mod' : 'mods'} · ${hoveredPreset.metaConfig.gearScopeCategories.length} ${hoveredPreset.metaConfig.gearScopeCategories.length === 1 ? 'slot' : 'slots'} · ${formatDefenseBasesSummary(hoveredPreset.metaConfig.defenseBases, '/')}`
-              : isUnique && hoveredPreset.uniqueConfig
-                ? `${hoveredPreset.uniqueConfig.uniqueName} (${hoveredPreset.uniqueConfig.baseType}) · ${hoveredPreset.uniqueConfig.selectedStats.length} ${hoveredPreset.uniqueConfig.selectedStats.length === 1 ? 'stat' : 'stats'} · ${hoveredPreset.uniqueConfig.perfectionPct}%`
-                : `${getCategoryLabel(hoveredPreset.categoryId)}${hoveredPreset.baseType?.trim() ? ` · ${hoveredPreset.baseType.trim()}` : ''} · iLvl ${hoveredPreset.maxIlvl} · ${hoveredPreset.selectedMods.length} ${hoveredPreset.selectedMods.length === 1 ? 'mod' : 'mods'}`;
+              : isCustom && hoveredPreset.customConfig
+                ? `${hoveredPreset.customConfig.itemNameOrBase || (hoveredPreset.customConfig.categoryId ? getCategoryLabel(hoveredPreset.customConfig.categoryId) : 'Any Category')} · ${hoveredPreset.customConfig.rows.length} ${hoveredPreset.customConfig.rows.length === 1 ? 'row' : 'rows'} · ${hoveredPreset.customConfig.formula === 'span' ? 'Span' : 'Standard'} · ${hoveredPreset.customConfig.perfectionPct}%`
+                : isUnique && hoveredPreset.uniqueConfig
+                  ? `${hoveredPreset.uniqueConfig.uniqueName} (${hoveredPreset.uniqueConfig.baseType}) · ${hoveredPreset.uniqueConfig.selectedStats.length} ${hoveredPreset.uniqueConfig.selectedStats.length === 1 ? 'stat' : 'stats'} · ${hoveredPreset.uniqueConfig.perfectionPct}%`
+                  : `${getCategoryLabel(hoveredPreset.categoryId)}${hoveredPreset.baseType?.trim() ? ` · ${hoveredPreset.baseType.trim()}` : ''} · iLvl ${hoveredPreset.maxIlvl} · ${hoveredPreset.selectedMods.length} ${hoveredPreset.selectedMods.length === 1 ? 'mod' : 'mods'}`;
 
             return (
               <div
@@ -1676,6 +1739,10 @@ export const PresetsSidebar: React.FC<PresetsSidebarProps> = ({
                     isMeta ? (
                       <span className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#241a3d] border border-[#7c5cc2]/70 text-[#ddd6fe] shrink-0">
                         META
+                      </span>
+                    ) : isCustom ? (
+                      <span className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#132238] border border-[#3b82f6]/60 text-[#93c5fd] shrink-0">
+                        CUSTOM
                       </span>
                     ) : isUnique ? (
                       <span className="px-1 py-0 rounded text-[9px] font-mono font-bold uppercase tracking-wider bg-[#2b170c] border border-[#ea580c]/60 text-[#fb923c] shrink-0">

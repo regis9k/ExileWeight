@@ -46,7 +46,7 @@ import {
 } from './statMatcher';
 import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 15;
+export const CURRENT_REPOE_SCHEMA_VERSION = 16;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -3049,6 +3049,7 @@ export interface RepoeParseInput {
     warning?: string | null;
   } | null;
   pob2UniquesFiles?: Array<{ fileName: string; luaText: string }> | null;
+  pob2ModVeiledLuaText?: string | null;
   pob2UniquesMeta?: Omit<Pob2UniquesDiagnostics, 'totalUniquesParsed'> | null;
   existingUniques?: UniqueItemRecord[];
   repoeDiagnostics?: RepoeFilesDiagnostics;
@@ -3097,6 +3098,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     pob2Essences,
     pob2EssenceMeta,
     pob2UniquesFiles,
+    pob2ModVeiledLuaText,
     pob2UniquesMeta,
     existingUniques,
     repoeDiagnostics,
@@ -3765,7 +3767,12 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
   // Index PoB2 Uniques against the fresh RePoE basesByCategory (preserve existing uniques if fetch failed)
   const parsedUniques: UniqueItemRecord[] =
     pob2UniquesFiles && pob2UniquesFiles.length > 0
-      ? parseAllPob2UniquesFiles(pob2UniquesFiles, basesByCategory, availableCategories)
+      ? parseAllPob2UniquesFiles(
+          pob2UniquesFiles,
+          basesByCategory,
+          availableCategories,
+          pob2ModVeiledLuaText
+        )
       : existingUniques ?? [];
 
   const pob2UniquesDiag: Pob2UniquesDiagnostics | undefined =

@@ -9,10 +9,12 @@ interface UniqueStatRowProps {
   selectedConfig?: SelectedUniqueStatConfig;
   resolvedTrade?: ResolvedUniqueStatTradeResult;
   computedWeight?: ComputedUniqueStatWeight;
+  isVariableModPool?: boolean;
   onToggle: (statLineId: string) => void;
   onDirectionToggle: (statLineId: string) => void;
   onMultiplierChange: (statLineId: string, rawValue: string) => void;
   onToggleRequired: (statLineId: string) => void;
+  onToggleExcluded?: (statLineId: string) => void;
   onReqValueChange: (statLineId: string, rawValue: string) => void;
   onOpenMapper: (stat: UniqueStatLine) => void;
 }
@@ -50,17 +52,20 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
     selectedConfig,
     resolvedTrade,
     computedWeight,
+    isVariableModPool = false,
     onToggle,
     onDirectionToggle,
     onMultiplierChange,
     onToggleRequired,
+    onToggleExcluded,
     onReqValueChange,
     onOpenMapper,
   }) => {
     const isChecked = Boolean(selectedConfig);
     const direction: UniqueRollDirection = selectedConfig?.direction ?? stat.defaultDirection;
     const isDown = direction === 'down';
-    const isReq = Boolean(selectedConfig?.required);
+    const isExcluded = Boolean(isVariableModPool && selectedConfig?.excluded);
+    const isReq = Boolean(!isExcluded && selectedConfig?.required);
     const isMapped = Boolean(resolvedTrade?.statId);
     const multDisplay =
       selectedConfig?.rawMultiplier !== undefined
@@ -71,6 +76,7 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
 
     const showWeight =
       isChecked &&
+      !isExcluded &&
       isMapped &&
       computedWeight &&
       selectedConfig &&
@@ -82,9 +88,11 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
         data-testid={`unique-stat-row-${stat.id}`}
         onClick={() => onToggle(stat.id)}
         className={`group flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-1.5 px-2.5 py-2 border-b border-[#1f1f29] last:border-b-0 transition-colors cursor-pointer select-none ${
-          isChecked
-            ? 'bg-[#1a1814] hover:bg-[#201d18]'
-            : 'bg-transparent hover:bg-[#16161e]'
+          isExcluded
+            ? 'bg-[#221318] hover:bg-[#2a161d]'
+            : isChecked
+              ? 'bg-[#1a1814] hover:bg-[#201d18]'
+              : 'bg-transparent hover:bg-[#16161e]'
         }`}
       >
         {/* Checkbox + Mod Text */}
@@ -98,7 +106,11 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
             className="mt-0.5 h-3.5 w-3.5 rounded accent-[#c89b3c] cursor-pointer shrink-0"
           />
           <div className="min-w-0 flex-1">
-            <div className="text-[12.5px] leading-snug text-[#ecebe6] break-words">
+            <div
+              className={`text-[12.5px] leading-snug break-words ${
+                isExcluded ? 'text-[#fda4af] line-through decoration-[#f43f5e]/60' : 'text-[#ecebe6]'
+              }`}
+            >
               {renderHighlightedStatText(stat.rawText)}
               {stat.ilvlScaled && (
                 <span
@@ -107,6 +119,14 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
                   className="ml-1.5 inline-flex items-center px-1 py-0 rounded text-[9.5px] font-mono uppercase tracking-wide bg-[#182132] border border-[#324669] text-[#93c5fd] align-middle"
                 >
                   ilvl
+                </span>
+              )}
+              {stat.isPoolSingleValue && (
+                <span
+                  title="Single-value pool mod (min = max; weighted as 100 × Mult / max)"
+                  className="ml-1.5 inline-flex items-center px-1 py-0 rounded text-[9.5px] font-mono uppercase tracking-wide bg-[#182420] border border-[#2a4a3d] text-[#6ee7b7] align-middle"
+                >
+                  fixed value
                 </span>
               )}
               {stat.isDualRange && stat.min !== undefined && stat.max !== undefined && (
@@ -142,28 +162,30 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
           onClick={(e) => e.stopPropagation()}
         >
           {/* Direction Toggle (↑ Higher is better / ↓ Lower is better) */}
-          <button
-            type="button"
-            data-testid={`unique-dir-btn-${stat.id}`}
-            onClick={() => onDirectionToggle(stat.id)}
-            aria-label={
-              isDown
-                ? `Direction: lower is better for ${stat.rawText}. Click to flip to higher is better`
-                : `Direction: higher is better for ${stat.rawText}. Click to flip to lower is better`
-            }
-            title={
-              isDown
-                ? 'Lower is better (negative Trade weight). Click to flip to Higher is better.'
-                : 'Higher is better (positive Trade weight). Click to flip to Lower is better.'
-            }
-            className={`h-6 w-6 inline-flex items-center justify-center rounded border text-xs font-mono transition-colors cursor-pointer shrink-0 ${
-              isDown
-                ? 'bg-[#2a151b] border-[#f43f5e]/60 text-[#fb7185] hover:bg-[#381b23]'
-                : 'bg-[#12241e] border-[#10b981]/55 text-[#34d399] hover:bg-[#183028]'
-            }`}
-          >
-            {isDown ? <ArrowDown className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
-          </button>
+          {!isVariableModPool && (
+            <button
+              type="button"
+              data-testid={`unique-dir-btn-${stat.id}`}
+              onClick={() => onDirectionToggle(stat.id)}
+              aria-label={
+                isDown
+                  ? `Direction: lower is better for ${stat.rawText}. Click to flip to higher is better`
+                  : `Direction: higher is better for ${stat.rawText}. Click to flip to lower is better`
+              }
+              title={
+                isDown
+                  ? 'Lower is better (negative Trade weight). Click to flip to Higher is better.'
+                  : 'Higher is better (positive Trade weight). Click to flip to Lower is better.'
+              }
+              className={`h-6 w-6 inline-flex items-center justify-center rounded border text-xs font-mono transition-colors cursor-pointer shrink-0 ${
+                isDown
+                  ? 'bg-[#2a151b] border-[#f43f5e]/60 text-[#fb7185] hover:bg-[#381b23]'
+                  : 'bg-[#12241e] border-[#10b981]/55 text-[#34d399] hover:bg-[#183028]'
+              }`}
+            >
+              {isDown ? <ArrowDown className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
+            </button>
+          )}
 
           {/* Multiplier Input */}
           <div className="flex items-center gap-1">
@@ -171,13 +193,13 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
             <input
               type="text"
               inputMode="decimal"
-              disabled={!isChecked}
-              value={multDisplay}
+              disabled={!isChecked || isExcluded}
+              value={isExcluded ? '—' : multDisplay}
               onChange={(e) => onMultiplierChange(stat.id, e.target.value)}
               aria-label={`Multiplier for ${stat.rawText}`}
               title="Priority Multiplier (default 1.0; set 0 with REQ for filter-only)"
               className={`w-12 h-6 px-1 text-right text-[11px] font-mono tabular-nums rounded border focus:outline-none ${
-                isChecked
+                isChecked && !isExcluded
                   ? 'bg-[#0e0e13] border-[#323242] text-[#ecebe6] focus:border-[#c89b3c]'
                   : 'bg-[#111116] border-[#22222c] text-[#5e5c56] opacity-60 cursor-not-allowed'
               }`}
@@ -232,25 +254,53 @@ export const UniqueStatRow: React.FC<UniqueStatRowProps> = React.memo(
             REQ
           </button>
 
+          {/* Variable-Mod-Pool NOT exclusion button (1-click auto-selects as NOT) */}
+          {isVariableModPool && onToggleExcluded && (
+            <button
+              type="button"
+              data-testid={`unique-not-btn-${stat.id}`}
+              onClick={() => onToggleExcluded(stat.id)}
+              aria-pressed={isExcluded}
+              title={
+                isExcluded
+                  ? 'Excluded in PoE 2 Trade NOT group (omitted from Weighted Sum)'
+                  : '1-click exclude items rolling this pool mod (Trade NOT group)'
+              }
+              className={`h-6 w-[42px] inline-flex items-center justify-center rounded border text-[10px] font-mono font-semibold transition-colors shrink-0 cursor-pointer ${
+                isExcluded
+                  ? 'bg-[#f43f5e]/20 border-[#f43f5e] text-[#fda4af]'
+                  : 'bg-[#14141c] border-[#2c2c38] text-[#8f8c83] hover:text-[#fda4af] hover:border-[#f43f5e]/60'
+              }`}
+            >
+              NOT
+            </button>
+          )}
+
           {/* Fixed-width signed Weight readout */}
           <span
             data-testid={`unique-weight-readout-${stat.id}`}
             className={`w-[62px] text-right text-[11px] font-mono tabular-nums shrink-0 ${
-              showWeight
-                ? computedWeight!.signedWeight < 0
-                  ? 'text-[#fb7185] font-semibold'
-                  : 'text-[#e0b455] font-semibold'
-                : 'text-[#5c5a54]'
+              isExcluded
+                ? 'text-[#fb7185] font-semibold'
+                : showWeight
+                  ? computedWeight!.signedWeight < 0
+                    ? 'text-[#fb7185] font-semibold'
+                    : 'text-[#e0b455] font-semibold'
+                  : 'text-[#5c5a54]'
             }`}
             title={
-              showWeight
-                ? `Delta = ${computedWeight!.delta} · Weight = ${computedWeight!.signedWeight.toFixed(3)} · Range contribution: ${computedWeight!.worst.toFixed(1)} → ${computedWeight!.best.toFixed(1)}`
-                : isMapped
-                  ? 'Unchecked or Mult = 0'
-                  : 'Click pencil to map Trade Stat ID'
+              isExcluded
+                ? 'Excluded via Trade NOT filter'
+                : showWeight
+                  ? isVariableModPool
+                    ? `Max = ${stat.max} · Weight = 100 × Mult / ${stat.max} = ${computedWeight!.signedWeight.toFixed(3)}`
+                    : `Delta = ${computedWeight!.delta} · Weight = ${computedWeight!.signedWeight.toFixed(3)} · Range contribution: ${computedWeight!.worst.toFixed(1)} → ${computedWeight!.best.toFixed(1)}`
+                  : isMapped
+                    ? 'Unchecked or Mult = 0'
+                    : 'Click pencil to map Trade Stat ID'
             }
           >
-            {showWeight ? `W=${formatSignedWeight(computedWeight!.signedWeight)}` : '—'}
+            {isExcluded ? 'NOT' : showWeight ? `W=${formatSignedWeight(computedWeight!.signedWeight)}` : '—'}
           </span>
 
           {/* Manual Trade Stat ID Mapper Pencil */}

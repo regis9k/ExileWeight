@@ -97,6 +97,7 @@ export interface EvaluatedUniqueStatRow {
   multiplier: number;
   direction: UniqueRollDirection;
   required: boolean;
+  excluded?: boolean;
   reqValue: string;
   reqStatus: 'none' | 'pass' | 'fail';
   statPerfectionPct: number | null; // null if stat wasn't present in pasted text
@@ -1306,6 +1307,8 @@ export function evaluatePastedUnique(
       normalizeUniqueNameKey(activeUnique.name) === normalizeUniqueNameKey(parsed.unique.name)
   );
 
+  const isVariableModPool = Boolean(parsed.unique?.variableModPool);
+
   const selectedMap = new Map<string, SelectedUniqueStatConfig>();
   if (matchesActiveSetup) {
     for (const sel of activeSelectedStats) {
@@ -1320,36 +1323,56 @@ export function evaluatePastedUnique(
   let weightedActiveCount = 0;
   let failedReqCount = 0;
 
-  const rows: EvaluatedUniqueStatRow[] = parsed.matchedStats.map((match) => {
+  const allEvaluatedRows: EvaluatedUniqueStatRow[] = parsed.matchedStats.map((match) => {
     const statLine = match.statLine;
     const sel = matchesActiveSetup ? selectedMap.get(statLine.id) : undefined;
-    const isChecked = matchesActiveSetup ? Boolean(sel) : true;
+    const excluded = matchesActiveSetup && isVariableModPool ? Boolean(sel?.excluded) : false;
+    const isChecked = matchesActiveSetup ? Boolean(sel) : isVariableModPool ? match.matched : true;
     const multiplier = matchesActiveSetup
-      ? sel
+      ? sel && !excluded
         ? Number.isFinite(sel.multiplier) && sel.multiplier >= 0
           ? sel.multiplier
           : 0
         : 0
-      : 1;
+      : isVariableModPool
+        ? match.matched
+          ? 1
+          : 0
+        : 1;
     const direction: UniqueRollDirection = matchesActiveSetup
       ? sel?.direction ?? statLine.defaultDirection
       : statLine.defaultDirection;
-    const required = matchesActiveSetup ? Boolean(sel?.required) : false;
-    const reqValue = matchesActiveSetup ? (sel?.reqValue ?? '') : '';
+    const required = matchesActiveSetup && !excluded ? Boolean(sel?.required) : false;
+    const reqValue = matchesActiveSetup && !excluded ? (sel?.reqValue ?? '') : '';
 
     let statPerfectionPct: number | null = null;
     if (match.matched && match.rolledValue !== undefined) {
       matchedStatCount += 1;
-      statPerfectionPct = calculateUniqueStatPerfectionPct(
-        match.rolledValue,
-        match.min,
-        match.max,
-        direction
-      );
+      if (isVariableModPool) {
+        const denom = Math.abs(match.max || 1);
+        statPerfectionPct =
+          match.min === match.max
+            ? 100
+            : round1((match.rolledValue / denom) * 100);
+      } else {
+        statPerfectionPct = calculateUniqueStatPerfectionPct(
+          match.rolledValue,
+          match.min,
+          match.max,
+          direction
+        );
+      }
     }
 
     let reqStatus: 'none' | 'pass' | 'fail' = 'none';
-    if (required) {
+    if (excluded) {
+      if (match.matched) {
+        reqStatus = 'fail';
+        failedReqCount += 1;
+      } else {
+        reqStatus = 'pass';
+      }
+    } else if (required) {
       if (!match.matched || match.rolledValue === undefined) {
         reqStatus = 'fail';
         failedReqCount += 1;
@@ -1373,7 +1396,7 @@ export function evaluatePastedUnique(
       ? activeDeltaCalc?.perStatWeightById.get(statLine.id)
       : undefined;
     const roundedWeight =
-      matchesActiveSetup && isChecked && multiplier > 0 && computedWeight
+      matchesActiveSetup && isChecked && !excluded && multiplier > 0 && computedWeight
         ? computedWeight.roundedWeight
         : null;
 
@@ -1381,6 +1404,7 @@ export function evaluatePastedUnique(
     if (
       matchesActiveSetup &&
       isChecked &&
+      !excluded &&
       multiplier > 0 &&
       roundedWeight !== null &&
       match.matched &&
@@ -1390,7 +1414,7 @@ export function evaluatePastedUnique(
       tradeWeightedScore += tradePoints;
     }
 
-    if (isChecked && multiplier > 0 && statPerfectionPct !== null) {
+    if (isChecked && !excluded && multiplier > 0 && statPerfectionPct !== null) {
       weightedPctNum += multiplier * statPerfectionPct;
       weightedPctDen += multiplier;
       weightedActiveCount += 1;
@@ -1403,6 +1427,7 @@ export function evaluatePastedUnique(
       multiplier,
       direction,
       required,
+      ...(excluded ? { excluded: true } : {}),
       reqValue,
       reqStatus,
       statPerfectionPct,
@@ -1411,9 +1436,20 @@ export function evaluatePastedUnique(
     };
   });
 
-  const overallPerfectionPct =
-    weightedPctDen > 0 ? round1(weightedPctNum / weightedPctDen) : null;
+  // For Variable-Mod-Pool Uniques (e.g. Heart of the Well), show only matched rolled lines
+  // plus any active selected/required/excluded preset lines (never 67 empty pool lines).
+  const rows = isVariableModPool
+    ? allEvaluatedRows.filter((r) => r.match.matched || r.isChecked || r.required || r.reqStatus !== 'none')
+    : allEvaluatedRows;
+
   const roundedTradeScore = round1(tradeWeightedScore);
+  const overallPerfectionPct =
+    isVariableModPool && matchesActiveSetup && activeDeltaCalc && activeDeltaCalc.topNMax > 0
+      ? round1((roundedTradeScore / activeDeltaCalc.topNMax) * 100)
+      : weightedPctDen > 0
+        ? round1(weightedPctNum / weightedPctDen)
+        : null;
+
   const tradeMinThreshold = matchesActiveSetup ? activeDeltaCalc?.tradeMin : undefined;
   const passesWeightedMin =
     !matchesActiveSetup ||
@@ -1428,7 +1464,9 @@ export function evaluatePastedUnique(
     rows,
     overallPerfectionPct,
     matchedStatCount,
-    totalRollableCount: parsed.matchedStats.length,
+    totalRollableCount: isVariableModPool
+      ? parsed.unique?.maxRolledMods ?? 4
+      : parsed.matchedStats.length,
     weightedActiveCount,
     tradeWeightedScore: roundedTradeScore,
     tradeMinThreshold,
@@ -1464,14 +1502,19 @@ export function buildUniqueLoadPlan(input: {
   const { parsed, overrides, targetPerfectionPct } = input;
   if (!parsed.isUnique || !parsed.unique) return null;
 
+  const isVariableModPool = Boolean(parsed.unique.variableModPool);
   let weightedNum = 0;
   let weightedDen = 0;
   const selectedStats: SelectedUniqueStatConfig[] = [];
 
-  const rows: UniqueLoadStatRow[] = parsed.matchedStats.map((match) => {
+  const candidateMatches = isVariableModPool
+    ? parsed.matchedStats.filter((m) => m.matched || overrides[m.statLine.id]?.checked)
+    : parsed.matchedStats;
+
+  const rows: UniqueLoadStatRow[] = candidateMatches.map((match) => {
     const statLine = match.statLine;
     const ov = overrides[statLine.id];
-    const checked = ov?.checked !== undefined ? ov.checked : true;
+    const checked = ov?.checked !== undefined ? ov.checked : isVariableModPool ? match.matched : true;
     const multiplier =
       ov?.multiplier !== undefined && Number.isFinite(ov.multiplier) && ov.multiplier >= 0
         ? ov.multiplier
@@ -1480,7 +1523,11 @@ export function buildUniqueLoadPlan(input: {
 
     const statPerfectionPct =
       match.matched && match.rolledValue !== undefined
-        ? calculateUniqueStatPerfectionPct(match.rolledValue, match.min, match.max, direction)
+        ? isVariableModPool
+          ? match.min === match.max
+            ? 100
+            : round1((match.rolledValue / Math.abs(match.max || 1)) * 100)
+          : calculateUniqueStatPerfectionPct(match.rolledValue, match.min, match.max, direction)
         : null;
 
     if (checked) {

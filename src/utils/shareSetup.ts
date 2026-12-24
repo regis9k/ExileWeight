@@ -16,6 +16,7 @@ import {
   ParetoStepPct,
   ParetoSweepState,
   QuickTradeFilters,
+  SavedCustomConfig,
   SavedMetaPresetConfig,
   SavedUniqueConfig,
   SelectedModConfig,
@@ -23,6 +24,7 @@ import {
   UniqueRollDirection,
 } from '../types/poe2';
 import { isWaystoneCategory } from '../data/categories';
+import { normalizeSavedCustomConfig } from './customModeEngine';
 import { normalizeHolisticTarget } from './holisticEngine';
 import {
   DEFAULT_MAX_ILVL,
@@ -71,6 +73,7 @@ export interface SharedSetupState {
   itemMode?: AppItemMode;
   uniqueConfig?: SavedUniqueConfig;
   metaConfig?: SavedMetaPresetConfig;
+  customConfig?: SavedCustomConfig;
   categoryId: string;
   defenseSubtype: DefenseSubtype;
   baseType: string;
@@ -90,9 +93,10 @@ interface CompactUniquePayload {
   n: string;
   b: string;
   vr: number;
-  // [statLineId, mult, dir('u'|'d'), req(0|1), reqVal]
-  s: Array<[string, number, 'u' | 'd', 0 | 1, string]>;
+  // [statLineId, mult, dir('u'|'d'), req(0|1), reqVal, excluded?(1)]
+  s: Array<[string, number, 'u' | 'd', 0 | 1, string, (1)?]>;
   p: number;
+  tn?: number;
   mo?: string;
   cl?: 1;
 }
@@ -107,11 +111,24 @@ interface CompactMetaPayload {
   m: Array<[string, MetaPresetSection, string, number, 0 | 1]>;
 }
 
+interface CompactCustomPayload {
+  c: string | null; // categoryId
+  n: string; // itemNameOrBase
+  f: 's' | 'd'; // 's' = standard, 'd' = span
+  tn: number | 'a'; // targetN ('a' = 'all')
+  p: number; // perfectionPct
+  mo?: string;
+  cl?: 1;
+  // [id, label, tradeStatId, min, max, mult, mode('w'|'r'|'n'), reqMin, enabled(0|1)]
+  r: Array<[string, string, string, number, number, number, 'w' | 'r' | 'n', string, 0 | 1]>;
+}
+
 interface CompactSharedPayloadV1 {
   v: 1;
-  im?: 'u' | 'm';
+  im?: 'u' | 'm' | 'c';
   u?: CompactUniquePayload;
   mp?: CompactMetaPayload;
+  cu?: CompactCustomPayload;
   c: string;
   d: DefenseSubtype;
   b?: string;
@@ -224,6 +241,7 @@ export function encodeSharedSetupToHash(input: {
   itemMode?: AppItemMode;
   uniqueConfig?: SavedUniqueConfig;
   metaConfig?: SavedMetaPresetConfig;
+  customConfig?: SavedCustomConfig;
   categoryId: string;
   defenseSubtype: DefenseSubtype;
   baseType?: string;
@@ -243,8 +261,10 @@ export function encodeSharedSetupToHash(input: {
   const cleanPareto = input.paretoSweep ? normalizeParetoSweepState(input.paretoSweep) : undefined;
   const isMeta = input.itemMode === 'meta' && Boolean(input.metaConfig);
   const isUnique = !isMeta && input.itemMode === 'unique' && Boolean(input.uniqueConfig);
+  const isCustom = !isMeta && !isUnique && input.itemMode === 'custom' && Boolean(input.customConfig);
   const uCfg = isUnique ? input.uniqueConfig! : undefined;
   const mCfg = isMeta ? input.metaConfig! : undefined;
+  const cCfg = isCustom ? input.customConfig! : undefined;
 
   const payload: CompactSharedPayloadV1 = {
     v: 1,
@@ -274,19 +294,48 @@ export function encodeSharedSetupToHash(input: {
               n: uCfg.uniqueName,
               b: uCfg.baseType,
               vr: uCfg.variant,
-              s: uCfg.selectedStats.map((st) => [
-                st.statLineId,
-                Number.isFinite(st.multiplier) ? st.multiplier : 1,
-                st.direction === 'down' ? 'd' : 'u',
-                st.required ? 1 : 0,
-                st.required && st.reqValue ? st.reqValue.trim() : '',
-              ]),
+              s: uCfg.selectedStats.map((st) => {
+                const row: [string, number, 'u' | 'd', 0 | 1, string, (1)?] = [
+                  st.statLineId,
+                  Number.isFinite(st.multiplier) ? st.multiplier : 1,
+                  st.direction === 'down' ? 'd' : 'u',
+                  !st.excluded && st.required ? 1 : 0,
+                  !st.excluded && st.required && st.reqValue ? st.reqValue.trim() : '',
+                ];
+                if (st.excluded) row.push(1);
+                return row;
+              }),
               p: Math.max(0, Math.min(100, Math.round(uCfg.perfectionPct))),
+              ...(uCfg.targetMatchedMods !== undefined ? { tn: uCfg.targetMatchedMods } : {}),
               ...(uCfg.manualMinOverride?.trim() ? { mo: uCfg.manualMinOverride.trim() } : {}),
               ...(uCfg.isMinCleared ? { cl: 1 } : {}),
             },
           }
-        : {}),
+        : cCfg
+          ? {
+              im: 'c' as const,
+              cu: {
+                c: cCfg.categoryId,
+                n: cCfg.itemNameOrBase,
+                f: cCfg.formula === 'span' ? 'd' : 's',
+                tn: cCfg.targetN === 'all' ? 'a' : cCfg.targetN,
+                p: Math.max(0, Math.min(100, Math.round(cCfg.perfectionPct))),
+                ...(cCfg.manualMinOverride?.trim() ? { mo: cCfg.manualMinOverride.trim() } : {}),
+                ...(cCfg.isMinCleared ? { cl: 1 } : {}),
+                r: cCfg.rows.map((r) => [
+                  r.id,
+                  r.label,
+                  r.tradeStatId ?? '',
+                  r.min,
+                  r.max,
+                  r.multiplier,
+                  r.mode === 'req' ? 'r' : r.mode === 'not' ? 'n' : 'w',
+                  r.mode === 'req' ? (r.reqMin ?? '') : '',
+                  r.enabled ? 1 : 0,
+                ]),
+              },
+            }
+          : {}),
     c: input.categoryId,
     d: input.defenseSubtype,
     ...(cleanBaseType ? { b: cleanBaseType } : {}),
@@ -415,7 +464,7 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
     const cleanCategoryId = clampSharedString(parsed.c, 96);
     if (!cleanCategoryId) return null;
 
-    if (parsed.im !== undefined && parsed.im !== 'u' && parsed.im !== 'm') {
+    if (parsed.im !== undefined && parsed.im !== 'u' && parsed.im !== 'm' && parsed.im !== 'c') {
       return null;
     }
 
@@ -566,15 +615,16 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         ? rawU.s
             .slice(0, MAX_SHARED_ITEMS)
             .filter(
-              (row): row is [string, number, 'u' | 'd', 0 | 1, string] =>
+              (row): row is [string, number, 'u' | 'd', 0 | 1, string, (1)?] =>
                 Array.isArray(row) && typeof row[0] === 'string' && row[0].trim().length > 0
             )
             .map((row) => ({
               statLineId: clampSharedString(row[0], 180),
               multiplier: clampSharedMultiplier(row[1]),
               direction: (row[2] === 'd' ? 'down' : 'up') as UniqueRollDirection,
-              ...(row[3] === 1 ? { required: true } : {}),
-              ...(row[3] === 1 && clampSharedString(row[4], 32)
+              ...(row[5] === 1 ? { excluded: true } : {}),
+              ...(row[5] !== 1 && row[3] === 1 ? { required: true } : {}),
+              ...(row[5] !== 1 && row[3] === 1 && clampSharedString(row[4], 32)
                 ? { reqValue: clampSharedString(row[4], 32) }
                 : {}),
             }))
@@ -597,6 +647,9 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
         vaalCountGroupMins: countGroupMins,
         perfectionPct:
           typeof rawU.p === 'number' && Number.isFinite(rawU.p) ? rawU.p : 80,
+        ...(typeof rawU.tn === 'number' && Number.isFinite(rawU.tn)
+          ? { targetMatchedMods: rawU.tn }
+          : {}),
         manualMinOverride: clampSharedString(rawU.mo, 32),
         isMinCleared: rawU.cl === 1,
       });
@@ -636,12 +689,52 @@ export function decodeSharedSetupFromHash(hash: string): SharedSetupState | null
       });
     }
 
+    let customConfig: SavedCustomConfig | undefined;
+    if (
+      parsed.im === 'c' &&
+      parsed.cu &&
+      typeof parsed.cu === 'object' &&
+      !Array.isArray(parsed.cu)
+    ) {
+      const rawCu = parsed.cu;
+      const rows = Array.isArray(rawCu.r)
+        ? rawCu.r
+            .slice(0, MAX_SHARED_ITEMS)
+            .filter((row): row is [string, string, string, number, number, number, 'w' | 'r' | 'n', string, 0 | 1] =>
+              Array.isArray(row) && typeof row[0] === 'string'
+            )
+            .map((row) => ({
+              id: clampSharedString(row[0], 128),
+              label: clampSharedString(row[1], MAX_SHARED_STRING_LEN),
+              ...(clampSharedString(row[2], 128) ? { tradeStatId: clampSharedString(row[2], 128) } : {}),
+              min: Number.isFinite(Number(row[3])) ? Number(row[3]) : 0,
+              max: Number.isFinite(Number(row[4])) ? Number(row[4]) : 100,
+              multiplier: Number.isFinite(Number(row[5])) ? Number(row[5]) : 1,
+              mode: (row[6] === 'r' ? 'req' : row[6] === 'n' ? 'not' : 'weighted') as 'weighted' | 'req' | 'not',
+              ...(row[6] === 'r' && clampSharedString(row[7], 32) ? { reqMin: clampSharedString(row[7], 32) } : {}),
+              enabled: row[8] !== 0,
+            }))
+        : [];
+      customConfig = normalizeSavedCustomConfig({
+        categoryId: typeof rawCu.c === 'string' ? clampSharedString(rawCu.c, 96) : '',
+        itemNameOrBase: clampSharedString(rawCu.n, 160),
+        formula: rawCu.f === 'd' ? 'span' : 'standard',
+        targetN: rawCu.tn === 'a' ? 'all' : (rawCu.tn as SavedCustomConfig['targetN']),
+        perfectionPct: typeof rawCu.p === 'number' && Number.isFinite(rawCu.p) ? rawCu.p : 70,
+        manualMinOverride: clampSharedString(rawCu.mo, 32),
+        isMinCleared: rawCu.cl === 1,
+        rows,
+      });
+    }
+
     return {
       ...(metaConfig
         ? { itemMode: 'meta' as const, metaConfig }
         : uniqueConfig
           ? { itemMode: 'unique' as const, uniqueConfig }
-          : { itemMode: 'rare' as const }),
+          : customConfig
+            ? { itemMode: 'custom' as const, customConfig }
+            : { itemMode: 'rare' as const }),
       categoryId: cleanCategoryId,
       defenseSubtype,
       baseType,

@@ -34,6 +34,7 @@ interface SelectedModsStripProps {
   onReqMinChange: (modId: string, rawValue: string) => void;
   onRemove: (modId: string) => void;
   onClearAll: () => void;
+  onCloneToCustom?: () => void;
   onOpenMapper: (mod: ModDefinition) => void;
 }
 
@@ -50,6 +51,7 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
   onReqMinChange,
   onRemove,
   onClearAll,
+  onCloneToCustom,
   onOpenMapper,
 }) => {
   // Starts collapsed by default and NEVER auto-expands when selecting mods so BASE MODS never shifts vertically.
@@ -185,18 +187,34 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
         </button>
 
         {selectedItems.length > 0 && (
-          <button
-            type="button"
-            data-testid="selected-mods-clear-all"
-            onClick={(e) => {
-              e.stopPropagation();
-              onClearAll();
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs text-[#9c9990] hover:text-[#f87171] hover:bg-[#24161a] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Clear All</span>
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onCloneToCustom && (
+              <button
+                type="button"
+                data-testid="rare-to-custom-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloneToCustom();
+                }}
+                title="Clone active selected mods into Custom mode for manual Min/Max & weight editing"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#93c5fd] hover:text-[#dbeafe] bg-[#111927] hover:bg-[#172336] border border-[#253b5e]/80 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>→ Custom</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="selected-mods-clear-all"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClearAll();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs text-[#9c9990] hover:text-[#f87171] hover:bg-[#24161a] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Clear All</span>
+            </button>
+          </div>
         )}
       </div>
 

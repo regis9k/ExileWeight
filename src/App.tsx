@@ -37,6 +37,7 @@ import {
   ConcreteDefenseSubtype,
   CountGroupMins,
   CustomEssenceMod,
+  CustomModMode,
   DatabaseUpdateDiff,
   DefenseSubtype,
   FolderColorId,
@@ -52,6 +53,7 @@ import {
   PresetFolder,
   QuickTradeFilters,
   ResistTunerProfile,
+  SavedCustomConfig,
   SavedMetaPresetConfig,
   SavedPreset,
   SavedUniqueConfig,
@@ -191,6 +193,7 @@ import {
 } from './utils/repoeParser';
 import {
   appendTradeOverlayHash,
+  buildCustomTradeOverlayContext,
   buildRareTradeOverlayContext,
   buildUniqueTradeOverlayContext,
 } from './utils/tradeOverlayContext';
@@ -244,9 +247,21 @@ import {
   getActiveUniqueBaseType,
   getActiveUniqueLines,
   getUniqueStatMappingKey,
+  normalizeUniqueNameKey,
   resolveUniqueCategory,
   resolveUniqueStatTradeId,
 } from './utils/uniqueParser';
+import {
+  CustomDatabaseSearchItem,
+  buildCustomDatabaseSearchIndex,
+  calculateCustomSummary,
+  cloneRareToCustomConfig,
+  cloneUniqueToCustomConfig,
+  createCustomRowId,
+  createDefaultCustomConfig,
+  extractTradeStatGroup,
+  normalizeSavedCustomConfig,
+} from './utils/customModeEngine';
 import { generateDefaultPresetMeta } from './utils/presetMetaGenerator';
 import {
   ALL_CONCRETE_DEFENSE_BASES,
@@ -262,6 +277,7 @@ import { AddCustomModModal } from './components/AddCustomModModal';
 import { AppFooter } from './components/AppFooter';
 import { BaseTypeDropdown } from './components/BaseTypeDropdown';
 import { BulkPasteEssenceModal } from './components/BulkPasteEssenceModal';
+import { CustomWorkspace } from './components/CustomWorkspace';
 import { EquippedOverviewModal } from './components/EquippedOverviewModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -435,6 +451,7 @@ export default function App() {
   const [uniquePerfectionPct, setUniquePerfectionPct] = useState<number>(80);
   const [uniqueManualMinOverride, setUniqueManualMinOverride] = useState<string>('');
   const [uniqueIsMinCleared, setUniqueIsMinCleared] = useState<boolean>(false);
+  const [uniqueTargetMatchedMods, setUniqueTargetMatchedMods] = useState<number>(4);
   const [uniqueQuickFilters, setUniqueQuickFilters] = useState<QuickTradeFilters>(() => ({
     ...DEFAULT_QUICK_FILTERS,
     league: initialBootstrap.initialLeague,
@@ -459,6 +476,15 @@ export default function App() {
   const [metaEssenceExclusiveOnly, setMetaEssenceExclusiveOnly] = useState<boolean>(false);
   const [activeMetaPresetName, setActiveMetaPresetName] = useState<string | null>(null);
   const aggregatedMetaPoolRef = useRef<AggregatedMetaModPool | null>(null);
+
+  // Custom Mode State (isolated from Rare / Craft, Unique & Meta-Preset working states)
+  const [customConfig, setCustomConfig] = useState<SavedCustomConfig>(() =>
+    createDefaultCustomConfig()
+  );
+  const [customQuickFilters, setCustomQuickFilters] = useState<QuickTradeFilters>(() => ({
+    ...DEFAULT_QUICK_FILTERS,
+    league: initialBootstrap.initialLeague,
+  }));
 
   // Presets & Folders State
   const [folders, setFolders] = useState<PresetFolder[]>(() => initialBootstrap.folders);
@@ -634,11 +660,13 @@ export default function App() {
           if (detection.previousLeagueMissing && detection.autoFallbackLeague) {
             setQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
             setUniqueQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
+            setCustomQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
           } else if (detection.newTopLeague) {
             setNewLeaguePrompt(detection.newTopLeague);
           } else if (leagueRes.nextSelectedLeague !== quickFiltersRef.current.league) {
             setQuickFilters((prev) => ({ ...prev, league: leagueRes.nextSelectedLeague }));
             setUniqueQuickFilters((prev) => ({ ...prev, league: leagueRes.nextSelectedLeague }));
+            setCustomQuickFilters((prev) => ({ ...prev, league: leagueRes.nextSelectedLeague }));
           }
         }
 
@@ -789,6 +817,23 @@ export default function App() {
       return;
     }
 
+    if (pendingSharedSetup.itemMode === 'custom' && pendingSharedSetup.customConfig) {
+      const normalizedCustom =
+        normalizeSavedCustomConfig(pendingSharedSetup.customConfig) ?? createDefaultCustomConfig();
+      setItemMode('custom');
+      setCustomConfig(normalizedCustom);
+      setCustomQuickFilters((prev) =>
+        normalizeQuickTradeFilters({
+          ...prev,
+          ...pendingSharedSetup.filters,
+          league: pendingSharedSetup.filters.league || prev.league,
+        })
+      );
+      setSharedSetupBannerVisible(true);
+      setPendingSharedSetup(null);
+      return;
+    }
+
     if (pendingSharedSetup.itemMode === 'unique' && pendingSharedSetup.uniqueConfig) {
       const cfg = pendingSharedSetup.uniqueConfig;
       const hydrated = hydrateUniquePresetAgainstDb({
@@ -801,6 +846,7 @@ export default function App() {
       });
       const resolvedUniqueId = hydrated.unique?.id ?? cfg.uniqueId;
       const targetCatId = hydrated.unique?.categoryId ?? pendingSharedSetup.categoryId;
+      const isVariablePool = Boolean(hydrated.unique?.variableModPool);
       const vaalPool = (database.modsByCategory[targetCatId] ?? []).filter(
         (m) => m.pool === 'corrupted'
       );
@@ -818,6 +864,7 @@ export default function App() {
           multiplier: st.multiplier,
           direction: st.direction,
           required: Boolean(st.required),
+          ...(st.excluded ? { excluded: true } : {}),
           reqValue: st.reqValue ?? '',
         }))
       );
@@ -826,6 +873,11 @@ export default function App() {
       setUniquePerfectionPct(cfg.perfectionPct);
       setUniqueManualMinOverride(cfg.manualMinOverride ?? '');
       setUniqueIsMinCleared(Boolean(cfg.isMinCleared));
+      setUniqueTargetMatchedMods(
+        typeof cfg.targetMatchedMods === 'number' && cfg.targetMatchedMods >= 1
+          ? Math.min(hydrated.unique?.maxRolledMods ?? 4, Math.floor(cfg.targetMatchedMods))
+          : hydrated.unique?.maxRolledMods ?? 4
+      );
       setUniqueQuickFilters((prev) => {
         const merged = normalizeQuickTradeFilters({
           ...prev,
@@ -834,8 +886,7 @@ export default function App() {
           rarity: 'unique',
           openPrefix: false,
           openSuffix: false,
-          modifiersMin: '',
-          modifiersMax: '',
+          ...(isVariablePool ? {} : { modifiersMin: '', modifiersMax: '' }),
         });
         return {
           ...merged,
@@ -1849,6 +1900,9 @@ export default function App() {
         perfectionPct: uniquePerfectionPct,
         manualMinOverride: uniqueManualMinOverride,
         isMinCleared: uniqueIsMinCleared,
+        variableModPool: Boolean(selectedUnique?.variableModPool),
+        maxRolledMods: selectedUnique?.maxRolledMods,
+        targetMatchedMods: uniqueTargetMatchedMods,
       }),
     [
       allActiveRollableUniqueStats,
@@ -1862,7 +1916,30 @@ export default function App() {
       uniquePerfectionPct,
       uniqueManualMinOverride,
       uniqueIsMinCleared,
+      selectedUnique?.variableModPool,
+      selectedUnique?.maxRolledMods,
+      uniqueTargetMatchedMods,
     ]
+  );
+
+  // === CUSTOM MODE MEMOIZED ENGINE ===
+  // Indexed strictly on `database` so toggling/editing rows stays O(1) (< 1ms)
+  const customDbSearchIndex = useMemo(
+    () => buildCustomDatabaseSearchIndex(database),
+    [database]
+  );
+
+  const customSummary = useMemo(
+    () => calculateCustomSummary(customConfig),
+    [customConfig]
+  );
+
+  const customActiveCategory = useMemo(
+    () =>
+      customConfig.categoryId
+        ? database.categories.find((c) => c.id === customConfig.categoryId) ?? null
+        : null,
+    [customConfig.categoryId, database.categories]
   );
 
   // === META-PRESET (BUILD MOD POOL) MEMOIZED ENGINE ===
@@ -2016,7 +2093,13 @@ export default function App() {
       uniqueVaalCountGroupMins,
       uniquePerfectionPct,
       metaConfig: currentMetaConfig,
-      filters: itemMode === 'unique' ? uniqueQuickFilters : effectiveQuickFilters,
+      customConfig,
+      filters:
+        itemMode === 'custom'
+          ? customQuickFilters
+          : itemMode === 'unique'
+            ? uniqueQuickFilters
+            : effectiveQuickFilters,
     });
   }, [
     presetModalState?.mode,
@@ -2038,6 +2121,8 @@ export default function App() {
     uniqueVaalCountGroupMins,
     uniquePerfectionPct,
     currentMetaConfig,
+    customConfig,
+    customQuickFilters,
     uniqueQuickFilters,
     effectiveQuickFilters,
   ]);
@@ -2196,12 +2281,16 @@ export default function App() {
     paretoPreviewBand,
   ]);
 
+  const isVariablePoolUnique = Boolean(selectedUnique?.variableModPool);
+
   const uniqueTradePayload = useMemo(() => {
     return buildTradePayload({
       category: uniqueActiveCategory,
       uniqueName: selectedUnique?.name,
       baseType: activeUniqueBaseType,
       allowSignedWeights: true,
+      allowModifiersFilterOnUnique: isVariablePoolUnique,
+      modifiersStatId,
       weightedFilters: uniqueDeltaCalc.weightedFilters,
       requiredFilters: uniqueDeltaCalc.requiredFilters,
       notFilters: uniqueDeltaCalc.notFilters,
@@ -2212,8 +2301,7 @@ export default function App() {
         rarity: 'unique',
         openPrefix: false,
         openSuffix: false,
-        modifiersMin: '',
-        modifiersMax: '',
+        ...(isVariablePoolUnique ? {} : { modifiersMin: '', modifiersMax: '' }),
       },
       tradeCategories: database.tradeCategories,
       categorySlugOverrides,
@@ -2223,6 +2311,8 @@ export default function App() {
     uniqueActiveCategory,
     selectedUnique,
     activeUniqueBaseType,
+    isVariablePoolUnique,
+    modifiersStatId,
     uniqueDeltaCalc,
     uniqueQuickFilters,
     database.tradeCategories,
@@ -2230,18 +2320,82 @@ export default function App() {
     validRuneStatIds,
   ]);
 
-  const tradePayload = itemMode === 'unique' ? uniqueTradePayload : rareTradePayload;
+  const customTradePayload = useMemo(() => {
+    const cleanName = customConfig.itemNameOrBase.trim();
+    const matchedUnique = cleanName
+      ? uniqueNameIndex.get(normalizeUniqueNameKey(cleanName))
+      : undefined;
+    return buildTradePayload({
+      category: customActiveCategory,
+      ...(matchedUnique
+        ? { uniqueName: matchedUnique.name, baseType: matchedUnique.baseType }
+        : cleanName
+          ? { baseType: cleanName }
+          : {}),
+      allowSignedWeights: true,
+      allowModifiersFilterOnUnique: true,
+      weightedFilters: customSummary.weightedFilters,
+      requiredFilters: customSummary.requiredFilters,
+      notFilters: customSummary.notFilters,
+      minWeightSum: customSummary.tradeMin,
+      filters: customQuickFilters,
+      emptyPrefixStatId: database.emptyPrefixStatId,
+      emptySuffixStatId: database.emptySuffixStatId,
+      modifiersStatId,
+      tradeCategories: database.tradeCategories,
+      categorySlugOverrides,
+      validRuneStatIds,
+    });
+  }, [
+    customConfig.itemNameOrBase,
+    uniqueNameIndex,
+    customActiveCategory,
+    customSummary,
+    customQuickFilters,
+    database.emptyPrefixStatId,
+    database.emptySuffixStatId,
+    modifiersStatId,
+    database.tradeCategories,
+    categorySlugOverrides,
+    validRuneStatIds,
+  ]);
+
+  const tradePayload =
+    itemMode === 'custom'
+      ? customTradePayload
+      : itemMode === 'unique'
+        ? uniqueTradePayload
+        : rareTradePayload;
 
   const activeLeagueName =
-    itemMode === 'unique' ? uniqueQuickFilters.league : effectiveQuickFilters.league;
+    itemMode === 'custom'
+      ? customQuickFilters.league
+      : itemMode === 'unique'
+        ? uniqueQuickFilters.league
+        : effectiveQuickFilters.league;
+
+  const customTradeDisabled = itemMode === 'custom' && customSummary.mappedActiveCount === 0;
 
   const activeEditorOverlayContext = useMemo(() => {
+    if (itemMode === 'custom') {
+      return buildCustomTradeOverlayContext({
+        label:
+          customConfig.itemNameOrBase.trim() ||
+          customActiveCategory?.label ||
+          'Custom Search',
+        useSpanBounds: customSummary.useSpanBounds,
+        sMin: customSummary.sMin,
+        sMax: customSummary.sMax,
+        weightedStatCount: customSummary.weightedActiveCount,
+      });
+    }
     if (itemMode === 'unique') {
       return buildUniqueTradeOverlayContext({
         label: selectedUnique?.name || uniqueActiveCategory.label,
         uMin: uniqueDeltaCalc.sMin,
         uMax: uniqueDeltaCalc.sMax,
         weightedStatCount: uniqueDeltaCalc.weightedStatCount,
+        variableModPool: uniqueDeltaCalc.isVariableModPool,
       });
     }
     const activeLoadedPreset = activePresetId
@@ -2251,6 +2405,7 @@ export default function App() {
       activeLoadedPreset &&
       activeLoadedPreset.presetType !== 'meta' &&
       activeLoadedPreset.presetType !== 'unique' &&
+      activeLoadedPreset.presetType !== 'custom' &&
       activeLoadedPreset.categoryId === activeCategory.id
         ? activeLoadedPreset.name
         : activeCategory.label;
@@ -2263,11 +2418,18 @@ export default function App() {
     });
   }, [
     itemMode,
+    customConfig.itemNameOrBase,
+    customActiveCategory?.label,
+    customSummary.useSpanBounds,
+    customSummary.sMin,
+    customSummary.sMax,
+    customSummary.weightedActiveCount,
     selectedUnique,
     uniqueActiveCategory.label,
     uniqueDeltaCalc.sMin,
     uniqueDeltaCalc.sMax,
     uniqueDeltaCalc.weightedStatCount,
+    uniqueDeltaCalc.isVariableModPool,
     activePresetId,
     presets,
     activeCategory.id,
@@ -2279,11 +2441,12 @@ export default function App() {
   ]);
 
   const tradeUrl = useMemo(() => {
+    if (customTradeDisabled) return '';
     return appendTradeOverlayHash(
       buildTradeUrl(activeLeagueName, tradePayload),
       activeEditorOverlayContext
     );
-  }, [activeLeagueName, tradePayload, activeEditorOverlayContext]);
+  }, [customTradeDisabled, activeLeagueName, tradePayload, activeEditorOverlayContext]);
 
   const showFloatingToast = useCallback((message: string, durationMs = 3200) => {
     setShareToastMessage(message);
@@ -2395,6 +2558,7 @@ export default function App() {
     anyModalOpen,
     itemMode,
     isParetoSweepActive,
+    customTradeDisabled,
     tradeUrl,
     handleOpenNextParetoBand,
   });
@@ -2402,6 +2566,7 @@ export default function App() {
     anyModalOpen,
     itemMode,
     isParetoSweepActive,
+    customTradeDisabled,
     tradeUrl,
     handleOpenNextParetoBand,
   };
@@ -2438,6 +2603,9 @@ export default function App() {
           targetIsContentEditable: Boolean(targetEl?.isContentEditable),
         })
       ) {
+        return;
+      }
+      if (current.customTradeDisabled || !current.tradeUrl) {
         return;
       }
       e.preventDefault();
@@ -2678,6 +2846,9 @@ export default function App() {
     setUniquePerfectionPct(plan.targetPerfectionPct);
     setUniqueManualMinOverride('');
     setUniqueIsMinCleared(false);
+    if (plan.unique.variableModPool) {
+      setUniqueTargetMatchedMods(plan.unique.maxRolledMods ?? 4);
+    }
     setSharedSetupBannerVisible(false);
     setPasteItemModalOpen(false);
 
@@ -2847,6 +3018,10 @@ export default function App() {
   // === UNIQUE MODE HANDLERS ===
   const buildAutoSelectedStatsForUnique = useCallback(
     (unique: UniqueItemRecord, variantIndex: number): SelectedUniqueStatConfig[] => {
+      // Variable-Mod-Pool Uniques (e.g. Heart of the Well with 71 possible mods) start unchecked by default
+      if (unique.variableModPool) {
+        return [];
+      }
       const variantBase = getActiveUniqueBaseType(unique, variantIndex);
       const variantCategoryId =
         variantBase && variantBase !== unique.baseType
@@ -2885,6 +3060,7 @@ export default function App() {
       setSelectedUniqueId(unique.id);
       setSelectedUniqueVariant(variant);
       setSelectedUniqueStats(buildAutoSelectedStatsForUnique(unique, variant));
+      setUniqueTargetMatchedMods(unique.maxRolledMods ?? 4);
       setUniqueVaalMods([]);
       setUniqueVaalCountGroupMins({});
       setUniqueManualMinOverride('');
@@ -2892,6 +3068,7 @@ export default function App() {
       setUniqueQuickFilters((prev) => ({
         ...prev,
         rarity: 'unique',
+        ...(unique.variableModPool ? {} : { modifiersMin: '', modifiersMax: '' }),
         sort: adaptSortOptionForContext(prev.sort, unique.categoryId, 'all'),
       }));
     },
@@ -3002,18 +3179,320 @@ export default function App() {
   const handleToggleUniqueStatRequired = useCallback((statLineId: string) => {
     setSelectedUniqueStats((prev) =>
       prev.map((s) =>
-        s.statLineId === statLineId ? { ...s, required: !s.required } : s
+        s.statLineId === statLineId
+          ? { ...s, required: !s.required, excluded: false }
+          : s
       )
     );
   }, []);
 
+  const handleToggleUniqueStatExcluded = useCallback(
+    (statLineId: string) => {
+      setSelectedUniqueStats((prev) => {
+        const existing = prev.find((s) => s.statLineId === statLineId);
+        if (existing) {
+          if (existing.excluded) {
+            // Turning off NOT reverts back to weighted
+            return prev.map((s) =>
+              s.statLineId === statLineId ? { ...s, excluded: false } : s
+            );
+          }
+          return prev.map((s) =>
+            s.statLineId === statLineId
+              ? { ...s, excluded: true, required: false, reqValue: '' }
+              : s
+          );
+        }
+        const line = allActiveRollableUniqueStats.find((l) => l.id === statLineId);
+        return [
+          ...prev,
+          {
+            statLineId,
+            multiplier: 1.0,
+            direction: line?.defaultDirection ?? 'up',
+            required: false,
+            excluded: true,
+            reqValue: '',
+          },
+        ];
+      });
+    },
+    [allActiveRollableUniqueStats]
+  );
+
   const handleUniqueStatReqValueChange = useCallback((statLineId: string, rawValue: string) => {
     setSelectedUniqueStats((prev) =>
       prev.map((s) =>
-        s.statLineId === statLineId ? { ...s, required: true, reqValue: rawValue } : s
+        s.statLineId === statLineId
+          ? { ...s, required: true, excluded: false, reqValue: rawValue }
+          : s
       )
     );
   }, []);
+
+  // === CUSTOM MODE HANDLERS & 1-CLICK CLONE BRIDGES ===
+  const handleCustomSettingsChange = useCallback(
+    (
+      patch: Partial<
+        Pick<
+          SavedCustomConfig,
+          'formula' | 'targetN' | 'perfectionPct' | 'manualMinOverride' | 'isMinCleared'
+        >
+      >
+    ) => {
+      setCustomConfig((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
+
+  const handleAddCustomDbRow = useCallback((item: CustomDatabaseSearchItem) => {
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: [
+        ...prev.rows,
+        {
+          id: createCustomRowId(),
+          enabled: true,
+          label: item.text,
+          tradeStatId: item.id,
+          tradeStatType: extractTradeStatGroup(item.id, item.type),
+          min: item.min ?? 0,
+          max: item.max ?? 100,
+          multiplier: 1,
+          mode: 'weighted',
+        },
+      ],
+    }));
+  }, []);
+
+  const handleAddCustomManualRow = useCallback(() => {
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: [
+        ...prev.rows,
+        {
+          id: createCustomRowId(),
+          enabled: true,
+          label: '',
+          min: 0,
+          max: 100,
+          multiplier: 1,
+          mode: 'weighted',
+        },
+      ],
+    }));
+  }, []);
+
+  const handleLinkCustomRowToDb = useCallback(
+    (rowId: string, item: CustomDatabaseSearchItem) => {
+      setCustomConfig((prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) =>
+          r.id === rowId
+            ? {
+                ...r,
+                label: r.label.trim() ? r.label : item.text,
+                tradeStatId: item.id,
+                tradeStatType: extractTradeStatGroup(item.id, item.type),
+                ...(r.min === 0 && r.max === 100 && item.max !== undefined
+                  ? {
+                      min: item.min ?? 0,
+                      max: item.max,
+                    }
+                  : {}),
+              }
+            : r
+        ),
+      }));
+    },
+    []
+  );
+
+  const handleUnlinkCustomRowFromDb = useCallback((rowId: string) => {
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) => {
+        if (r.id !== rowId) return r;
+        const { tradeStatId: _s, tradeStatType: _t, ...rest } = r;
+        return rest;
+      }),
+    }));
+  }, []);
+
+  const handleToggleCustomRow = useCallback((rowId: string) => {
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) => (r.id === rowId ? { ...r, enabled: !r.enabled } : r)),
+    }));
+  }, []);
+
+  const handleCustomRowLabelChange = useCallback((rowId: string, val: string) => {
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) => (r.id === rowId ? { ...r, label: val } : r)),
+    }));
+  }, []);
+
+  const handleCustomRowMinChange = useCallback((rowId: string, rawVal: string) => {
+    const parsed = parseLocaleDecimal(rawVal);
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) =>
+        r.id === rowId
+          ? { ...r, rawMin: rawVal, min: parsed !== null ? parsed : r.min }
+          : r
+      ),
+    }));
+  }, []);
+
+  const handleCustomRowMaxChange = useCallback((rowId: string, rawVal: string) => {
+    const parsed = parseLocaleDecimal(rawVal);
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) =>
+        r.id === rowId
+          ? { ...r, rawMax: rawVal, max: parsed !== null ? parsed : r.max }
+          : r
+      ),
+    }));
+  }, []);
+
+  const handleCustomRowMultiplierChange = useCallback((rowId: string, rawVal: string) => {
+    const parsed = parseLocaleDecimal(rawVal);
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) =>
+        r.id === rowId
+          ? {
+              ...r,
+              rawMultiplier: rawVal,
+              multiplier: parsed !== null ? parsed : r.multiplier,
+            }
+          : r
+      ),
+    }));
+  }, []);
+
+  const handleCustomRowFlipSign = useCallback((rowId: string) => {
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) => {
+        if (r.id !== rowId) return r;
+        const flipped = r.multiplier === 0 ? -1 : -r.multiplier;
+        return { ...r, multiplier: flipped, rawMultiplier: undefined };
+      }),
+    }));
+  }, []);
+
+  const handleCustomRowCycleMode = useCallback((rowId: string) => {
+    const order: CustomModMode[] = ['weighted', 'req', 'not'];
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) => {
+        if (r.id !== rowId) return r;
+        const nextMode = order[(order.indexOf(r.mode) + 1) % order.length];
+        return {
+          ...r,
+          mode: nextMode,
+          ...(nextMode !== 'req' ? { reqMin: '' } : {}),
+        };
+      }),
+    }));
+  }, []);
+
+  const handleCustomRowReqMinChange = useCallback((rowId: string, rawVal: string) => {
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.map((r) => (r.id === rowId ? { ...r, reqMin: rawVal } : r)),
+    }));
+  }, []);
+
+  const handleDeleteCustomRow = useCallback((rowId: string) => {
+    setCustomConfig((prev) => ({
+      ...prev,
+      rows: prev.rows.filter((r) => r.id !== rowId),
+    }));
+  }, []);
+
+  const handleClearAllCustomRows = useCallback(() => {
+    setCustomConfig((prev) => ({ ...prev, rows: [] }));
+  }, []);
+
+  const handleCloneRareToCustom = useCallback(() => {
+    const cloned = cloneRareToCustomConfig({
+      categoryId: activeCategory.id,
+      baseType,
+      maxIlvl,
+      targetMatchedMods: thresholdSettings.targetMatchedMods,
+      targetPerfectionPct: thresholdSettings.targetPerfectionPct,
+      selectedMods,
+      availableMods: categoryMods,
+      resolvedTradeByModId: resolvedTradeStatByModId,
+      vmaxOverrides,
+    });
+    setCustomConfig(cloned);
+    setCustomQuickFilters((prev) => ({
+      ...prev,
+      league: quickFilters.league,
+    }));
+    setItemMode('custom');
+    showFloatingToast(
+      `Cloned ${cloned.rows.length} ${cloned.rows.length === 1 ? 'mod' : 'mods'} from ${activeCategory.label} into Custom Mode.`
+    );
+  }, [
+    activeCategory.id,
+    activeCategory.label,
+    baseType,
+    maxIlvl,
+    thresholdSettings.targetMatchedMods,
+    thresholdSettings.targetPerfectionPct,
+    selectedMods,
+    categoryMods,
+    resolvedTradeStatByModId,
+    vmaxOverrides,
+    quickFilters.league,
+    showFloatingToast,
+  ]);
+
+  const handleCloneUniqueToCustom = useCallback(() => {
+    if (!selectedUnique) return;
+    const cloned = cloneUniqueToCustomConfig({
+      unique: selectedUnique,
+      rollableStats: allActiveRollableUniqueStats,
+      selectedStats: selectedUniqueStats,
+      resolvedStatByLineId: resolvedUniqueStatByLineId,
+      vaalMods: uniqueCategoryVaalMods,
+      selectedVaalMods: uniqueVaalMods,
+      vaalResolvedTradeByModId: uniqueVaalResolvedTradeByModId,
+      maxIlvl: DEFAULT_MAX_ILVL,
+      vmaxOverrides,
+      targetMatchedMods: uniqueTargetMatchedMods,
+      perfectionPct: uniquePerfectionPct,
+    });
+    setCustomConfig(cloned);
+    setCustomQuickFilters((prev) => ({
+      ...prev,
+      league: uniqueQuickFilters.league,
+      rarity: 'unique',
+    }));
+    setItemMode('custom');
+    showFloatingToast(
+      `Cloned ${cloned.rows.length} ${cloned.rows.length === 1 ? 'stat' : 'stats'} from ${selectedUnique.name} into Custom Mode.`
+    );
+  }, [
+    selectedUnique,
+    allActiveRollableUniqueStats,
+    selectedUniqueStats,
+    resolvedUniqueStatByLineId,
+    uniqueCategoryVaalMods,
+    uniqueVaalMods,
+    uniqueVaalResolvedTradeByModId,
+    vmaxOverrides,
+    uniqueTargetMatchedMods,
+    uniquePerfectionPct,
+    uniqueQuickFilters.league,
+    showFloatingToast,
+  ]);
 
   const handleOpenUniqueStatMapper = useCallback(
     (stat: UniqueStatLine) => {
@@ -3478,6 +3957,7 @@ export default function App() {
     if (detection.previousLeagueMissing && detection.autoFallbackLeague) {
       setQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
       setUniqueQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
+      setCustomQuickFilters((prev) => ({ ...prev, league: detection.autoFallbackLeague! }));
       setNewLeaguePrompt(null);
       showLeagueToast(
         'success',
@@ -3499,6 +3979,7 @@ export default function App() {
     if (result.nextSelectedLeague !== quickFilters.league) {
       setQuickFilters((prev) => ({ ...prev, league: result.nextSelectedLeague }));
       setUniqueQuickFilters((prev) => ({ ...prev, league: result.nextSelectedLeague }));
+      setCustomQuickFilters((prev) => ({ ...prev, league: result.nextSelectedLeague }));
     }
     showLeagueToast(
       'success',
@@ -3537,6 +4018,7 @@ export default function App() {
     setLeagueState((prev) => addCustomLeagueToState(prev, clean));
     setQuickFilters((prev) => ({ ...prev, league: clean }));
     setUniqueQuickFilters((prev) => ({ ...prev, league: clean }));
+    setCustomQuickFilters((prev) => ({ ...prev, league: clean }));
     showLeagueToast('success', `Added and selected custom league "${clean}".`, 3000);
   };
 
@@ -3765,11 +4247,13 @@ export default function App() {
         multiplier: s.multiplier,
         direction: s.direction,
         ...(s.required ? { required: true } : {}),
+        ...(s.excluded ? { excluded: true } : {}),
         ...(s.required && s.reqValue?.trim() ? { reqValue: s.reqValue.trim() } : {}),
       })),
       ...(cleanVaal.length > 0 ? { vaalMods: cleanVaal } : {}),
       ...(Object.keys(activeVaalMins).length > 0 ? { vaalCountGroupMins: activeVaalMins } : {}),
       perfectionPct: uniquePerfectionPct,
+      ...(selectedUnique.variableModPool ? { targetMatchedMods: uniqueTargetMatchedMods } : {}),
       ...(uniqueManualMinOverride.trim() !== ''
         ? { manualMinOverride: uniqueManualMinOverride.trim() }
         : {}),
@@ -3777,10 +4261,27 @@ export default function App() {
     };
   };
 
+  const buildCleanCustomConfigForSave = (): SavedCustomConfig => ({
+    ...customConfig,
+    rows: customConfig.rows.map((r) => ({
+      id: r.id,
+      enabled: r.enabled,
+      label: r.label,
+      ...(r.tradeStatId ? { tradeStatId: r.tradeStatId } : {}),
+      ...(r.tradeStatType ? { tradeStatType: r.tradeStatType } : {}),
+      min: r.min,
+      max: r.max,
+      multiplier: r.multiplier,
+      mode: r.mode,
+      ...(r.mode === 'req' && r.reqMin?.trim() ? { reqMin: r.reqMin.trim() } : {}),
+    })),
+  });
+
   const handleSavePreset = (name: string, folderId: string | null, note: string = '') => {
     const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
     const isSavingMeta = itemMode === 'meta';
+    const isSavingCustom = itemMode === 'custom';
     const uniqueConfig = itemMode === 'unique' ? buildCurrentUniqueConfig() : undefined;
     const isSavingUnique = itemMode === 'unique' && Boolean(uniqueConfig);
 
@@ -3810,7 +4311,7 @@ export default function App() {
           filters: { ...quickFilters },
           tradeUrl: '',
         }
-      : isSavingUnique
+      : isSavingCustom
         ? {
             id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             name,
@@ -3819,50 +4320,75 @@ export default function App() {
             order: 0,
             createdAt: now,
             updatedAt: now,
-            presetType: 'unique',
-            itemMode: 'unique',
-            uniqueConfig,
-            categoryId: uniqueActiveCategory.id,
+            presetType: 'custom',
+            itemMode: 'custom',
+            customConfig: buildCleanCustomConfigForSave(),
+            categoryId: customConfig.categoryId || '',
             defenseSubtype: 'all',
-            baseType: activeUniqueBaseType || selectedUnique!.baseType,
+            baseType: customConfig.itemNameOrBase.trim(),
             maxIlvl: DEFAULT_MAX_ILVL,
-            selectedMods: uniqueConfig!.vaalMods ?? [],
+            selectedMods: [],
             threshold: {
-              targetMatchedMods: 1,
-              targetPerfectionPct: uniquePerfectionPct,
-              manualMinOverride: uniqueManualMinOverride,
-              isMinCleared: uniqueIsMinCleared,
+              targetMatchedMods: customConfig.targetN === 'all' ? 6 : customConfig.targetN,
+              targetPerfectionPct: customConfig.perfectionPct,
+              manualMinOverride: customConfig.manualMinOverride ?? '',
+              isMinCleared: Boolean(customConfig.isMinCleared),
             },
-            filters: {
-              ...uniqueQuickFilters,
-              rarity: 'unique',
-              openPrefix: false,
-              openSuffix: false,
-              modifiersMin: '',
-              modifiersMax: '',
-            },
-            tradeUrl,
+            filters: { ...customQuickFilters },
+            tradeUrl: customTradeDisabled ? '' : tradeUrl,
           }
-        : {
-            id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            name,
-            note: cleanNote,
-            folderId,
-            order: 0,
-            createdAt: now,
-            updatedAt: now,
-            categoryId: activeCategory.id,
-            defenseSubtype,
-            baseType,
-            maxIlvl,
-            selectedMods: normalizeSavedSelectedMods(selectedMods, isWaystoneActive),
-            ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
-            threshold: { ...thresholdSettings },
-            filters: { ...quickFilters },
-            ...(holisticTarget.mode !== 'off' ? { holisticTarget: { ...holisticTarget } } : {}),
-            ...(paretoSweep.enabled ? { paretoSweep: { ...paretoSweep } } : {}),
-            tradeUrl,
-          };
+        : isSavingUnique
+          ? {
+              id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name,
+              note: cleanNote,
+              folderId,
+              order: 0,
+              createdAt: now,
+              updatedAt: now,
+              presetType: 'unique',
+              itemMode: 'unique',
+              uniqueConfig,
+              categoryId: uniqueActiveCategory.id,
+              defenseSubtype: 'all',
+              baseType: activeUniqueBaseType || selectedUnique!.baseType,
+              maxIlvl: DEFAULT_MAX_ILVL,
+              selectedMods: uniqueConfig!.vaalMods ?? [],
+              threshold: {
+                targetMatchedMods: isVariablePoolUnique ? uniqueTargetMatchedMods : 1,
+                targetPerfectionPct: uniquePerfectionPct,
+                manualMinOverride: uniqueManualMinOverride,
+                isMinCleared: uniqueIsMinCleared,
+              },
+              filters: {
+                ...uniqueQuickFilters,
+                rarity: 'unique',
+                openPrefix: false,
+                openSuffix: false,
+                ...(isVariablePoolUnique ? {} : { modifiersMin: '', modifiersMax: '' }),
+              },
+              tradeUrl,
+            }
+          : {
+              id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name,
+              note: cleanNote,
+              folderId,
+              order: 0,
+              createdAt: now,
+              updatedAt: now,
+              categoryId: activeCategory.id,
+              defenseSubtype,
+              baseType,
+              maxIlvl,
+              selectedMods: normalizeSavedSelectedMods(selectedMods, isWaystoneActive),
+              ...(Object.keys(activeCountMins).length > 0 ? { countGroupMins: activeCountMins } : {}),
+              threshold: { ...thresholdSettings },
+              filters: { ...quickFilters },
+              ...(holisticTarget.mode !== 'off' ? { holisticTarget: { ...holisticTarget } } : {}),
+              ...(paretoSweep.enabled ? { paretoSweep: { ...paretoSweep } } : {}),
+              tradeUrl,
+            };
     if (isSavingMeta) {
       setActiveMetaPresetName(name);
       setActivePresetId(null);
@@ -3890,6 +4416,21 @@ export default function App() {
       return;
     }
 
+    if ((preset.presetType === 'custom' || preset.itemMode === 'custom') && preset.customConfig) {
+      const normalizedCustom =
+        normalizeSavedCustomConfig(preset.customConfig) ?? createDefaultCustomConfig();
+      const normalizedFilters = normalizeQuickTradeFilters(preset.filters);
+      setItemMode('custom');
+      setCustomConfig(normalizedCustom);
+      setCustomQuickFilters(normalizedFilters);
+      setActivePresetId(preset.id);
+      setSharedSetupBannerVisible(false);
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setSidebarOpen(false);
+      }
+      return;
+    }
+
     if (preset.itemMode === 'unique' && preset.uniqueConfig) {
       const cfg = preset.uniqueConfig;
       const hydrated = hydrateUniquePresetAgainstDb({
@@ -3902,6 +4443,7 @@ export default function App() {
       });
       const resolvedUniqueId = hydrated.unique?.id ?? cfg.uniqueId;
       const targetCatId = hydrated.unique?.categoryId ?? preset.categoryId;
+      const isVariablePool = Boolean(hydrated.unique?.variableModPool);
       const vaalPool = (database.modsByCategory[targetCatId] ?? []).filter(
         (m) => m.pool === 'corrupted'
       );
@@ -3921,6 +4463,7 @@ export default function App() {
           multiplier: st.multiplier,
           direction: st.direction,
           required: Boolean(st.required),
+          ...(st.excluded ? { excluded: true } : {}),
           reqValue: st.reqValue ?? '',
         }))
       );
@@ -3929,13 +4472,17 @@ export default function App() {
       setUniquePerfectionPct(cfg.perfectionPct);
       setUniqueManualMinOverride(cfg.manualMinOverride ?? '');
       setUniqueIsMinCleared(Boolean(cfg.isMinCleared));
+      setUniqueTargetMatchedMods(
+        typeof cfg.targetMatchedMods === 'number' && cfg.targetMatchedMods >= 1
+          ? Math.min(hydrated.unique?.maxRolledMods ?? 4, Math.floor(cfg.targetMatchedMods))
+          : hydrated.unique?.maxRolledMods ?? 4
+      );
       setUniqueQuickFilters({
         ...normalizedFilters,
         rarity: 'unique',
         openPrefix: false,
         openSuffix: false,
-        modifiersMin: '',
-        modifiersMax: '',
+        ...(isVariablePool ? {} : { modifiersMin: '', modifiersMax: '' }),
         sort: adaptSortOptionForContext(normalizedFilters.sort, targetCatId, 'all', database.categories),
       });
       if (hydrated.warningMessage) {
@@ -4083,6 +4630,7 @@ export default function App() {
     const cleanNote = normalizePresetNote(note);
     const now = new Date().toISOString();
     const isSavingMeta = itemMode === 'meta';
+    const isSavingCustom = itemMode === 'custom';
     const uniqueConfig = itemMode === 'unique' ? buildCurrentUniqueConfig() : undefined;
     const isSavingUnique = itemMode === 'unique' && Boolean(uniqueConfig);
 
@@ -4103,6 +4651,7 @@ export default function App() {
                 itemMode: 'meta' as const,
                 metaConfig: currentMetaConfig,
                 uniqueConfig: undefined,
+                customConfig: undefined,
                 categoryId: currentMetaConfig.gearScopeCategories[0] ?? activeCategory.id,
                 defenseSubtype: 'all' as const,
                 baseType: '',
@@ -4116,61 +4665,91 @@ export default function App() {
                 pinnedItem: undefined,
                 tradeUrl: '',
               }
-            : isSavingUnique
+            : isSavingCustom
               ? {
                   ...p,
                   name: trimmed,
                   note: cleanNote,
                   updatedAt: now,
-                  presetType: 'unique' as const,
-                  itemMode: 'unique' as const,
-                  uniqueConfig,
-                  metaConfig: undefined,
-                  categoryId: uniqueActiveCategory.id,
-                  defenseSubtype: 'all' as const,
-                  baseType: activeUniqueBaseType || selectedUnique!.baseType,
-                  maxIlvl: DEFAULT_MAX_ILVL,
-                  selectedMods: uniqueConfig!.vaalMods ?? [],
-                  countGroupMins: undefined,
-                  threshold: {
-                    targetMatchedMods: 1,
-                    targetPerfectionPct: uniquePerfectionPct,
-                    manualMinOverride: uniqueManualMinOverride,
-                    isMinCleared: uniqueIsMinCleared,
-                  },
-                  filters: {
-                    ...uniqueQuickFilters,
-                    rarity: 'unique' as const,
-                    openPrefix: false,
-                    openSuffix: false,
-                    modifiersMin: '',
-                    modifiersMax: '',
-                  },
-                  holisticTarget: undefined,
-                  paretoSweep: undefined,
-                  tradeUrl,
-                }
-              : {
-                  ...p,
-                  name: trimmed,
-                  note: cleanNote,
-                  updatedAt: now,
-                  presetType: undefined,
-                  itemMode: undefined,
+                  presetType: 'custom' as const,
+                  itemMode: 'custom' as const,
+                  customConfig: buildCleanCustomConfigForSave(),
                   uniqueConfig: undefined,
                   metaConfig: undefined,
-                  categoryId: activeCategory.id,
-                  defenseSubtype,
-                  baseType,
-                  maxIlvl,
-                  selectedMods: normalizeSavedSelectedMods(selectedMods, isWaystoneActive),
-                  countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
-                  threshold: { ...thresholdSettings },
-                  filters: { ...quickFilters },
-                  holisticTarget: holisticTarget.mode !== 'off' ? { ...holisticTarget } : undefined,
-                  paretoSweep: paretoSweep.enabled ? { ...paretoSweep } : undefined,
-                  tradeUrl,
+                  categoryId: customConfig.categoryId || '',
+                  defenseSubtype: 'all' as const,
+                  baseType: customConfig.itemNameOrBase.trim(),
+                  maxIlvl: DEFAULT_MAX_ILVL,
+                  selectedMods: [],
+                  countGroupMins: undefined,
+                  threshold: {
+                    targetMatchedMods: customConfig.targetN === 'all' ? 6 : customConfig.targetN,
+                    targetPerfectionPct: customConfig.perfectionPct,
+                    manualMinOverride: customConfig.manualMinOverride ?? '',
+                    isMinCleared: Boolean(customConfig.isMinCleared),
+                  },
+                  filters: { ...customQuickFilters },
+                  holisticTarget: undefined,
+                  paretoSweep: undefined,
+                  pinnedItem: undefined,
+                  tradeUrl: customTradeDisabled ? '' : tradeUrl,
                 }
+              : isSavingUnique
+                ? {
+                    ...p,
+                    name: trimmed,
+                    note: cleanNote,
+                    updatedAt: now,
+                    presetType: 'unique' as const,
+                    itemMode: 'unique' as const,
+                    uniqueConfig,
+                    metaConfig: undefined,
+                    customConfig: undefined,
+                    categoryId: uniqueActiveCategory.id,
+                    defenseSubtype: 'all' as const,
+                    baseType: activeUniqueBaseType || selectedUnique!.baseType,
+                    maxIlvl: DEFAULT_MAX_ILVL,
+                    selectedMods: uniqueConfig!.vaalMods ?? [],
+                    countGroupMins: undefined,
+                    threshold: {
+                      targetMatchedMods: isVariablePoolUnique ? uniqueTargetMatchedMods : 1,
+                      targetPerfectionPct: uniquePerfectionPct,
+                      manualMinOverride: uniqueManualMinOverride,
+                      isMinCleared: uniqueIsMinCleared,
+                    },
+                    filters: {
+                      ...uniqueQuickFilters,
+                      rarity: 'unique' as const,
+                      openPrefix: false,
+                      openSuffix: false,
+                      ...(isVariablePoolUnique ? {} : { modifiersMin: '', modifiersMax: '' }),
+                    },
+                    holisticTarget: undefined,
+                    paretoSweep: undefined,
+                    tradeUrl,
+                  }
+                : {
+                    ...p,
+                    name: trimmed,
+                    note: cleanNote,
+                    updatedAt: now,
+                    presetType: undefined,
+                    itemMode: undefined,
+                    uniqueConfig: undefined,
+                    metaConfig: undefined,
+                    customConfig: undefined,
+                    categoryId: activeCategory.id,
+                    defenseSubtype,
+                    baseType,
+                    maxIlvl,
+                    selectedMods: normalizeSavedSelectedMods(selectedMods, isWaystoneActive),
+                    countGroupMins: Object.keys(activeCountMins).length > 0 ? activeCountMins : undefined,
+                    threshold: { ...thresholdSettings },
+                    filters: { ...quickFilters },
+                    holisticTarget: holisticTarget.mode !== 'off' ? { ...holisticTarget } : undefined,
+                    paretoSweep: paretoSweep.enabled ? { ...paretoSweep } : undefined,
+                    tradeUrl,
+                  }
           : p
       );
       if ((target.folderId ?? null) !== (folderId ?? null)) {
@@ -4281,6 +4860,25 @@ export default function App() {
         threshold: DEFAULT_THRESHOLD_SETTINGS,
         filters: quickFilters,
       });
+    } else if (itemMode === 'custom') {
+      hash = encodeSharedSetupToHash({
+        itemMode: 'custom',
+        customConfig: buildCleanCustomConfigForSave(),
+        categoryId: customConfig.categoryId || '',
+        defenseSubtype: 'all',
+        baseType: customConfig.itemNameOrBase.trim(),
+        maxIlvl: DEFAULT_MAX_ILVL,
+        selectedMods: [],
+        categoryModById: new Map(),
+        manualMappings,
+        threshold: {
+          targetMatchedMods: customConfig.targetN === 'all' ? 6 : customConfig.targetN,
+          targetPerfectionPct: customConfig.perfectionPct,
+          manualMinOverride: customConfig.manualMinOverride ?? '',
+          isMinCleared: Boolean(customConfig.isMinCleared),
+        },
+        filters: customQuickFilters,
+      });
     } else if (itemMode === 'unique' && selectedUnique) {
       const uniqueConfig = buildCurrentUniqueConfig()!;
       const vaalModMap = new Map<string, ModDefinition>(
@@ -4298,7 +4896,7 @@ export default function App() {
         categoryModById: vaalModMap,
         manualMappings,
         threshold: {
-          targetMatchedMods: 1,
+          targetMatchedMods: isVariablePoolUnique ? uniqueTargetMatchedMods : 1,
           targetPerfectionPct: uniquePerfectionPct,
           manualMinOverride: uniqueManualMinOverride,
           isMinCleared: uniqueIsMinCleared,
@@ -4308,8 +4906,7 @@ export default function App() {
           rarity: 'unique',
           openPrefix: false,
           openSuffix: false,
-          modifiersMin: '',
-          modifiersMax: '',
+          ...(isVariablePoolUnique ? {} : { modifiersMin: '', modifiersMax: '' }),
         },
       });
     } else {
@@ -4675,6 +5272,7 @@ export default function App() {
               onClick={() => {
                 setQuickFilters((prev) => ({ ...prev, league: newLeaguePrompt }));
                 setUniqueQuickFilters((prev) => ({ ...prev, league: newLeaguePrompt }));
+                setCustomQuickFilters((prev) => ({ ...prev, league: newLeaguePrompt }));
                 setNewLeaguePrompt(null);
                 showLeagueToast('success', `Switched active league to ${newLeaguePrompt}`, 3500);
               }}
@@ -4883,6 +5481,17 @@ export default function App() {
                       : `Open Next Band (${paretoNextBand?.index ?? 1}/${paretoBands.length}) ↵`}
                   </span>
                 </button>
+              ) : customTradeDisabled ? (
+                <button
+                  type="button"
+                  disabled
+                  data-testid="header-open-trade-btn"
+                  title="Add or link at least one Database stat to open a PoE 2 Trade search"
+                  className="h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md text-xs font-semibold bg-[#1c1c24] text-[#6d6a62] border border-[#2a2a36] cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>Open in PoE 2 Trade</span>
+                </button>
               ) : (
                 <a
                   href={tradeUrl}
@@ -4895,7 +5504,11 @@ export default function App() {
                       : 'Open in PoE 2 Trade (Shortcut: Enter)'
                   }
                   className={`h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    activeMappedCount > 0 || hasActiveWaystoneFilters
+                    (itemMode === 'custom'
+                      ? customSummary.mappedActiveCount > 0
+                      : itemMode === 'unique'
+                        ? uniqueDeltaCalc.mappedActiveCount > 0
+                        : activeMappedCount > 0 || hasActiveWaystoneFilters)
                       ? 'bg-[#c89b3c] text-[#0c0c0e] hover:bg-[#d9ac4c]'
                       : 'bg-[#2a2720] text-[#b4a075] border border-[#4a3d24] hover:bg-[#332e24] hover:text-[#e5d8b8]'
                   }`}
@@ -4915,11 +5528,22 @@ export default function App() {
 
               <button
                 type="button"
+                disabled={customTradeDisabled}
                 data-testid="header-copy-link-btn"
-                onClick={() => void handleCopyTradeLink()}
+                onClick={() => {
+                  if (!customTradeDisabled) void handleCopyTradeLink();
+                }}
                 aria-label="Copy Link"
-                title="Copy PoE 2 Trade search URL"
-                className="h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2 xl:px-2.5 rounded-md text-xs font-medium bg-[#1a1a23] border border-[#2f2f3c] text-[#ecebe6] hover:bg-[#242430] hover:border-[#424254] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title={
+                  customTradeDisabled
+                    ? 'Add or link at least one Database stat to copy a PoE 2 Trade link'
+                    : 'Copy PoE 2 Trade search URL'
+                }
+                className={`h-8 hidden sm:inline-flex items-center justify-center gap-1.5 px-2 xl:px-2.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                  customTradeDisabled
+                    ? 'bg-[#16161d] border-[#262632] text-[#66645e] cursor-not-allowed'
+                    : 'bg-[#1a1a23] border-[#2f2f3c] text-[#ecebe6] hover:bg-[#242430] hover:border-[#424254] cursor-pointer'
+                }`}
               >
                 {copiedHeaderLink ? (
                   <Check className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
@@ -5181,6 +5805,19 @@ export default function App() {
                       >
                         Meta-Preset
                       </button>
+                      <button
+                        type="button"
+                        data-testid="mode-btn-custom"
+                        aria-pressed={itemMode === 'custom'}
+                        onClick={() => setItemMode('custom')}
+                        className={`px-2.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          itemMode === 'custom'
+                            ? 'bg-[#132238] text-[#dbeafe] border border-[#3b82f6]/75 shadow-xs'
+                            : 'text-[#8f8c83] hover:text-[#93c5fd] border border-transparent'
+                        }`}
+                      >
+                        Custom
+                      </button>
                     </div>
                   </div>
 
@@ -5300,6 +5937,15 @@ export default function App() {
                       onMaxIlvlChange={setMetaMaxIlvl}
                       onSearchQueryChange={setMetaSearchQuery}
                     />
+                  ) : itemMode === 'custom' ? (
+                    <div className="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-2 h-[38px] px-2.5 rounded bg-[#0e0e13] border border-[#242432]">
+                      <span className="text-xs text-[#9c9990] truncate">
+                        Build custom weighted sums from <span className="text-[#93c5fd] font-medium">PoE 2 DB stats</span> (full Trade search) or <span className="text-[#e5d8b8] font-medium">Manual</span> roll ranges.
+                      </span>
+                      <span className="text-[11px] font-mono text-[#7f7d75] whitespace-nowrap shrink-0">
+                        {customSummary.mappedActiveCount} DB · {customSummary.manualActiveCount} Manual
+                      </span>
+                    </div>
                   ) : (
                     /* Unique Mode Top Controls: Searchable Unique Selector + Optional Variant + Paste Item */
                     <div className="flex-1 min-w-0 flex flex-wrap sm:flex-nowrap items-end gap-2.5">
@@ -5448,7 +6094,37 @@ export default function App() {
                 )}
               </section>
 
-              {itemMode === 'unique' ? (
+              {itemMode === 'custom' ? (
+                <CustomWorkspace
+                  categories={database.categories}
+                  categoryId={customConfig.categoryId}
+                  itemNameOrBase={customConfig.itemNameOrBase}
+                  formula={customConfig.formula}
+                  rows={customConfig.rows}
+                  perRowWeightById={customSummary.perRowWeightById}
+                  dbSearchIndex={customDbSearchIndex}
+                  onCategoryChange={(catId) =>
+                    setCustomConfig((prev) => ({ ...prev, categoryId: catId }))
+                  }
+                  onItemNameOrBaseChange={(val) =>
+                    setCustomConfig((prev) => ({ ...prev, itemNameOrBase: val }))
+                  }
+                  onAddDbRow={handleAddCustomDbRow}
+                  onAddManualRow={handleAddCustomManualRow}
+                  onLinkRowToDb={handleLinkCustomRowToDb}
+                  onUnlinkRowFromDb={handleUnlinkCustomRowFromDb}
+                  onToggleRow={handleToggleCustomRow}
+                  onLabelChange={handleCustomRowLabelChange}
+                  onMinChange={handleCustomRowMinChange}
+                  onMaxChange={handleCustomRowMaxChange}
+                  onMultiplierChange={handleCustomRowMultiplierChange}
+                  onFlipMultiplierSign={handleCustomRowFlipSign}
+                  onCycleRowMode={handleCustomRowCycleMode}
+                  onReqMinChange={handleCustomRowReqMinChange}
+                  onDeleteRow={handleDeleteCustomRow}
+                  onClearAllRows={handleClearAllCustomRows}
+                />
+              ) : itemMode === 'unique' ? (
                 <UniqueWorkspace
                   uniques={allUniques}
                   selectedUnique={selectedUnique}
@@ -5474,6 +6150,7 @@ export default function App() {
                   onDirectionToggle={handleToggleUniqueStatDirection}
                   onMultiplierChange={handleUniqueStatMultiplierChange}
                   onToggleRequired={handleToggleUniqueStatRequired}
+                  onToggleExcluded={handleToggleUniqueStatExcluded}
                   onReqValueChange={handleUniqueStatReqValueChange}
                   onOpenUniqueStatMapper={handleOpenUniqueStatMapper}
                   onToggleVaalMod={handleToggleUniqueVaalMod}
@@ -5483,6 +6160,7 @@ export default function App() {
                   onOpenVaalMapper={handleOpenMapper}
                   onSetVmaxOverride={handleSetVmaxOverride}
                   onClearVmaxOverride={handleClearVmaxOverride}
+                  onCloneToCustom={handleCloneUniqueToCustom}
                 />
               ) : itemMode === 'meta' ? (
                 <MetaWorkspace
@@ -5545,6 +6223,7 @@ export default function App() {
                       setCountGroupMins({});
                     }}
                     onOpenMapper={handleOpenMapper}
+                    onCloneToCustom={handleCloneRareToCustom}
                   />
 
                   {/* Vertically Grouped Mod List (PSEUDO MODS -> BASE MODS -> DESECRATED -> ESSENCE -> VAAL) */}
@@ -5630,63 +6309,98 @@ export default function App() {
               uniquePerfectionPct={uniquePerfectionPct}
               uniqueManualMinOverride={uniqueManualMinOverride}
               uniqueIsMinCleared={uniqueIsMinCleared}
+              uniqueMaxRolledMods={selectedUnique?.maxRolledMods}
+              uniqueTargetMatchedMods={uniqueTargetMatchedMods}
+              onUniqueTargetMatchedModsChange={setUniqueTargetMatchedMods}
               onUniquePerfectionChange={(patch) => {
                 if (patch.perfectionPct !== undefined) setUniquePerfectionPct(patch.perfectionPct);
                 if (patch.manualMinOverride !== undefined)
                   setUniqueManualMinOverride(patch.manualMinOverride);
                 if (patch.isMinCleared !== undefined) setUniqueIsMinCleared(patch.isMinCleared);
               }}
-              category={itemMode === 'unique' ? uniqueActiveCategory : activeCategory}
-              defenseSubtype={itemMode === 'unique' ? 'all' : defenseSubtype}
-              holisticAutoFields={itemMode === 'unique' ? undefined : holisticAutoFields}
-              weightedSumTierEstimate={itemMode === 'unique' ? null : weightedSumTierEstimate}
-              maxIlvl={itemMode === 'unique' ? DEFAULT_MAX_ILVL : maxIlvl}
+              customFormula={customConfig.formula}
+              customTargetN={customConfig.targetN}
+              customPerfectionPct={customConfig.perfectionPct}
+              customManualMinOverride={customConfig.manualMinOverride}
+              customIsMinCleared={customConfig.isMinCleared}
+              customSummary={customSummary}
+              onCustomSettingsChange={handleCustomSettingsChange}
+              category={
+                itemMode === 'custom'
+                  ? customActiveCategory
+                  : itemMode === 'unique'
+                    ? uniqueActiveCategory
+                    : activeCategory
+              }
+              defenseSubtype={itemMode === 'rare' ? defenseSubtype : 'all'}
+              holisticAutoFields={itemMode === 'rare' ? holisticAutoFields : undefined}
+              weightedSumTierEstimate={itemMode === 'rare' ? weightedSumTierEstimate : null}
+              maxIlvl={itemMode === 'rare' ? maxIlvl : DEFAULT_MAX_ILVL}
               mappedSelectedCount={
-                itemMode === 'unique' ? uniqueDeltaCalc.mappedActiveCount : activeMappedCount
+                itemMode === 'custom'
+                  ? customSummary.mappedActiveCount
+                  : itemMode === 'unique'
+                    ? uniqueDeltaCalc.mappedActiveCount
+                    : activeMappedCount
               }
               weightedModCount={
-                itemMode === 'unique'
-                  ? uniqueDeltaCalc.weightedStatCount
-                  : mappedSelectedEntries.length
+                itemMode === 'custom'
+                  ? customSummary.weightedActiveCount
+                  : itemMode === 'unique'
+                    ? uniqueDeltaCalc.weightedStatCount
+                    : mappedSelectedEntries.length
               }
-              waystoneBonusCount={itemMode === 'unique' ? 0 : waystoneBonusCount}
-              waystonePenaltyCount={itemMode === 'unique' ? 0 : waystonePenaltyCount}
+              waystoneBonusCount={itemMode === 'rare' ? waystoneBonusCount : 0}
+              waystonePenaltyCount={itemMode === 'rare' ? waystonePenaltyCount : 0}
               requiredModCount={
-                itemMode === 'unique'
-                  ? uniqueDeltaCalc.requiredStatCount
-                  : constraintGroupData.requiredModCount
+                itemMode === 'custom'
+                  ? customSummary.reqActiveCount
+                  : itemMode === 'unique'
+                    ? uniqueDeltaCalc.requiredStatCount
+                    : constraintGroupData.requiredModCount
               }
               notModCount={
-                itemMode === 'unique'
-                  ? uniqueDeltaCalc.notStatCount
-                  : constraintGroupData.notModCount
+                itemMode === 'custom'
+                  ? customSummary.notActiveCount
+                  : itemMode === 'unique'
+                    ? uniqueDeltaCalc.notStatCount
+                    : constraintGroupData.notModCount
               }
               countModCount={
-                itemMode === 'unique'
-                  ? uniqueDeltaCalc.countStatCount
-                  : constraintGroupData.countModCount
+                itemMode === 'custom'
+                  ? 0
+                  : itemMode === 'unique'
+                    ? uniqueDeltaCalc.countStatCount
+                    : constraintGroupData.countModCount
               }
               activeCountGroups={
-                itemMode === 'unique' ? uniqueDeltaCalc.activeVaalCountGroups : activeCountGroups
+                itemMode === 'custom'
+                  ? []
+                  : itemMode === 'unique'
+                    ? uniqueDeltaCalc.activeVaalCountGroups
+                    : activeCountGroups
               }
               totalSelectedCount={
-                itemMode === 'unique'
-                  ? selectedUniqueStats.length + uniqueVaalMods.length
-                  : resolvedSelectedMods.length
+                itemMode === 'custom'
+                  ? customConfig.rows.filter((r) => r.enabled).length
+                  : itemMode === 'unique'
+                    ? selectedUniqueStats.length + uniqueVaalMods.length
+                    : resolvedSelectedMods.length
               }
               thresholdSettings={thresholdSettings}
               thresholdCalc={thresholdCalc}
               filters={
-                itemMode === 'unique'
-                  ? {
-                      ...uniqueQuickFilters,
-                      rarity: 'unique',
-                      openPrefix: false,
-                      openSuffix: false,
-                      modifiersMin: '',
-                      modifiersMax: '',
-                    }
-                  : effectiveQuickFilters
+                itemMode === 'custom'
+                  ? customQuickFilters
+                  : itemMode === 'unique'
+                    ? {
+                        ...uniqueQuickFilters,
+                        rarity: 'unique',
+                        openPrefix: false,
+                        openSuffix: false,
+                        ...(isVariablePoolUnique ? {} : { modifiersMin: '', modifiersMax: '' }),
+                      }
+                    : effectiveQuickFilters
               }
               availableLeagues={availableLeagues}
               isRefreshingLeagues={isRefreshingLeagues}
@@ -5705,10 +6419,19 @@ export default function App() {
                   : handleCountGroupMinChange
               }
               onFiltersChange={(patch) => {
+                if (itemMode === 'custom') {
+                  setCustomQuickFilters((prev) => ({ ...prev, ...patch }));
+                  if ('league' in patch && patch.league) {
+                    setQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+                    setUniqueQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+                  }
+                  return;
+                }
                 if (itemMode === 'unique') {
                   setUniqueQuickFilters((prev) => ({ ...prev, ...patch, rarity: 'unique' }));
                   if ('league' in patch && patch.league) {
                     setQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+                    setCustomQuickFilters((prev) => ({ ...prev, league: patch.league! }));
                   }
                   return;
                 }
@@ -5722,6 +6445,7 @@ export default function App() {
                 setQuickFilters((prev) => ({ ...prev, ...patch }));
                 if ('league' in patch && patch.league) {
                   setUniqueQuickFilters((prev) => ({ ...prev, league: patch.league! }));
+                  setCustomQuickFilters((prev) => ({ ...prev, league: patch.league! }));
                 }
                 if ('maxReqLvl' in patch) {
                   const nextRawLvl = patch.maxReqLvl ?? '';
@@ -5833,24 +6557,51 @@ export default function App() {
                 }
               : null
           }
+          customSummary={
+            itemMode === 'custom'
+              ? {
+                  subject:
+                    customConfig.itemNameOrBase.trim() ||
+                    customActiveCategory?.label ||
+                    'Custom Sheet',
+                  rowCount: customConfig.rows.length,
+                  mappedCount: customSummary.mappedActiveCount,
+                  manualCount: customSummary.manualActiveCount,
+                  formulaLabel:
+                    customConfig.formula === 'span'
+                      ? 'Span (100/(Max-Min))'
+                      : 'Standard (100/Max)',
+                }
+              : null
+          }
           folders={folders}
           category={
             presetModalState?.mode === 'edit' && presetModalState.preset
               ? database.categories.find((c) => c.id === presetModalState.preset!.categoryId) ??
                 activeCategory
-              : itemMode === 'unique'
-                ? uniqueActiveCategory
-                : activeCategory
+              : itemMode === 'custom'
+                ? customActiveCategory ?? activeCategory
+                : itemMode === 'unique'
+                  ? uniqueActiveCategory
+                  : activeCategory
           }
           defenseSubtype={defenseSubtype}
-          baseType={itemMode === 'unique' ? activeUniqueBaseType : baseType}
+          baseType={
+            itemMode === 'custom'
+              ? customConfig.itemNameOrBase.trim()
+              : itemMode === 'unique'
+                ? activeUniqueBaseType
+                : baseType
+          }
           maxIlvl={itemMode === 'meta' ? metaMaxIlvl : maxIlvl}
           selectedCount={
-            itemMode === 'meta'
-              ? metaSelectedMods.length
-              : itemMode === 'unique'
-                ? selectedUniqueStats.length
-                : resolvedSelectedMods.length
+            itemMode === 'custom'
+              ? customConfig.rows.filter((r) => r.enabled).length
+              : itemMode === 'meta'
+                ? metaSelectedMods.length
+                : itemMode === 'unique'
+                  ? selectedUniqueStats.length
+                  : resolvedSelectedMods.length
           }
           onClose={() => setPresetModalState(null)}
           onSave={(name, folderId, note) => {
