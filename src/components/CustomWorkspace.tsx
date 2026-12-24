@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Database,
+  FileSpreadsheet,
   Link2,
   Plus,
   Search,
@@ -47,6 +48,7 @@ interface CustomWorkspaceProps {
   onReqMinChange: (rowId: string, rawVal: string) => void;
   onDeleteRow: (rowId: string) => void;
   onClearAllRows: () => void;
+  onOpenExportImport?: () => void;
 }
 
 const GROUP_BADGE_STYLES: Record<string, string> = {
@@ -90,6 +92,7 @@ export const CustomWorkspace: React.FC<CustomWorkspaceProps> = ({
   onReqMinChange,
   onDeleteRow,
   onClearAllRows,
+  onOpenExportImport,
 }) => {
   const [dbQuery, setDbQuery] = useState('');
   const [dbDropdownOpen, setDbDropdownOpen] = useState(false);
@@ -173,7 +176,7 @@ export const CustomWorkspace: React.FC<CustomWorkspaceProps> = ({
       >
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
           {/* Item Category (optional) */}
-          <div className="md:col-span-4">
+          <div className="md:col-span-3">
             <label
               htmlFor="custom-category-select"
               className="block text-[10px] font-mono uppercase tracking-wider text-[#8f8c83] mb-1"
@@ -220,23 +223,35 @@ export const CustomWorkspace: React.FC<CustomWorkspaceProps> = ({
           </div>
 
           {/* Quick Actions */}
-          <div className="md:col-span-4 flex items-center justify-end gap-1.5">
+          <div className="md:col-span-5 flex items-center justify-end gap-1.5">
             <button
               type="button"
               data-testid="custom-add-manual-btn"
               onClick={onAddManualRow}
-              className="h-8 px-2.5 inline-flex items-center gap-1 rounded bg-[#221c12] border border-[#6e5225] text-xs font-medium text-[#f5d88e] hover:bg-[#2c2416] hover:border-[#c89b3c] transition-colors cursor-pointer"
+              className="h-8 px-2.5 inline-flex items-center gap-1 rounded bg-[#221c12] border border-[#6e5225] text-xs font-medium text-[#f5d88e] hover:bg-[#2c2416] hover:border-[#c89b3c] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Add Manual Mod</span>
+              <span>Add Manual</span>
             </button>
+            {onOpenExportImport && (
+              <button
+                type="button"
+                data-testid="custom-text-io-btn"
+                onClick={onOpenExportImport}
+                title="Export / Import Text (Excel TSV & Gemini AI Prompt)"
+                className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded bg-[#171722] border border-[#323246] text-xs font-medium text-[#dad7ce] hover:bg-[#20202e] hover:border-[#c89b3c]/60 hover:text-[#f5f3ec] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#c4b5fd]" />
+                <span>Export / Import</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="custom-copy-weights-btn"
               onClick={handleCopyAllWeights}
               disabled={rows.length === 0}
               title="Copy table as Excel / Sheets TSV (Mod, Min, Max, Mult, Weight, Mode)"
-              className="h-8 px-2.5 inline-flex items-center gap-1 rounded bg-[#181822] border border-[#2f2f3d] text-xs font-medium text-[#dcd9d0] hover:border-[#c89b3c]/70 hover:text-[#f5e3b3] disabled:opacity-40 transition-colors cursor-pointer"
+              className="h-8 px-2.5 inline-flex items-center gap-1 rounded bg-[#181822] border border-[#2f2f3d] text-xs font-medium text-[#dcd9d0] hover:border-[#c89b3c]/70 hover:text-[#f5e3b3] disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
             >
               {copiedAll ? (
                 <Check className="w-3.5 h-3.5 text-[#34d399]" />

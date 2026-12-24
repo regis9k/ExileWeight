@@ -14,7 +14,7 @@ import {
 } from './metaPresetTextCodec';
 
 test('v1.041 buildMetaPresetAiPrompt: excludes 6 technical count pseudos while preserving raw TSV, uses zero-edit conversational BUILD CONTEXT, >= 0.5 scale, Rarity/utility, smart attributes, slot-aware Holistic & anti-hallucination rules', () => {
-  assert.equal(APP_VERSION, '1.047');
+  assert.equal(APP_VERSION, '1.048');
 
   const starter = createStarterDatabase();
   const activePool = aggregateMetaModPool({

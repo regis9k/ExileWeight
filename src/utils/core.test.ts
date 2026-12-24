@@ -4270,7 +4270,7 @@ test('Clean Refresh UX feedback, technical diagnostic logging, and APP_VERSION 1
   }
 
   // 3. APP_VERSION bumped to 1.044 and footer hover tooltip formatting
-  assert.equal(APP_VERSION, '1.047');
+  assert.equal(APP_VERSION, '1.048');
   assert.equal(
     formatVersionTooltip('1.006', '2026-12-05T18:05:00.000Z', 'a1b2c3d'),
     'ExileWeight v1.006 · Build: 2026-12-05 18:05 UTC · a1b2c3d'
@@ -15613,7 +15613,7 @@ test('v1.038 Holistic overlay emission across ALL modes (single/dual defence & w
 });
 
 test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affix caps, base-type tag filtering, global vs (Local) stat audit, Trade payload, clipboard, uniques & overlay', () => {
-  assert.equal(APP_VERSION, '1.047');
+  assert.equal(APP_VERSION, '1.048');
   assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 16);
 
   // 1. Category registry & dynamic affix caps
@@ -16219,7 +16219,7 @@ test('v1.039 PoE 2 Jewels & Time-Lost Jewels: RePoE pipeline, dynamic 2+2=4 affi
 });
 
 test('v1.040: Charm, Life Flask, Mana Flask, Precursor Tablet & Relic — caps, RePoE, Sanctum stats, base-tag filtering, clipboard, uniques & Meta-Preset isolation', () => {
-  assert.equal(APP_VERSION, '1.047');
+  assert.equal(APP_VERSION, '1.048');
 
   // 1. Category registry, dynamic affix caps, Trade slugs, requirements/sockets/pseudos/Meta isolation
   const charmCat = POE2_CATEGORIES.find((c) => c.id === 'flask.charm')!;
@@ -16786,7 +16786,7 @@ test('v1.040: Charm, Life Flask, Mana Flask, Precursor Tablet & Relic — caps, 
 });
 
 test('v1.042: Strict enchant-only VAAL stat isolation, Pandemonium Sanctuary clipboard/equipped regression, IN HOLISTIC / Auto-Holistic / IN PSEUDO VAAL coverage & schema v13', () => {
-  assert.equal(APP_VERSION, '1.047');
+  assert.equal(APP_VERSION, '1.048');
   assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 16);
 
   // 1. Strict enchant.* / implicit.* Trade stat isolation for VAAL (pool === 'corrupted') mods

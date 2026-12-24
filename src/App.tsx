@@ -301,6 +301,8 @@ import { ModListSections } from './components/ModListSections';
 import { PasteItemModal } from './components/PasteItemModal';
 import { PresetsSidebar } from './components/PresetsSidebar';
 import { PresetModalMode, SavePresetModal } from './components/SavePresetModal';
+import { CustomPresetTextModal } from './components/CustomPresetTextModal';
+import { CustomPresetImportResult } from './utils/customPresetTextCodec';
 import { RarePresetTextModal } from './components/RarePresetTextModal';
 import {
   RarePresetImportResult,
@@ -310,6 +312,11 @@ import { ResistTunerModal } from './components/ResistTunerModal';
 import { ResolvedSelectedMod, SelectedModsStrip } from './components/SelectedModsStrip';
 import { StatIdMapperModal } from './components/StatIdMapperModal';
 import { TradeFiltersPanel } from './components/TradeFiltersPanel';
+import { UniquePresetTextModal } from './components/UniquePresetTextModal';
+import {
+  UniquePresetImportResult,
+  buildUniquePresetExportPool,
+} from './utils/uniquePresetTextCodec';
 import { UniqueSelectorDropdown } from './components/UniqueSelectorDropdown';
 import { UniqueWorkspace } from './components/UniqueWorkspace';
 import { UpdateDatabaseModal } from './components/UpdateDatabaseModal';
@@ -530,6 +537,8 @@ export default function App() {
   const [equippedOverviewOpen, setEquippedOverviewOpen] = useState(false);
   const [metaTextModalOpen, setMetaTextModalOpen] = useState(false);
   const [rareTextModalOpen, setRareTextModalOpen] = useState(false);
+  const [uniqueTextModalOpen, setUniqueTextModalOpen] = useState(false);
+  const [customTextModalOpen, setCustomTextModalOpen] = useState(false);
   const [resistTunerProfile, setResistTunerProfile] = useState<ResistTunerProfile>(() =>
     loadResistTunerProfile()
   );
@@ -2548,6 +2557,8 @@ export default function App() {
     equippedOverviewOpen ||
     metaTextModalOpen ||
     rareTextModalOpen ||
+    uniqueTextModalOpen ||
+    customTextModalOpen ||
     resistTunerModalOpen ||
     Boolean(mappingMod) ||
     Boolean(pendingImportBackup) ||
@@ -3775,6 +3786,37 @@ export default function App() {
       const breakdown = parts.length > 0 ? ` (${parts.join(', ')})` : '';
       showTransientToast(
         `Imported ${result.totalActiveCount} ${result.totalActiveCount === 1 ? 'mod' : 'mods'}${breakdown}`
+      );
+    },
+    [showTransientToast]
+  );
+
+  const handleApplyUniqueTextImport = useCallback(
+    (result: UniquePresetImportResult) => {
+      setSelectedUniqueStats(result.nextSelectedUniqueStats);
+      setUniqueVaalMods(result.nextSelectedVaalMods);
+      setUniqueTextModalOpen(false);
+      const parts: string[] = [];
+      if (result.weightedCount > 0) parts.push(`${result.weightedCount} weighted`);
+      if (result.reqCount > 0) parts.push(`${result.reqCount} REQ`);
+      if (result.notCount > 0) parts.push(`${result.notCount} NOT`);
+      const breakdown = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+      showTransientToast(
+        `Imported ${result.totalActiveCount} Unique ${result.totalActiveCount === 1 ? 'mod' : 'mods'}${breakdown}`
+      );
+    },
+    [showTransientToast]
+  );
+
+  const handleApplyCustomTextImport = useCallback(
+    (result: CustomPresetImportResult) => {
+      setCustomConfig((prev) => ({
+        ...prev,
+        rows: result.nextRows,
+      }));
+      setCustomTextModalOpen(false);
+      showTransientToast(
+        `Imported ${result.totalRowCount} custom ${result.totalRowCount === 1 ? 'row' : 'rows'} (${result.linkedCount} DB · ${result.manualCount} Manual)`
       );
     },
     [showTransientToast]
@@ -5210,6 +5252,40 @@ export default function App() {
     categoryBases,
   ]);
 
+  // Lazy export pool for Unique Mode Export / Import modal — computed ONLY while open
+  // so normal affix click latency remains strictly < 2ms.
+  const uniqueTextExportPool = useMemo(() => {
+    if (!uniqueTextModalOpen || !selectedUnique) return null;
+    const variantLabel =
+      selectedUnique.variants.length >= 2
+        ? selectedUnique.variants[selectedUniqueVariant - 1] ?? null
+        : null;
+    return buildUniquePresetExportPool({
+      unique: selectedUnique,
+      activeBaseType: activeUniqueBaseType || selectedUnique.baseType,
+      activeCategoryLabel: uniqueActiveCategory.label,
+      variantLabel,
+      rollableImplicits: activeUniqueLines.rollableImplicits,
+      rollableExplicits: activeUniqueLines.rollableExplicits,
+      fixedLines: activeUniqueLines.fixedLines,
+      vaalMods: uniqueCategoryVaalMods,
+      maxIlvl,
+      vmaxOverrides,
+    });
+  }, [
+    uniqueTextModalOpen,
+    selectedUnique,
+    selectedUniqueVariant,
+    activeUniqueBaseType,
+    uniqueActiveCategory.label,
+    activeUniqueLines.rollableImplicits,
+    activeUniqueLines.rollableExplicits,
+    activeUniqueLines.fixedLines,
+    uniqueCategoryVaalMods,
+    maxIlvl,
+    vmaxOverrides,
+  ]);
+
   // Group categories for clean <optgroup> selector (includes Flasks & Charms, Endgame / Farming, and dynamic Patch 1.0 'other' group)
   const groupedCategories = useMemo(() => {
     const groups: Array<{ group: ItemCategoryMeta['group']; label: string; items: ItemCategoryMeta[] }> = [
@@ -5989,6 +6065,18 @@ export default function App() {
 
                       <button
                         type="button"
+                        data-testid="unique-text-io-btn"
+                        disabled={!selectedUnique}
+                        onClick={() => setUniqueTextModalOpen(true)}
+                        title="Export / Import Text (Excel TSV & Gemini AI Prompt)"
+                        className="h-[38px] inline-flex items-center gap-1.5 px-2.5 rounded text-xs font-medium bg-[#171722] border border-[#323246] text-[#dad7ce] hover:bg-[#20202e] hover:border-[#c89b3c]/60 hover:text-[#f5f3ec] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-[#c4b5fd]" />
+                        <span>Export / Import</span>
+                      </button>
+
+                      <button
+                        type="button"
                         data-testid="paste-item-open-btn"
                         onClick={() => {
                           setPasteItemInitialText('');
@@ -6123,6 +6211,7 @@ export default function App() {
                   onReqMinChange={handleCustomRowReqMinChange}
                   onDeleteRow={handleDeleteCustomRow}
                   onClearAllRows={handleClearAllCustomRows}
+                  onOpenExportImport={() => setCustomTextModalOpen(true)}
                 />
               ) : itemMode === 'unique' ? (
                 <UniqueWorkspace
@@ -6755,6 +6844,51 @@ export default function App() {
             onApplyImport={handleApplyRareTextImport}
           />
         )}
+      </ErrorBoundary>
+      <ErrorBoundary
+        variant="modal"
+        title="Unique Text Modal Error"
+        onResetView={() => setUniqueTextModalOpen(false)}
+      >
+        {uniqueTextExportPool && (
+          <UniquePresetTextModal
+            isOpen={uniqueTextModalOpen}
+            onClose={() => setUniqueTextModalOpen(false)}
+            pool={uniqueTextExportPool}
+            selectedUniqueStats={selectedUniqueStats}
+            selectedVaalMods={uniqueVaalMods}
+            presetName={(() => {
+              if (!activePresetId) return null;
+              const activePreset = presets.find((p) => p.id === activePresetId);
+              if (!activePreset || activePreset.presetType !== 'unique') return null;
+              return activePreset.name;
+            })()}
+            onApplyImport={handleApplyUniqueTextImport}
+          />
+        )}
+      </ErrorBoundary>
+      <ErrorBoundary
+        variant="modal"
+        title="Custom Text Modal Error"
+        onResetView={() => setCustomTextModalOpen(false)}
+      >
+        <CustomPresetTextModal
+          isOpen={customTextModalOpen}
+          onClose={() => setCustomTextModalOpen(false)}
+          rows={customConfig.rows}
+          dbSearchIndex={customDbSearchIndex}
+          categoryLabel={customActiveCategory?.label ?? null}
+          itemNameOrBase={customConfig.itemNameOrBase}
+          formula={customConfig.formula}
+          targetN={customConfig.targetN}
+          presetName={(() => {
+            if (!activePresetId) return null;
+            const activePreset = presets.find((p) => p.id === activePresetId);
+            if (!activePreset || activePreset.presetType !== 'custom') return null;
+            return activePreset.name;
+          })()}
+          onApplyImport={handleApplyCustomTextImport}
+        />
       </ErrorBoundary>
       <ErrorBoundary
         variant="modal"

@@ -207,13 +207,15 @@ const GUIDE_TABS: GuideTabConfig[] = [
         title: 'Meta-Preset & Custom Weight Mode',
         body: (
           <>
-            Define build-wide <span className="text-[#ecebe6]">Meta-Preset</span> pools with{' '}
-            <span className="font-mono text-[#ecebe6]">Export / Import</span> (Excel TSV &amp; AI
-            Prompt), or switch to <span className="font-mono text-[#93c5fd]">Custom</span> mode to
-            mix indexed PoE 2 Trade stats (with custom <span className="font-mono text-[#ecebe6]">Min/Max</span>{' '}
-            &amp; <span className="font-mono text-[#e0b455]">Standard / Span</span> formulas) with
-            manual <span className="font-mono text-[#fbbf24]">Calc Only</span> rows — or clone any
-            setup via <span className="font-mono text-[#93c5fd]">→ Custom</span>.
+            Use <span className="font-mono text-[#ecebe6]">Export / Import</span> (Excel TSV &amp;
+            Gemini AI Prompt) across all four modes —{' '}
+            <span className="text-[#ecebe6]">Rare / Craft</span>,{' '}
+            <span className="text-[#ecebe6]">Unique</span>,{' '}
+            <span className="text-[#ecebe6]">Meta-Preset</span> &amp;{' '}
+            <span className="font-mono text-[#93c5fd]">Custom</span>. Mix indexed PoE 2 Trade stats
+            with custom <span className="font-mono text-[#ecebe6]">Min/Max</span> &amp;{' '}
+            <span className="font-mono text-[#e0b455]">Standard / Span</span> formulas, or clone
+            any setup via <span className="font-mono text-[#93c5fd]">→ Custom</span>.
           </>
         ),
       },
