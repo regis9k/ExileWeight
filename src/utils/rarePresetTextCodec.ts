@@ -167,6 +167,18 @@ export function getRareExportSection(mod: ModDefinition): {
       section: 'desecrated',
     };
   }
+  if (mod.pool === 'otherworldly') {
+    return {
+      sectionCode: mod.affixType === 'suffix' ? 'OTHERWORLDLY_SUF' : 'OTHERWORLDLY_PRE',
+      section: 'otherworldly',
+    };
+  }
+  if (mod.pool === 'genesis') {
+    return {
+      sectionCode: mod.affixType === 'suffix' ? 'GENESIS_SUF' : 'GENESIS_PRE',
+      section: 'genesis',
+    };
+  }
   if (mod.pool === 'essence') {
     return {
       sectionCode: mod.affixType === 'suffix' ? 'ESSENCE_SUF' : 'ESSENCE_PRE',
@@ -249,6 +261,10 @@ export function buildRarePresetExportPool(params: {
     BASE_SUF: [],
     DESEC_PRE: [],
     DESEC_SUF: [],
+    OTHERWORLDLY_PRE: [],
+    OTHERWORLDLY_SUF: [],
+    GENESIS_PRE: [],
+    GENESIS_SUF: [],
     ESSENCE_PRE: [],
     ESSENCE_SUF: [],
     VAAL: [],
@@ -286,6 +302,10 @@ export function buildRarePresetExportPool(params: {
     'BASE_SUF',
     'DESEC_PRE',
     'DESEC_SUF',
+    'OTHERWORLDLY_PRE',
+    'OTHERWORLDLY_SUF',
+    'GENESIS_PRE',
+    'GENESIS_SUF',
     'ESSENCE_PRE',
     'ESSENCE_SUF',
     'VAAL',

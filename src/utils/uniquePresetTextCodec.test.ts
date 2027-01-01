@@ -114,8 +114,8 @@ function makeStandardUniqueWithGrantsSkill(): {
   };
 }
 
-test('APP_VERSION is bumped to 1.048', () => {
-  assert.equal(APP_VERSION, '1.048');
+test('APP_VERSION is bumped to 1.049', () => {
+  assert.equal(APP_VERSION, '1.049');
 });
 
 test('normalizeUniqueModMatchKey normalizes # templates, (min-max) ranges, and bare ranges identically', () => {

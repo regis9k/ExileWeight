@@ -382,6 +382,8 @@ const VALID_META_SECTION_SET = new Set<MetaPresetSection>([
   'pseudo',
   'base',
   'desecrated',
+  'otherworldly',
+  'genesis',
   'essence',
   'corrupted',
 ]);

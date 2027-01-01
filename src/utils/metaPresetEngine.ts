@@ -78,6 +78,8 @@ const VALID_META_SECTIONS = new Set<MetaPresetSection>([
   'pseudo',
   'base',
   'desecrated',
+  'otherworldly',
+  'genesis',
   'essence',
   'corrupted',
 ]);
@@ -98,11 +100,13 @@ export function createDefaultMetaPresetConfig(
 }
 
 /**
- * Classifies a ModDefinition into one of the 5 Meta-Preset sections.
+ * Classifies a ModDefinition into one of the 7 Meta-Preset sections.
  */
 export function getModMetaSection(mod: ModDefinition): MetaPresetSection {
   if (mod.isPseudo) return 'pseudo';
   if (mod.pool === 'desecrated') return 'desecrated';
+  if (mod.pool === 'otherworldly') return 'otherworldly';
+  if (mod.pool === 'genesis') return 'genesis';
   if (mod.pool === 'essence' || mod.isCustom) return 'essence';
   if (mod.pool === 'corrupted') return 'corrupted';
   return 'base';
@@ -209,12 +213,16 @@ export interface AggregatedMetaModPool {
   baseSuffixes: AggregatedMetaModEntry[];
   desecratedPrefixes: AggregatedMetaModEntry[];
   desecratedSuffixes: AggregatedMetaModEntry[];
+  otherworldlyPrefixes: AggregatedMetaModEntry[];
+  otherworldlySuffixes: AggregatedMetaModEntry[];
+  genesisPrefixes: AggregatedMetaModEntry[];
+  genesisSuffixes: AggregatedMetaModEntry[];
   essencePrefixes: AggregatedMetaModEntry[];
   essenceSuffixes: AggregatedMetaModEntry[];
   corruptedImplicits: AggregatedMetaModEntry[];
   allEntries: AggregatedMetaModEntry[];
   byPoolKey: Map<string, AggregatedMetaModEntry>;
-  /** For each scoped categoryId, set of poolKeys present in that category (all 5 sections) */
+  /** For each scoped categoryId, set of poolKeys present in that category (all 7 sections) */
   slotKeysByCategory: Map<string, Set<string>>;
   totalEssenceBeforeExclusiveFilter: number;
   hiddenEssenceCount: number;
@@ -463,6 +471,10 @@ export function aggregateMetaModPool(params: {
   const baseSuffixes: AggregatedMetaModEntry[] = [];
   const desecratedPrefixes: AggregatedMetaModEntry[] = [];
   const desecratedSuffixes: AggregatedMetaModEntry[] = [];
+  const otherworldlyPrefixes: AggregatedMetaModEntry[] = [];
+  const otherworldlySuffixes: AggregatedMetaModEntry[] = [];
+  const genesisPrefixes: AggregatedMetaModEntry[] = [];
+  const genesisSuffixes: AggregatedMetaModEntry[] = [];
   const essencePrefixes: AggregatedMetaModEntry[] = [];
   const essenceSuffixes: AggregatedMetaModEntry[] = [];
   const corruptedImplicits: AggregatedMetaModEntry[] = [];
@@ -540,6 +552,12 @@ export function aggregateMetaModPool(params: {
     } else if (entry.section === 'desecrated') {
       if (entry.displayAffixType === 'suffix') desecratedSuffixes.push(entry);
       else desecratedPrefixes.push(entry);
+    } else if (entry.section === 'otherworldly') {
+      if (entry.displayAffixType === 'suffix') otherworldlySuffixes.push(entry);
+      else otherworldlyPrefixes.push(entry);
+    } else if (entry.section === 'genesis') {
+      if (entry.displayAffixType === 'suffix') genesisSuffixes.push(entry);
+      else genesisPrefixes.push(entry);
     } else if (entry.section === 'essence') {
       if (entry.displayAffixType === 'suffix') essenceSuffixes.push(entry);
       else essencePrefixes.push(entry);
@@ -564,6 +582,10 @@ export function aggregateMetaModPool(params: {
   baseSuffixes.sort(sortBySlotCountThenText);
   desecratedPrefixes.sort(sortBySlotCountThenText);
   desecratedSuffixes.sort(sortBySlotCountThenText);
+  otherworldlyPrefixes.sort(sortBySlotCountThenText);
+  otherworldlySuffixes.sort(sortBySlotCountThenText);
+  genesisPrefixes.sort(sortBySlotCountThenText);
+  genesisSuffixes.sort(sortBySlotCountThenText);
   essencePrefixes.sort(sortBySlotCountThenText);
   essenceSuffixes.sort(sortBySlotCountThenText);
   corruptedImplicits.sort(sortBySlotCountThenText);
@@ -574,6 +596,10 @@ export function aggregateMetaModPool(params: {
     baseSuffixes,
     desecratedPrefixes,
     desecratedSuffixes,
+    otherworldlyPrefixes,
+    otherworldlySuffixes,
+    genesisPrefixes,
+    genesisSuffixes,
     essencePrefixes,
     essenceSuffixes,
     corruptedImplicits,

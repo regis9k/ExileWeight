@@ -895,6 +895,27 @@ export const VERIFIED_REPOE_TRADE_MAP: Record<string, string> = {
   'map_delirium_splinter_stack_size_+%': 'stat_3836551197',
   'map_rare_monster_additional_modifier_chance_%_with_rollover': 'stat_3732878551',
   map_unique_monster_num_additional_modifiers: 'stat_3371085671',
+  // Confirmed PoE 2 Otherworldly & Genesis Tree global stat hashes (prevents any local/global ambiguity)
+  'spell_damage_+%': 'stat_2974417149',
+  'spell_critical_strike_chance_+%': 'stat_737908626',
+  'base_spell_critical_strike_multiplier_+': 'stat_274716455',
+  all_spell_skill_gem_level_plus: 'stat_124131830',
+  'arcane_surge_effect_on_self_+%': 'stat_2103650854',
+  'curse_effect_+%': 'stat_2353576063',
+  'base_damage_removed_from_mana_before_life_%': 'stat_458438597',
+  'minion_damage_+%': 'stat_1589917703',
+  'minion_maximum_life_+%': 'stat_770672621',
+  minion_skill_gem_level_plus: 'stat_2162097452',
+  'offering_effect_+%': 'stat_3191479793',
+  'exposure_effect_+%': 'stat_2074866941',
+  'invocation_skill_maximum_energy_+%': 'stat_1615901249',
+  'spell_damage_%_to_gain_as_cold': 'stat_825116955',
+  'spell_damage_%_to_gain_as_fire': 'stat_1321054058',
+  'spell_damage_%_to_gain_as_lightning': 'stat_323800555',
+  'spell_damage_%_to_gain_as_chaos': 'stat_555706343',
+  'non_skill_base_physical_damage_%_to_gain_as_cold': 'stat_758893621',
+  fire_spell_additional_critical_strike_chance_permyriad: 'stat_3399401168',
+  base_maximum_seals_for_skill: 'stat_4147510958',
 };
 
 export type TradeStatResolutionTier =
@@ -968,7 +989,10 @@ export function getPreferredPoolTypesForMod(mod: ModDefinition): string[] {
     return ['sanctum', 'explicit', 'implicit', 'desecrated', 'fractured', 'pseudo'];
   }
   if (mod.pool === 'corrupted') return ['enchant', 'implicit'];
-  if (mod.pool === 'desecrated') return ['desecrated', 'explicit', 'fractured', 'pseudo'];
+  if (mod.pool === 'desecrated' || mod.pool === 'otherworldly') {
+    return ['desecrated', 'explicit', 'fractured', 'pseudo'];
+  }
+  if (mod.pool === 'genesis') return ['explicit', 'desecrated', 'fractured', 'pseudo'];
   if (mod.poolLabel && /\bfractured\b/i.test(mod.poolLabel)) {
     return ['fractured', 'explicit', 'desecrated', 'pseudo'];
   }

@@ -64,8 +64,8 @@ import {
 } from './uniqueParser';
 
 test('v1.047: APP_VERSION is 1.047 and CURRENT_REPOE_SCHEMA_VERSION is 16', () => {
-  assert.equal(APP_VERSION, '1.048');
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 16);
+  assert.equal(APP_VERSION, '1.049');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 17);
 });
 
 test('v1.047: Custom Mode engine calculates Standard vs Span formulas, negative Mult, negative roll ranges, and Top-N caps accurately', () => {

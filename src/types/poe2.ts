@@ -19,7 +19,14 @@ export type DefenseSubtype =
 
 export type AffixType = 'prefix' | 'suffix' | 'implicit';
 
-export type ModPoolType = 'base' | 'desecrated' | 'essence' | 'corrupted' | 'special';
+export type ModPoolType =
+  | 'base'
+  | 'desecrated'
+  | 'essence'
+  | 'otherworldly'
+  | 'genesis'
+  | 'corrupted'
+  | 'special';
 
 export interface ItemCategoryMeta {
   id: string; // Internal & PoE 2 Trade category ID, e.g., 'armour.gloves', 'weapon.bow'
@@ -382,7 +389,14 @@ export interface SavedCustomConfig {
   }>;
 }
 
-export type MetaPresetSection = 'pseudo' | 'base' | 'desecrated' | 'essence' | 'corrupted';
+export type MetaPresetSection =
+  | 'pseudo'
+  | 'base'
+  | 'desecrated'
+  | 'essence'
+  | 'otherworldly'
+  | 'genesis'
+  | 'corrupted';
 
 export type ConcreteDefenseSubtype = Exclude<DefenseSubtype, 'all'>;
 

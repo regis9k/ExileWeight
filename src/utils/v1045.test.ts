@@ -54,8 +54,8 @@ import { resolveUniqueCategory } from './uniqueParser';
 import { calculateWeightedSumThreshold } from './weightCalculator';
 
 test('v1.045: APP_VERSION is 1.045, schema version is 15, and map.waystone category registry is properly configured', () => {
-  assert.equal(APP_VERSION, '1.048');
-  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 16);
+  assert.equal(APP_VERSION, '1.049');
+  assert.equal(CURRENT_REPOE_SCHEMA_VERSION, 17);
 
   const wsCat = POE2_CATEGORIES.find((c) => c.id === 'map.waystone');
   assert.ok(wsCat, 'Expected map.waystone category to exist in POE2_CATEGORIES');

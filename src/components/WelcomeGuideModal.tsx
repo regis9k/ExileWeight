@@ -92,6 +92,8 @@ const GUIDE_TABS: GuideTabConfig[] = [
             <span className="font-mono text-[#e0b455]">Resist Tuner</span> to auto-scale resist
             weights from your character deficits, alongside{' '}
             <span className="text-[#ecebe6]">DESECRATED</span>,{' '}
+            <span className="text-[#a5b4fc]">OTHERWORLDLY</span>,{' '}
+            <span className="text-[#6ee7b7]">GENESIS TREE</span>,{' '}
             <span className="text-[#ecebe6]">ESSENCE</span> &amp;{' '}
             <span className="text-[#ecebe6]">VAAL</span>.
           </>

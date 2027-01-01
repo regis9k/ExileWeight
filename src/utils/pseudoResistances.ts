@@ -1157,15 +1157,16 @@ export function buildAllPseudoMods(params: {
     if (mod.tradeStatId) hintHashes.add(getEntryHash(mod.tradeStatId));
     if (mod.isHybrid) continue;
     const isBase = mod.pool === 'base';
-    const isDes = mod.pool === 'desecrated';
-    const isPoolRoll = isBase || isDes || mod.pool === 'corrupted' || mod.pool === 'essence';
+    const isDes = mod.pool === 'desecrated' || mod.pool === 'otherworldly';
+    const isGen = mod.pool === 'genesis';
+    const isPoolRoll = isBase || isDes || isGen || mod.pool === 'corrupted' || mod.pool === 'essence';
     if (!isPoolRoll) continue;
     const item: IndexedCategoryMod = { mod, norm: getSignAgnosticModText(mod.text) };
     poolRollMods.push(item);
     if (isBase) {
       baseMods.push(item);
       baseOrDesecratedMods.push(item);
-    } else if (isDes) {
+    } else if (isDes || isGen) {
       baseOrDesecratedMods.push(item);
     }
   }

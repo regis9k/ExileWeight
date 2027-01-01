@@ -74,6 +74,8 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
     let pre = 0;
     let suf = 0;
     let des = 0;
+    let oth = 0;
+    let gen = 0;
     let ess = 0;
     let vaal = 0;
     let other = 0;
@@ -85,6 +87,10 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
         vaal += 1;
       } else if (mod.pool === 'desecrated') {
         des += 1;
+      } else if (mod.pool === 'otherworldly') {
+        oth += 1;
+      } else if (mod.pool === 'genesis') {
+        gen += 1;
       } else if (mod.pool === 'essence') {
         ess += 1;
       } else if (mod.affixType === 'prefix') {
@@ -101,6 +107,8 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
     if (pre > 0) parts.push(`${pre} PRE`);
     if (suf > 0) parts.push(`${suf} SUF`);
     if (des > 0) parts.push(`${des} DES`);
+    if (oth > 0) parts.push(`${oth} OTH`);
+    if (gen > 0) parts.push(`${gen} GEN`);
     if (ess > 0) parts.push(`${ess} ESS`);
     if (vaal > 0) parts.push(`${vaal} VAAL`);
     if (other > 0) parts.push(`${other} OTHER`);
@@ -281,11 +289,15 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                   ? 'text-[#f87171]'
                   : mod.pool === 'desecrated'
                     ? 'text-[#c084fc]'
-                    : mod.pool === 'essence'
-                      ? 'text-[#22d3ee]'
-                      : mod.affixType === 'prefix'
-                        ? 'text-[#60a5fa]'
-                        : 'text-[#34d399]';
+                    : mod.pool === 'otherworldly'
+                      ? 'text-[#a5b4fc]'
+                      : mod.pool === 'genesis'
+                        ? 'text-[#6ee7b7]'
+                        : mod.pool === 'essence'
+                          ? 'text-[#22d3ee]'
+                          : mod.affixType === 'prefix'
+                            ? 'text-[#60a5fa]'
+                            : 'text-[#34d399]';
 
               const poolShort = mod.isPseudo
                 ? 'PSEUDO'
@@ -293,11 +305,15 @@ export const SelectedModsStrip: React.FC<SelectedModsStripProps> = ({
                   ? 'VAAL'
                   : mod.pool === 'desecrated'
                     ? 'DES'
-                    : mod.pool === 'essence'
-                      ? 'ESS'
-                      : mod.affixType === 'prefix'
-                        ? 'PRE'
-                        : 'SUF';
+                    : mod.pool === 'otherworldly'
+                      ? 'OTH'
+                      : mod.pool === 'genesis'
+                        ? 'GEN'
+                        : mod.pool === 'essence'
+                          ? 'ESS'
+                          : mod.affixType === 'prefix'
+                            ? 'PRE'
+                            : 'SUF';
 
               const cardStyleClass = isNotMode
                 ? 'bg-[#211318] border-[#7f1d2d]/80'

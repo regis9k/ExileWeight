@@ -874,7 +874,9 @@ function selectBestCandidateMod(
   const poolScore = (mod: ModDefinition): number => {
     if (tag === 'desecrated') {
       if (mod.pool === 'desecrated') return 100;
+      if (mod.pool === 'otherworldly') return 95;
       if (mod.pool === 'base') return 60;
+      if (mod.pool === 'genesis') return 50;
       if (mod.pool === 'essence') return 40;
       return 20;
     }
@@ -883,8 +885,10 @@ function selectBestCandidateMod(
     }
     // explicit / fractured / crafted
     if (mod.pool === 'base') return 100;
+    if (mod.pool === 'genesis') return 85;
     if (mod.pool === 'essence' && !mod.isCustom) return 80;
     if (mod.isCustom) return 70;
+    if (mod.pool === 'otherworldly') return 60;
     if (mod.pool === 'special') return 50;
     if (mod.pool === 'desecrated') return 30;
     return 10;

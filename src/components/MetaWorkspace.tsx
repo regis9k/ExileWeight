@@ -41,6 +41,8 @@ export const MetaWorkspace: React.FC<MetaWorkspaceProps> = ({
   const [pseudoExpanded, setPseudoExpanded] = useState(false);
   const [baseExpanded, setBaseExpanded] = useState(true);
   const [desecratedExpanded, setDesecratedExpanded] = useState(true);
+  const [otherworldlyExpanded, setOtherworldlyExpanded] = useState(true);
+  const [genesisExpanded, setGenesisExpanded] = useState(true);
   const [essenceExpanded, setEssenceExpanded] = useState(true);
   const [vaalExpanded, setVaalExpanded] = useState(true);
 
@@ -68,6 +70,18 @@ export const MetaWorkspace: React.FC<MetaWorkspaceProps> = ({
     const desecratedSuffixes = normalizedQuery
       ? pool.desecratedSuffixes.filter(matches)
       : pool.desecratedSuffixes;
+    const otherworldlyPrefixes = normalizedQuery
+      ? pool.otherworldlyPrefixes.filter(matches)
+      : pool.otherworldlyPrefixes;
+    const otherworldlySuffixes = normalizedQuery
+      ? pool.otherworldlySuffixes.filter(matches)
+      : pool.otherworldlySuffixes;
+    const genesisPrefixes = normalizedQuery
+      ? pool.genesisPrefixes.filter(matches)
+      : pool.genesisPrefixes;
+    const genesisSuffixes = normalizedQuery
+      ? pool.genesisSuffixes.filter(matches)
+      : pool.genesisSuffixes;
     const essencePrefixes = normalizedQuery
       ? pool.essencePrefixes.filter(matches)
       : pool.essencePrefixes;
@@ -84,6 +98,10 @@ export const MetaWorkspace: React.FC<MetaWorkspaceProps> = ({
       baseSuffixes.length +
       desecratedPrefixes.length +
       desecratedSuffixes.length +
+      otherworldlyPrefixes.length +
+      otherworldlySuffixes.length +
+      genesisPrefixes.length +
+      genesisSuffixes.length +
       essencePrefixes.length +
       essenceSuffixes.length +
       corruptedImplicits.length;
@@ -95,6 +113,10 @@ export const MetaWorkspace: React.FC<MetaWorkspaceProps> = ({
       baseSuffixes,
       desecratedPrefixes,
       desecratedSuffixes,
+      otherworldlyPrefixes,
+      otherworldlySuffixes,
+      genesisPrefixes,
+      genesisSuffixes,
       essencePrefixes,
       essenceSuffixes,
       corruptedImplicits,
@@ -374,6 +396,134 @@ export const MetaWorkspace: React.FC<MetaWorkspaceProps> = ({
                       <p className="px-4 py-4 text-xs text-[#7d708e]">None for this scope.</p>
                     ) : (
                       filtered.desecratedSuffixes.map(renderRow)
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* SECTION 2B: OTHERWORLDLY MODS */}
+          {(filtered.otherworldlyPrefixes.length > 0 || filtered.otherworldlySuffixes.length > 0) && (
+            <section
+              aria-label="Meta Otherworldly Mods"
+              data-testid="meta-otherworldly-section"
+              className="rounded-lg border border-[#3a4585]/75 bg-[#121420] overflow-hidden"
+            >
+              <button
+                type="button"
+                onClick={() => setOtherworldlyExpanded((prev) => !prev)}
+                aria-expanded={otherworldlyExpanded}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 bg-[#171b2e] border-b border-[#2e386d]/75 hover:bg-[#1d223a] transition-colors cursor-pointer"
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {otherworldlyExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-[#818cf8]" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-[#818cf8]" />
+                  )}
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#1e254c] text-[#a5b4fc] border border-[#434f99]">
+                    OTH
+                  </span>
+                  <h2 className="font-display text-sm font-semibold text-[#e6e9ff] tracking-wide">
+                    Otherworldly Mods
+                  </h2>
+                  <span className="text-xs text-[#9ca4d1]">
+                    {filtered.otherworldlyPrefixes.length + filtered.otherworldlySuffixes.length} mods
+                  </span>
+                </div>
+              </button>
+
+              {otherworldlyExpanded && (
+                <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[#262d52]">
+                  <div>
+                    <div className="flex items-center justify-between px-3 py-1.5 bg-[#10121d] border-b border-[#22294a]">
+                      <span className="text-[11px] font-medium text-[#a5b4fc]">
+                        Otherworldly Prefixes ({filtered.otherworldlyPrefixes.length})
+                      </span>
+                      <span className="text-[10px] font-mono text-[#6a729e]">Mult · Mode</span>
+                    </div>
+                    {filtered.otherworldlyPrefixes.length === 0 ? (
+                      <p className="px-4 py-4 text-xs text-[#737aa3]">None for this scope.</p>
+                    ) : (
+                      filtered.otherworldlyPrefixes.map(renderRow)
+                    )}
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between px-3 py-1.5 bg-[#10121d] border-b border-[#22294a]">
+                      <span className="text-[11px] font-medium text-[#a5b4fc]">
+                        Otherworldly Suffixes ({filtered.otherworldlySuffixes.length})
+                      </span>
+                      <span className="text-[10px] font-mono text-[#6a729e]">Mult · Mode</span>
+                    </div>
+                    {filtered.otherworldlySuffixes.length === 0 ? (
+                      <p className="px-4 py-4 text-xs text-[#737aa3]">None for this scope.</p>
+                    ) : (
+                      filtered.otherworldlySuffixes.map(renderRow)
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* SECTION 2C: GENESIS TREE MODS */}
+          {(filtered.genesisPrefixes.length > 0 || filtered.genesisSuffixes.length > 0) && (
+            <section
+              aria-label="Meta Genesis Tree Mods"
+              data-testid="meta-genesis-section"
+              className="rounded-lg border border-[#1f6250]/75 bg-[#0f1816] overflow-hidden"
+            >
+              <button
+                type="button"
+                onClick={() => setGenesisExpanded((prev) => !prev)}
+                aria-expanded={genesisExpanded}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 bg-[#12231e] border-b border-[#1c4f41]/80 hover:bg-[#162d27] transition-colors cursor-pointer"
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {genesisExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-[#34d399]" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-[#34d399]" />
+                  )}
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#113329] text-[#6ee7b7] border border-[#24705a]">
+                    GEN
+                  </span>
+                  <h2 className="font-display text-sm font-semibold text-[#e2f9f1] tracking-wide">
+                    Genesis Tree Mods
+                  </h2>
+                  <span className="text-xs text-[#89bfb0]">
+                    {filtered.genesisPrefixes.length + filtered.genesisSuffixes.length} mods
+                  </span>
+                </div>
+              </button>
+
+              {genesisExpanded && (
+                <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[#1b3d33]">
+                  <div>
+                    <div className="flex items-center justify-between px-3 py-1.5 bg-[#0d1513] border-b border-[#18352d]">
+                      <span className="text-[11px] font-medium text-[#6ee7b7]">
+                        Genesis Tree Prefixes ({filtered.genesisPrefixes.length})
+                      </span>
+                      <span className="text-[10px] font-mono text-[#5c8a7c]">Mult · Mode</span>
+                    </div>
+                    {filtered.genesisPrefixes.length === 0 ? (
+                      <p className="px-4 py-4 text-xs text-[#698d82]">None for this scope.</p>
+                    ) : (
+                      filtered.genesisPrefixes.map(renderRow)
+                    )}
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between px-3 py-1.5 bg-[#0d1513] border-b border-[#18352d]">
+                      <span className="text-[11px] font-medium text-[#6ee7b7]">
+                        Genesis Tree Suffixes ({filtered.genesisSuffixes.length})
+                      </span>
+                      <span className="text-[10px] font-mono text-[#5c8a7c]">Mult · Mode</span>
+                    </div>
+                    {filtered.genesisSuffixes.length === 0 ? (
+                      <p className="px-4 py-4 text-xs text-[#698d82]">None for this scope.</p>
+                    ) : (
+                      filtered.genesisSuffixes.map(renderRow)
                     )}
                   </div>
                 </div>

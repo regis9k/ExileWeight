@@ -19,6 +19,8 @@ const SECTION_STYLE: Record<
   pseudo: { label: 'PSEUDO', colorClass: 'text-[#93c5fd]' },
   base: { label: 'BASE', colorClass: 'text-[#60a5fa]' },
   desecrated: { label: 'DES', colorClass: 'text-[#c084fc]' },
+  otherworldly: { label: 'OTH', colorClass: 'text-[#a5b4fc]' },
+  genesis: { label: 'GEN', colorClass: 'text-[#6ee7b7]' },
   essence: { label: 'ESS', colorClass: 'text-[#22d3ee]' },
   corrupted: { label: 'VAAL', colorClass: 'text-[#f87171]' },
 };
@@ -41,6 +43,8 @@ export const MetaSelectedModsStrip: React.FC<MetaSelectedModsStripProps> = ({
       pseudo: 0,
       base: 0,
       desecrated: 0,
+      otherworldly: 0,
+      genesis: 0,
       essence: 0,
       corrupted: 0,
     };
@@ -53,6 +57,8 @@ export const MetaSelectedModsStrip: React.FC<MetaSelectedModsStripProps> = ({
     if (counts.pseudo > 0) parts.push(`${counts.pseudo} PSEUDO`);
     if (counts.base > 0) parts.push(`${counts.base} BASE`);
     if (counts.desecrated > 0) parts.push(`${counts.desecrated} DES`);
+    if (counts.otherworldly > 0) parts.push(`${counts.otherworldly} OTH`);
+    if (counts.genesis > 0) parts.push(`${counts.genesis} GEN`);
     if (counts.essence > 0) parts.push(`${counts.essence} ESS`);
     if (counts.corrupted > 0) parts.push(`${counts.corrupted} VAAL`);
     return { weightedCount: weighted, notCount: not, inlineSummary: parts.join(' · ') };

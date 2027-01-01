@@ -93,6 +93,8 @@ const KNOWN_TAG_WORDS = new Set([
   'normal',
   'corrupted',
   'desecrated',
+  'otherworldly',
+  'genesis',
   'base',
   'tier',
   'ilvl',
@@ -155,10 +157,10 @@ const HEADER_LINE_RX =
   /^(?:mod|mods|stat|stats|affix|affixes|name|tier|ilvl|level|lvl|weight|tags?|total|chance|group|pool|source|show\s+all|collapse|expand|essence\s+mods?|modifiers?)(?:[\s,|/:;-]+(?:mod|mods|stat|stats|affix|affixes|name|tier|ilvl|level|lvl|weight|tags?|total|chance|group|pool|source|%|#))*$/i;
 
 const PREFIX_HEADER_RX =
-  /^(?:(?:essence|perfect\s+essence|greater\s+essence|lesser\s+essence|normal\s+essence|base|desecrated|corrupted)\s+)?prefix(?:es)?(?:\s*[\(\[]?\d+[\)\]]?)?\s*:?$/i;
+  /^(?:(?:essence|perfect\s+essence|greater\s+essence|lesser\s+essence|normal\s+essence|base|desecrated|otherworldly|genesis(?:\s+tree)?|corrupted)\s+)?prefix(?:es)?(?:\s*[\(\[]?\d+[\)\]]?)?\s*:?$/i;
 
 const SUFFIX_HEADER_RX =
-  /^(?:(?:essence|perfect\s+essence|greater\s+essence|lesser\s+essence|normal\s+essence|base|desecrated|corrupted)\s+)?suffix(?:es)?(?:\s*[\(\[]?\d+[\)\]]?)?\s*:?$/i;
+  /^(?:(?:essence|perfect\s+essence|greater\s+essence|lesser\s+essence|normal\s+essence|base|desecrated|otherworldly|genesis(?:\s+tree)?|corrupted)\s+)?suffix(?:es)?(?:\s*[\(\[]?\d+[\)\]]?)?\s*:?$/i;
 
 const PURE_NUMBER_OR_TIER_RX =
   /^(?:t\d+|tier\s*\d+|ilvl\s*\d+|lvl\s*\d+|level\s*\d+|[+-]?\d+(?:[.,]\d+)?%?(?:\s*-\s*\d+(?:[.,]\d+)?%?)?|—|-|n\/a)$/i;

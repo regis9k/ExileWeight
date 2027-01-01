@@ -20,6 +20,10 @@ export type MetaExportSectionCode =
   | 'BASE_SUF'
   | 'DESEC_PRE'
   | 'DESEC_SUF'
+  | 'OTHERWORLDLY_PRE'
+  | 'OTHERWORLDLY_SUF'
+  | 'GENESIS_PRE'
+  | 'GENESIS_SUF'
   | 'ESSENCE_PRE'
   | 'ESSENCE_SUF'
   | 'VAAL';
@@ -155,6 +159,12 @@ export function getMetaExportSectionCode(entry: AggregatedMetaModEntry): MetaExp
   if (entry.section === 'desecrated') {
     return entry.displayAffixType === 'suffix' ? 'DESEC_SUF' : 'DESEC_PRE';
   }
+  if (entry.section === 'otherworldly') {
+    return entry.displayAffixType === 'suffix' ? 'OTHERWORLDLY_SUF' : 'OTHERWORLDLY_PRE';
+  }
+  if (entry.section === 'genesis') {
+    return entry.displayAffixType === 'suffix' ? 'GENESIS_SUF' : 'GENESIS_PRE';
+  }
   if (entry.section === 'essence') {
     return entry.displayAffixType === 'suffix' ? 'ESSENCE_SUF' : 'ESSENCE_PRE';
   }
@@ -208,6 +218,10 @@ function getOrderedPoolEntries(pool: AggregatedMetaModPool): AggregatedMetaModEn
     ...pool.baseSuffixes,
     ...pool.desecratedPrefixes,
     ...pool.desecratedSuffixes,
+    ...pool.otherworldlyPrefixes,
+    ...pool.otherworldlySuffixes,
+    ...pool.genesisPrefixes,
+    ...pool.genesisSuffixes,
     ...pool.essencePrefixes,
     ...pool.essenceSuffixes,
     ...pool.corruptedImplicits,
@@ -277,12 +291,12 @@ export function buildMetaPresetAiPrompt(
   const holisticInstructions: string[] = [];
   if (metaContext.autoHolisticArmour === 'on') {
     holisticInstructions.push(
-      'Auto-Holistic Armour is ON: skip local Armour, Evasion Rating, and Energy Shield mods across `BASE/DESEC/ESSENCE/VAAL` that only roll on armour slots (`Body Armour`, `Helmet`, `Gloves`, `Boots`, shields/focus) since Holistic Defence targets them automatically. Always check the `Slots` column — global or jewellery/jewel defence mods (e.g. `Amulet`, `Ring`, `Jewel`, `Time-Lost Jewel`) and global `VAAL` mods (`+#% to all Maximum Elemental Resistances`, `+# to Spirit`, `#% increased Movement Speed`) should still be weighted if valuable.'
+      'Auto-Holistic Armour is ON: skip local Armour, Evasion Rating, and Energy Shield mods across `BASE/DESEC/OTHERWORLDLY/GENESIS/ESSENCE/VAAL` that only roll on armour slots (`Body Armour`, `Helmet`, `Gloves`, `Boots`, shields/focus) since Holistic Defence targets them automatically. Always check the `Slots` column — global or jewellery/jewel defence mods (e.g. `Amulet`, `Ring`, `Belt`, `Jewel`, `Time-Lost Jewel`) and global `VAAL` mods (`+#% to all Maximum Elemental Resistances`, `+# to Spirit`, `#% increased Movement Speed`) should still be weighted if valuable.'
     );
   }
   if (metaContext.autoHolisticWeapon !== 'off') {
     holisticInstructions.push(
-      `Auto-Holistic Weapon (${weaponStatus}) is ON: skip local weapon damage and weapon-only Attack Speed mods across \`BASE/DESEC/ESSENCE/VAAL\` handled automatically by Holistic Weapon DPS. Always check the \`Slots\` column — shared mods that also roll on non-weapon slots (e.g. \`Attack Speed\` on \`Gloves\`, flat attack damage on \`Gloves\`/\`Ring\`, or weapon crit / \`+Level of Skills\`) should still be weighted properly if valuable.`
+      `Auto-Holistic Weapon (${weaponStatus}) is ON: skip local weapon damage and weapon-only Attack Speed mods across \`BASE/DESEC/OTHERWORLDLY/GENESIS/ESSENCE/VAAL\` handled automatically by Holistic Weapon DPS. Always check the \`Slots\` column — shared mods that also roll on non-weapon slots (e.g. \`Attack Speed\` on \`Gloves\`, flat attack damage on \`Gloves\`/\`Ring\`, or weapon crit / \`+Level of Skills\`) should still be weighted properly if valuable.`
     );
   }
   if (holisticInstructions.length === 0) {
@@ -399,6 +413,49 @@ export function parseSectionToken(raw: string): ParsedSectionToken {
     case 'DESECRATED_MOD':
     case 'DESECRATED_MODS':
       return { exactCode: null, family: 'desecrated', recognized: true };
+    case 'OTHERWORLDLY_PRE':
+    case 'OTH_PRE':
+    case 'OTHERWORLDLY_PREFIX':
+    case 'OTHERWORLDLY_PREFIXES':
+    case 'OTH_PREFIX':
+      return { exactCode: 'OTHERWORLDLY_PRE', family: 'otherworldly', recognized: true };
+    case 'OTHERWORLDLY_SUF':
+    case 'OTH_SUF':
+    case 'OTHERWORLDLY_SUFFIX':
+    case 'OTHERWORLDLY_SUFFIXES':
+    case 'OTH_SUFFIX':
+      return { exactCode: 'OTHERWORLDLY_SUF', family: 'otherworldly', recognized: true };
+    case 'OTHERWORLDLY':
+    case 'OTH':
+    case 'OTHERWORLDLY_MOD':
+    case 'OTHERWORLDLY_MODS':
+      return { exactCode: null, family: 'otherworldly', recognized: true };
+    case 'GENESIS_PRE':
+    case 'GEN_PRE':
+    case 'GENESIS_TREE_PRE':
+    case 'GENESIS_PREFIX':
+    case 'GENESIS_PREFIXES':
+    case 'GENESIS_TREE_PREFIX':
+    case 'GENESIS_TREE_PREFIXES':
+    case 'GEN_PREFIX':
+      return { exactCode: 'GENESIS_PRE', family: 'genesis', recognized: true };
+    case 'GENESIS_SUF':
+    case 'GEN_SUF':
+    case 'GENESIS_TREE_SUF':
+    case 'GENESIS_SUFFIX':
+    case 'GENESIS_SUFFIXES':
+    case 'GENESIS_TREE_SUFFIX':
+    case 'GENESIS_TREE_SUFFIXES':
+    case 'GEN_SUFFIX':
+      return { exactCode: 'GENESIS_SUF', family: 'genesis', recognized: true };
+    case 'GENESIS':
+    case 'GENESIS_TREE':
+    case 'GEN':
+    case 'GENESIS_MOD':
+    case 'GENESIS_MODS':
+    case 'GENESIS_TREE_MOD':
+    case 'GENESIS_TREE_MODS':
+      return { exactCode: null, family: 'genesis', recognized: true };
     case 'ESSENCE_PRE':
     case 'ESS_PRE':
     case 'ESSENCE_PREFIX':

@@ -46,7 +46,7 @@ import {
 } from './statMatcher';
 import { countCorruptedUniqueBaseTypes, parseAllPob2UniquesFiles } from './uniqueParser';
 
-export const CURRENT_REPOE_SCHEMA_VERSION = 16;
+export const CURRENT_REPOE_SCHEMA_VERSION = 17;
 
 type RepoePropValue = number | { min?: number; max?: number };
 
@@ -2552,6 +2552,171 @@ function mergeAndDeduplicateEssenceMods(mods: ModDefinition[]): ModDefinition[] 
   return [...nonEssence, ...mergedEssence];
 }
 
+const OTHERWORLDLY_SPAWN_TAG_RE = /^(?:breach_desecration|otherworldly)/i;
+const GENESIS_TREE_SPAWN_TAG_RE = /^genesis_tree_/i;
+
+function getOtherworldlySpawnTags(mod: RepoeMod): string[] {
+  if (!Array.isArray(mod.spawn_weights) || mod.spawn_weights.length === 0) return [];
+  const tags: string[] = [];
+  for (const sw of mod.spawn_weights) {
+    if (sw && sw.weight > 0 && typeof sw.tag === 'string' && OTHERWORLDLY_SPAWN_TAG_RE.test(sw.tag)) {
+      tags.push(sw.tag);
+    }
+  }
+  return tags;
+}
+
+function getGenesisTreeSpawnTags(mod: RepoeMod): string[] {
+  if (!Array.isArray(mod.spawn_weights) || mod.spawn_weights.length === 0) return [];
+  const tags: string[] = [];
+  for (const sw of mod.spawn_weights) {
+    if (sw && sw.weight > 0 && typeof sw.tag === 'string' && GENESIS_TREE_SPAWN_TAG_RE.test(sw.tag)) {
+      tags.push(sw.tag);
+    }
+  }
+  return tags;
+}
+
+function isCategoryEligibleForOtherworldlyMod(cat: ItemCategoryMeta, mod: RepoeMod): boolean {
+  const weights = mod.spawn_weights ?? [];
+  const explicitPositiveTags = weights
+    .filter(
+      (sw) =>
+        sw &&
+        sw.weight > 0 &&
+        typeof sw.tag === 'string' &&
+        sw.tag.toLowerCase() !== 'default' &&
+        !OTHERWORLDLY_SPAWN_TAG_RE.test(sw.tag)
+    )
+    .map((sw) => sw.tag.toLowerCase());
+
+  if (explicitPositiveTags.length > 0) {
+    // Explicit slot tags exist alongside the Otherworldly tag — let base tag evaluation decide
+    return true;
+  }
+
+  // Pure virtual-tag Otherworldly mod (e.g. `{ ring: 0, belt: 0, breach_desecration: 1, default: 0 }`).
+  // Infer eligible category group(s) dynamically from sibling `weight: 0` exclusions.
+  const zeroTags = weights
+    .filter(
+      (sw) =>
+        sw &&
+        sw.weight === 0 &&
+        typeof sw.tag === 'string' &&
+        sw.tag.toLowerCase() !== 'default'
+    )
+    .map((sw) => sw.tag.toLowerCase());
+
+  if (zeroTags.length === 0) {
+    return cat.group === 'jewellery';
+  }
+
+  const matchedGroups = new Set<ItemCategoryGroup>();
+  for (const zt of zeroTags) {
+    if (zt === 'ring' || zt === 'amulet' || zt === 'belt' || zt.includes('jewellery') || zt.includes('jewelry')) {
+      matchedGroups.add('jewellery');
+    } else if (
+      zt === 'helmet' ||
+      zt === 'body_armour' ||
+      zt === 'gloves' ||
+      zt === 'boots' ||
+      zt === 'armour'
+    ) {
+      matchedGroups.add('armour');
+    } else if (zt === 'shield' || zt === 'quiver' || zt === 'focus' || zt === 'buckler') {
+      matchedGroups.add('offhand');
+    } else if (zt.includes('jewel')) {
+      matchedGroups.add('jewel');
+    } else if (
+      zt.includes('weapon') ||
+      zt === 'bow' ||
+      zt === 'crossbow' ||
+      zt === 'wand' ||
+      zt === 'staff' ||
+      zt === 'sceptre' ||
+      zt === 'spear' ||
+      zt === 'quarterstaff' ||
+      zt === 'talisman' ||
+      zt.includes('sword') ||
+      zt.includes('axe') ||
+      zt.includes('mace') ||
+      zt.includes('dagger') ||
+      zt.includes('claw') ||
+      zt.includes('flail')
+    ) {
+      matchedGroups.add('weapon');
+    }
+  }
+
+  if (matchedGroups.size === 0) {
+    return cat.group === 'jewellery';
+  }
+  return matchedGroups.has(cat.group);
+}
+
+function getEligibleGenesisTagsForCategory(cat: ItemCategoryMeta, genesisTags: string[]): string[] {
+  const matched: string[] = [];
+  for (const tag of genesisTags) {
+    const lower = tag.toLowerCase();
+    if (lower === 'genesis_tree_caster' || lower === 'genesis_tree_minion') {
+      if (cat.id === 'accessory.ring' || cat.id === 'accessory.belt') {
+        matched.push(tag);
+      }
+      continue;
+    }
+    if (lower.includes('amulet')) {
+      if (cat.id === 'accessory.amulet') matched.push(tag);
+      continue;
+    }
+    if (lower.includes('ring')) {
+      if (cat.id === 'accessory.ring') matched.push(tag);
+      continue;
+    }
+    if (lower.includes('belt')) {
+      if (cat.id === 'accessory.belt') matched.push(tag);
+      continue;
+    }
+    if (lower.includes('jewellery') || lower.includes('jewelry')) {
+      if (cat.group === 'jewellery') matched.push(tag);
+      continue;
+    }
+    if (lower.includes('armour') || lower.includes('armor')) {
+      if (cat.group === 'armour') matched.push(tag);
+      continue;
+    }
+    if (lower.includes('offhand') || lower.includes('shield') || lower.includes('focus') || lower.includes('quiver')) {
+      if (cat.group === 'offhand') matched.push(tag);
+      continue;
+    }
+    if (lower.includes('weapon')) {
+      if (cat.group === 'weapon') matched.push(tag);
+      continue;
+    }
+    if (lower.includes('jewel')) {
+      if (cat.group === 'jewel') matched.push(tag);
+      continue;
+    }
+    // Generic future genesis_tree_* tag: allow standard gear slots (rings/belts/jewellery/armour/weapons/offhand)
+    if (
+      cat.group === 'jewellery' ||
+      cat.group === 'armour' ||
+      cat.group === 'offhand' ||
+      cat.group === 'weapon' ||
+      cat.group === 'jewel'
+    ) {
+      matched.push(tag);
+    }
+  }
+  return matched;
+}
+
+function appendVirtualTags(baseTags: Set<string>, virtualTags: string[]): Set<string> {
+  if (virtualTags.length === 0) return baseTags;
+  const set = new Set(baseTags);
+  for (const vt of virtualTags) set.add(vt);
+  return set;
+}
+
 function classifyModPool(modId: string, mod: RepoeMod): { pool: ModPoolType; poolLabel?: string } {
   const lowerId = modId.toLowerCase();
   const lowerDomain = (mod.domain ?? '').toLowerCase();
@@ -2569,6 +2734,9 @@ function classifyModPool(modId: string, mod: RepoeMod): { pool: ModPoolType; poo
   // natural prefixes & suffixes cleanly in the Base pool (e.g. Breach/Delirium/Ritual/Abyss tablets).
   if (lowerDomain === 'tablet' || lowerDomain === 'flask' || lowerDomain === 'sanctum_relic') {
     return { pool: 'base' };
+  }
+  if (getOtherworldlySpawnTags(mod).length > 0) {
+    return { pool: 'otherworldly', poolLabel: 'Otherworldly' };
   }
   if (lowerDomain === 'desecrated' || lowerId.includes('desecrat') || lowerId.includes('abyss')) {
     return { pool: 'desecrated', poolLabel: 'Desecrated' };
@@ -3373,7 +3541,7 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     return { added: true };
   };
 
-  // Pass 1: Natural mods (Base Prefixes/Suffixes, Desecrated, Vaal Implicits)
+  // Pass 1: Natural mods (Base Prefixes/Suffixes, Desecrated, Otherworldly, Genesis Tree, Vaal Implicits)
   for (const [modId, mod] of Object.entries(mods)) {
     if (!mod || !mod.stats || mod.stats.length === 0) continue;
     const domain = (mod.domain ?? 'item').toLowerCase();
@@ -3393,6 +3561,10 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     if (pool === 'essence') {
       continue;
     }
+
+    const otherworldlyTags = pool === 'otherworldly' ? getOtherworldlySpawnTags(mod) : [];
+    const genesisTags =
+      pool !== 'otherworldly' && pool !== 'corrupted' ? getGenesisTreeSpawnTags(mod) : [];
 
     for (const cat of allCategories) {
       const isJewelCategoryGroup = cat.group === 'jewel';
@@ -3432,52 +3604,106 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
       const profile = baseProfiles.get(cat.id);
       if (!profile || profile.baseItemTagSets.length === 0) continue;
 
-      let eligible = false;
-      const eligibleDefenses: DefenseSubtype[] = [];
-      const eligibleBaseNames: string[] = [];
+      const evaluateEligibility = (
+        virtualTags: string[]
+      ): {
+        eligible: boolean;
+        eligibleDefenses: DefenseSubtype[];
+        eligibleBaseNames: string[];
+      } => {
+        let eligible = false;
+        const eligibleDefenses: DefenseSubtype[] = [];
+        const eligibleBaseNames: string[] = [];
 
-      if (isWaystoneCat && domain === 'area' && mod.generation_type === 'instilled') {
-        // Distilled Emotion / Delirium Waystone enchants apply across all Waystone tiers
-        eligible = true;
-        for (const baseName of profile.byBaseName.keys()) {
-          eligibleBaseNames.push(baseName);
-        }
-      } else if (cat.hasDefenseSubtypes) {
-        let hasAnyTypedDefenseBase = false;
-        for (const [defId, defBaseTagSets] of profile.byDefense.entries()) {
-          if (defBaseTagSets.length === 0) continue;
-          hasAnyTypedDefenseBase = true;
-          if (canModSpawnOnAnyBase(mod.spawn_weights, defBaseTagSets)) {
-            eligible = true;
-            eligibleDefenses.push(defId);
-          }
-        }
-        // Fallback only if a minimal fixture supplied untagged armour bases without defense subtype tags
-        if (!hasAnyTypedDefenseBase) {
-          eligible = canModSpawnOnAnyBase(mod.spawn_weights, profile.baseItemTagSets);
-        }
-      } else if (cat.hasBaseTypeTagFiltering && profile.byBaseName.size > 0) {
-        for (const [baseName, baseTags] of profile.byBaseName.entries()) {
-          if (canModSpawnOnBaseItem(mod.spawn_weights, baseTags)) {
-            eligible = true;
+        if (isWaystoneCat && domain === 'area' && mod.generation_type === 'instilled') {
+          eligible = true;
+          for (const baseName of profile.byBaseName.keys()) {
             eligibleBaseNames.push(baseName);
           }
+          return { eligible, eligibleDefenses, eligibleBaseNames };
         }
+
+        if (cat.hasDefenseSubtypes) {
+          let hasAnyTypedDefenseBase = false;
+          for (const [defId, defBaseTagSets] of profile.byDefense.entries()) {
+            if (defBaseTagSets.length === 0) continue;
+            hasAnyTypedDefenseBase = true;
+            const augmentedSets =
+              virtualTags.length > 0
+                ? defBaseTagSets.map((ts) => appendVirtualTags(ts, virtualTags))
+                : defBaseTagSets;
+            if (canModSpawnOnAnyBase(mod.spawn_weights, augmentedSets)) {
+              eligible = true;
+              eligibleDefenses.push(defId);
+            }
+          }
+          if (!hasAnyTypedDefenseBase) {
+            const augmentedSets =
+              virtualTags.length > 0
+                ? profile.baseItemTagSets.map((ts) => appendVirtualTags(ts, virtualTags))
+                : profile.baseItemTagSets;
+            eligible = canModSpawnOnAnyBase(mod.spawn_weights, augmentedSets);
+          }
+          return { eligible, eligibleDefenses, eligibleBaseNames };
+        }
+
+        if (cat.hasBaseTypeTagFiltering && profile.byBaseName.size > 0) {
+          for (const [baseName, baseTags] of profile.byBaseName.entries()) {
+            const augmented = appendVirtualTags(baseTags, virtualTags);
+            if (canModSpawnOnBaseItem(mod.spawn_weights, augmented)) {
+              eligible = true;
+              eligibleBaseNames.push(baseName);
+            }
+          }
+          return { eligible, eligibleDefenses, eligibleBaseNames };
+        }
+
+        const augmentedSets =
+          virtualTags.length > 0
+            ? profile.baseItemTagSets.map((ts) => appendVirtualTags(ts, virtualTags))
+            : profile.baseItemTagSets;
+        eligible = canModSpawnOnAnyBase(mod.spawn_weights, augmentedSets);
+        return { eligible, eligibleDefenses, eligibleBaseNames };
+      };
+
+      let effectivePool: ModPoolType = pool;
+      let effectivePoolLabel = poolLabel;
+      let evalResult: {
+        eligible: boolean;
+        eligibleDefenses: DefenseSubtype[];
+        eligibleBaseNames: string[];
+      };
+
+      if (pool === 'otherworldly') {
+        if (!isCategoryEligibleForOtherworldlyMod(cat, mod)) continue;
+        evalResult = evaluateEligibility(otherworldlyTags);
       } else {
-        eligible = canModSpawnOnAnyBase(mod.spawn_weights, profile.baseItemTagSets);
+        // First evaluate natural spawn tags (keeps mods like IncreasedEnergyShield on Amulet
+        // and ManaRegeneration on Ring/Amulet/Focus/Wand/Sceptre cleanly in the BASE pool).
+        evalResult = evaluateEligibility([]);
+        if (!evalResult.eligible && genesisTags.length > 0) {
+          const catGenesisTags = getEligibleGenesisTagsForCategory(cat, genesisTags);
+          if (catGenesisTags.length > 0) {
+            evalResult = evaluateEligibility(catGenesisTags);
+            if (evalResult.eligible) {
+              effectivePool = 'genesis';
+              effectivePoolLabel = 'Genesis Tree';
+            }
+          }
+        }
       }
 
-      if (!eligible) continue;
+      if (!evalResult.eligible) continue;
 
       addModToBucket({
         cat,
         modId,
         mod,
         affixType,
-        pool,
-        poolLabel,
-        eligibleDefenses,
-        eligibleBaseNames,
+        pool: effectivePool,
+        poolLabel: effectivePoolLabel,
+        eligibleDefenses: evalResult.eligibleDefenses,
+        eligibleBaseNames: evalResult.eligibleBaseNames,
       });
     }
   }
@@ -3688,7 +3914,15 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
     if (cat.hasBaseTypeTagFiltering && Array.isArray(basesByCategory[cat.id]) && basesByCategory[cat.id].length > 0) {
       const craftableBaseNames = new Set<string>();
       for (const m of dedupedList) {
-        if (m.pool !== 'base' && m.pool !== 'desecrated' && m.pool !== 'essence') continue;
+        if (
+          m.pool !== 'base' &&
+          m.pool !== 'desecrated' &&
+          m.pool !== 'essence' &&
+          m.pool !== 'otherworldly' &&
+          m.pool !== 'genesis'
+        ) {
+          continue;
+        }
         if (Array.isArray(m.eligibleBaseNames)) {
           for (const bn of m.eligibleBaseNames) {
             craftableBaseNames.add(bn);
@@ -3742,7 +3976,12 @@ export function parseRepoeToDatabase(input: RepoeParseInput): ModDatabase {
 
     dedupedList.sort((a, b) => a.text.localeCompare(b.text));
     const hasRollableExplicitMod = dedupedList.some(
-      (m) => m.pool === 'base' || m.pool === 'desecrated' || m.pool === 'essence'
+      (m) =>
+        m.pool === 'base' ||
+        m.pool === 'desecrated' ||
+        m.pool === 'essence' ||
+        m.pool === 'otherworldly' ||
+        m.pool === 'genesis'
     );
     const baseCount = basesByCategory[cat.id]?.length ?? 0;
     if (cat.isDynamic && (baseCount === 0 || !hasRollableExplicitMod)) {

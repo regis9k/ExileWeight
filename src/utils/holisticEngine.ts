@@ -648,6 +648,8 @@ function classifyDefenceLocalModForHolisticSuppression(
     mod.pool !== 'base' &&
     mod.pool !== 'desecrated' &&
     mod.pool !== 'essence' &&
+    mod.pool !== 'otherworldly' &&
+    mod.pool !== 'genesis' &&
     mod.pool !== 'corrupted'
   ) {
     return null;
@@ -704,6 +706,8 @@ function classifyWeaponLocalModForHolisticSuppression(
     mod.pool !== 'base' &&
     mod.pool !== 'desecrated' &&
     mod.pool !== 'essence' &&
+    mod.pool !== 'otherworldly' &&
+    mod.pool !== 'genesis' &&
     mod.pool !== 'corrupted'
   ) {
     return null;
